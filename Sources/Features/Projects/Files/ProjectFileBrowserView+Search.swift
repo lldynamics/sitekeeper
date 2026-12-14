@@ -22,13 +22,13 @@ extension ProjectFileBrowserView {
     }
 
     var fileSearchResults: [ProjectFileSearchResult] {
-        guard !normalizedDebouncedQuery.isEmpty else { return [] }
-        return fileBrowserModel.resultIDs.compactMap { preparedFiles?.resultsByID[$0] }
+        guard !normalizedDebouncedQuery.isEmpty, let preparedFiles else { return [] }
+        return fileBrowserModel.resultIDs.compactMap { preparedFiles.resultsByID[$0] }
     }
 
     var displayedFileSearchResults: [ProjectFileSearchResult] {
         guard normalizedQuery == normalizedDebouncedQuery else { return [] }
-        return fileSearchResults.filter { healthFilter.matches($0.item) }
+        return healthFilter == .all ? fileSearchResults : fileSearchResults.filter { healthFilter.matches($0.item) }
     }
 
     var fileSearchDataSignature: Int {

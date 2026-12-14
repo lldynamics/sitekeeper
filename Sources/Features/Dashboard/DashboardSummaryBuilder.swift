@@ -13,7 +13,7 @@ enum DashboardSummaryBuilder {
                 && ($0.projectId.map(projectIDs.contains) ?? true)
         }
         let openTodos = input.siteTodos.filter {
-            !$0.isDone && ($0.projectId.map(projectIDs.contains) ?? false)
+            !$0.isDone && ($0.projectId.map(projectIDs.contains) ?? true)
         }
         let financialRecords = input.financialRecords.filter { projectIDs.contains($0.projectId) }
         let warehouseMovements = input.warehouseMovements.filter { projectIDs.contains($0.projectId) }
@@ -23,7 +23,6 @@ enum DashboardSummaryBuilder {
                 movements: input.warehouseMovementsByProjectID[$0.id] ?? []
             )
         }
-        let linkedRecords = Set(input.documents.compactMap(\.linkedFinancialRecordId))
         let loggedProjects = Set(todayLogs.compactMap(\.projectId))
         let overdueTasks = input.progressTasks.filter {
             projectIDs.contains($0.projectId) && $0.clampedCompletion < 1 && context.isOverdue(date: $0.dueDate)
@@ -50,10 +49,8 @@ enum DashboardSummaryBuilder {
             warehouseNegativeCount: stock.filter { $0.quantity.isNegative }.count,
             recentWarehouseMovements: Array(warehouseMovements.sorted { $0.createdAt > $1.createdAt }.prefix(3)),
             projectsWithoutTodayLogCount: projects.filter { !loggedProjects.contains($0.id) }.count,
-            unattachedReceiptCount: financialRecords.filter {
-                $0.requiresAttachment && $0.linkedDocumentIds.isEmpty && !linkedRecords.contains($0.id)
-            }.count,
-            unsettledFinancialCount: financialRecords.filter { $0.normalizedStatus == .active && !$0.dueDate.isEmpty }.count,
+            unattachedReceiptCount: ProjectFinancialMetrics.missingReceiptRecords(financialRecords, documents: input.documents).count,
+            unsettledFinancialCount: financialRecords.filter(\.isUnsettledFinancial).count,
             materialPriceSpikeCount: projects.reduce(0) { $0 + (input.materialPriceSpikeCountByProjectID[$1.id] ?? 0) }
         )
     }

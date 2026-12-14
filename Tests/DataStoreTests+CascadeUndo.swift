@@ -88,6 +88,7 @@ extension DataStoreTests {
         var quotes: [QuoteItem]
         var labor: [LaborRecord]
         var logs: [DailyLog]
+        var historyRecords: [HistoryRecord]
         var progress: [ProgressTask]
         var todos: [SiteTodo]
         var drawings: [ProjectDrawing]
@@ -104,6 +105,9 @@ extension DataStoreTests {
             }
             labor = projectIDs.map { LaborRecord(date: BusinessDateValue(legacyText: "2026-10-13"), workers: NumericInputSupport.quantity("2"), hours: NumericInputSupport.quantity("1"), note: "", projectId: $0) }
             logs = projectIDs.map { DailyLog(date: BusinessDateValue(legacyText: "2026-10-13"), weather: "晴", content: "日志", workers: NumericInputSupport.quantity("2"), projectId: $0) }
+            historyRecords = projectIDs.map {
+                HistoryRecord(tool: "线径", input: "10A", result: "2.5mm²", date: BusinessDateValue(legacyText: "2026-10-13"), projectId: $0)
+            }
             progress = projectIDs.map {
                 ProgressTask(projectId: $0, title: "进度", startDate: BusinessDateValue(legacyText: "2026-10-13"), dueDate: BusinessDateValue(legacyText: "2026-10-20"), completion: 0.3, note: "")
             }
@@ -121,6 +125,7 @@ extension DataStoreTests {
             store.replaceQuoteItems(Array(quotes.prefix(3)))
             store.replaceLaborRecords(Array(labor.prefix(3)))
             store.replaceDailyLogs(Array(logs.prefix(3)))
+            store.replaceHistoryRecords(Array(historyRecords.prefix(3)))
             store.replaceProgressTasks(Array(progress.prefix(3)))
             store.replaceSiteTodos(Array(todos.prefix(3)))
             store.replaceProjectDrawings(Array(drawings.prefix(3)))
@@ -136,6 +141,7 @@ extension DataStoreTests {
             quotes[1].unitPrice = NumericInputSupport.money("99")
             labor[1].unitRate = NumericInputSupport.money("350")
             logs[1].content = "更新施工日志"
+            historyRecords[1].result = "4mm²"
             progress[1].completion = 0.8
             todos[1].isDone = true
             drawings[1].name = "修订图纸"
@@ -148,6 +154,7 @@ extension DataStoreTests {
             store.replaceQuoteItems([quotes[1], quotes[3]])
             store.replaceLaborRecords([labor[1], labor[3]])
             store.replaceDailyLogs([logs[1], logs[3]])
+            store.replaceHistoryRecords([historyRecords[1], historyRecords[3]])
             store.replaceProgressTasks([progress[1], progress[3]])
             store.replaceSiteTodos([todos[1], todos[3]])
             store.replaceProjectDrawings([drawings[1], drawings[3]])
@@ -163,6 +170,7 @@ extension DataStoreTests {
             try DataStoreTests.expectSameRecords(store.quoteItems, expected: [quotes[0], quotes[1], quotes[3]])
             try DataStoreTests.expectSameRecords(store.laborRecords, expected: [labor[0], labor[1], labor[3]])
             try DataStoreTests.expectSameRecords(store.dailyLogs, expected: [logs[0], logs[1], logs[3]])
+            try DataStoreTests.expectSameRecords(store.historyRecords, expected: [historyRecords[0], historyRecords[1], historyRecords[3]])
             try DataStoreTests.expectSameRecords(store.progressTasks, expected: [progress[0], progress[1], progress[3]])
             try DataStoreTests.expectSameRecords(store.siteTodos, expected: [todos[0], todos[1], todos[3]])
             try DataStoreTests.expectSameRecords(store.projectDrawings, expected: [drawings[0], drawings[1], drawings[3]])
@@ -172,5 +180,31 @@ extension DataStoreTests {
             try DataStoreTests.expectSameRecords(store.projectWarehouseMovements, expected: [movements[0], movements[1], movements[3]])
             try DataStoreTests.expectSameRecords(store.materialSheetDrafts, expected: [drafts[0], drafts[1], drafts[3]])
         }
+    }
+
+    @Test func restoreProjectCascadePreservesHistoryOrderWithoutTruncatingTail() {
+        let projectA = Project(name: "Project A", location: "")
+        let projectB = Project(name: "Project B", location: "")
+        testStore.replaceProjects([projectA, projectB])
+
+        let frontA = HistoryRecord(tool: "压降", input: "A1", result: "1V", date: BusinessDateValue(legacyText: "2026-10-13"), projectId: projectA.id)
+        let keptB = HistoryRecord(tool: "线径", input: "B1", result: "4mm²", date: BusinessDateValue(legacyText: "2026-10-14"), projectId: projectB.id)
+        let tailA = HistoryRecord(tool: "桥架", input: "A2", result: "20%", date: BusinessDateValue(legacyText: "2026-10-15"), projectId: projectA.id)
+        testStore.replaceHistoryRecords([frontA, keptB, tailA])
+
+        let deletion = testStore.removeProjectCascade(projectA.id)
+        let addedAfterDelete = HistoryRecord(tool: "照明", input: "C1", result: "100W", date: BusinessDateValue(legacyText: "2026-10-16"), projectId: projectB.id)
+        testStore.replaceHistoryRecords([addedAfterDelete] + testStore.historyRecords)
+
+        testStore.replaceProjects([projectB])
+        testStore.restoreProjectCascade(deletion)
+
+        let ids = testStore.historyRecords.map(\.id)
+        #expect(ids.contains(frontA.id))
+        #expect(ids.contains(keptB.id))
+        #expect(ids.contains(tailA.id))
+        #expect(ids.contains(addedAfterDelete.id))
+        #expect(ids.firstIndex(of: frontA.id)! < ids.firstIndex(of: keptB.id)!)
+        #expect(ids.firstIndex(of: keptB.id)! < ids.firstIndex(of: tailA.id)!)
     }
 }

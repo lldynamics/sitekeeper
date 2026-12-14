@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="profile_app_brand_name">Sitekeeper</string>
+    <string name="profile_title">Profile &amp; Settings</string>
+    <string name="profile_subtitle">Language, theme appearance, and local ZIP backup</string>
+    <string name="profile_language_title">Language</string>
+    <string name="profile_language_subtitle">Applies immediately across the app</string>
+    <string name="profile_language_zh">中文</string>
+    <string name="profile_language_en">English</string>
+    <string name="profile_appearance_title">Appearance</string>
+    <string name="profile_appearance_subtitle">Jiangnan Spring light &amp; dark theme</string>
+    <string name="profile_appearance_system">System</string>
+    <string name="profile_appearance_light">Light</string>
+    <string name="profile_appearance_dark">Dark</string>
+    <string name="profile_backup_title">Local Backup &amp; Restore</string>
+    <string name="profile_backup_local_summary">%1$d local projects stored on device</string>
+    <string name="profile_backup_description">Import or export a standard Sitekeeper ZIP archive via system file picker. Compatible with iOS backups without storage permissions.</string>
+    <string name="profile_backup_import_button">Import ZIP</string>
+    <string name="profile_backup_export_button">Export ZIP</string>
+    <string name="profile_backup_import_confirm_title">Replace Local Data?</string>
+    <string name="profile_backup_import_confirm_message">Importing a backup ZIP will replace your %1$d current local project(s) and update attached files. Export a backup first if needed.</string>
+    <string name="profile_backup_import_confirm_general_message">Importing a backup ZIP will replace current local records and update attached files. Export a backup first if needed.</string>
+    <string name="profile_backup_import_confirm_action">Choose ZIP File</string>
+    <string name="profile_backup_importing">Importing backup package…</string>
+    <string name="profile_backup_exporting">Writing backup package…</string>
+    <string name="profile_backup_import_success_title">Import Complete</string>
+    <string name="profile_backup_import_success_detail">Projects in database: %1$d · Attachments imported: %2$d (of %3$d extracted)</string>
+    <string name="profile_backup_export_success_title">Export Complete</string>
+    <string name="profile_backup_export_success_detail">Projects exported: %1$d · Attachments packed: %2$d (missing: %3$d) · Size: %4$s</string>
+    <string name="profile_backup_import_error_title">Import Failed</string>
+    <string name="profile_backup_export_error_title">Export Failed</string>
+    <string name="profile_backup_error_invalid_archive">The selected file is not a valid or supported Sitekeeper backup ZIP package.</string>
+    <string name="profile_backup_error_io">Could not read or write the selected document.</string>
+    <string name="profile_backup_error_unknown">An unexpected error occurred during backup processing.</string>
+    <string name="profile_backup_stream_open_failed">Unable to open the selected backup file stream.</string>
+    <string name="profile_backup_stream_write_failed">Unable to open the destination file stream.</string>
+    <string name="profile_about_title">Sitekeeper for Android</string>
+    <string name="profile_about_version">Version %1$s (%2$s) · Offline-First</string>
+    <string name="profile_dismiss">Dismiss</string>
+    <string name="profile_cancel">Cancel</string>
+</resources>

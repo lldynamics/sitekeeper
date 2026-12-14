@@ -291,24 +291,28 @@ extension DashboardView {
 
     func ignoreBackupReminderForToday() {
         ignoredBackupRiskDay = todayDay.storageText
+        store.publishWidgetData()
         AppHaptics.impact(.light)
         showDashboardActionFeedback(AppLocalization.string("已忽略今日“备份超期”提醒"))
     }
 
     func ignoreMissingReceiptForToday() {
         ignoredMissingReceiptRiskDay = todayDay.storageText
+        store.publishWidgetData()
         AppHaptics.impact(.light)
         showDashboardActionFeedback(AppLocalization.string("已忽略今日“缺票”提醒"))
     }
 
     func ignorePriceSpikeForToday() {
         ignoredPriceSpikeRiskDay = todayDay.storageText
+        store.publishWidgetData()
         AppHaptics.impact(.light)
         showDashboardActionFeedback(AppLocalization.string("已忽略今日“价格异动”提醒"))
     }
 
     func ignoreNegativeStockForToday() {
         ignoredNegativeStockRiskDay = todayDay.storageText
+        store.publishWidgetData()
         AppHaptics.impact(.light)
         showDashboardActionFeedback(AppLocalization.string("已忽略今日“负库存”提醒"))
     }
@@ -346,6 +350,7 @@ extension DashboardView {
             return
         }
         UserPreferencesStore.shared.set(raised, for: UserPreferenceKeys.backupHealthReminderDays)
+        store.publishWidgetData()
         AppHaptics.success()
         showDashboardActionFeedback(
             String(

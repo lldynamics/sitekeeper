@@ -36,7 +36,7 @@ struct ProjectFileListView: View {
         case .images:
             return AppLocalization.string("先去施工日志或随手记添加照片，这里会按项目自动汇总。")
         case .drawings:
-            return AppLocalization.string("先去项目详情导入图纸原件；DWG/DXF 后续通过外部专业看图软件打开。")
+            return AppLocalization.string("先去项目详情导入图纸原件，支持在应用内浏览或通过外部专业看图软件打开。")
         case .documents:
             return AppLocalization.string("先去项目详情添加票据或扫描资料。")
         case .quickNoteAttachments:

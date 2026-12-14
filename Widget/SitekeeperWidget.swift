@@ -51,7 +51,13 @@ struct SitekeeperProvider: TimelineProvider {
         let now = Date()
         let data = WidgetDataStore.shared
         let entry = WidgetEntry(date: now, data: data)
-        let nextUpdate = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
+        let fourHoursLater = Calendar.current.date(byAdding: .hour, value: 4, to: now) ?? now.addingTimeInterval(4 * 3600)
+        let nextMidnight = Calendar.current.nextDate(
+            after: now,
+            matching: DateComponents(hour: 0, minute: 0, second: 5),
+            matchingPolicy: .nextTime
+        ) ?? fourHoursLater
+        let nextUpdate = min(fourHoursLater, nextMidnight)
         let timeline = Timeline(entries: [entry], policy: .after(nextUpdate))
         completion(timeline)
     }

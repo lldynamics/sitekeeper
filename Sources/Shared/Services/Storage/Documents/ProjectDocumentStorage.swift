@@ -24,10 +24,17 @@ enum ProjectDocumentStorage {
     }
 
     static func saveImportedFileOrThrow(from sourceURL: URL, projectId: UUID, fileExtension ext: String) throws -> String {
+        try saveImportedFileOrThrow(from: sourceURL, projectId: projectId, fileExtension: ext,
+                                    maximumBytes: TransferLimitPolicy.maxImportBytes).name
+    }
+
+    static func saveImportedFileOrThrow(
+        from sourceURL: URL, projectId: UUID, fileExtension ext: String, maximumBytes: Int
+    ) throws -> (name: String, bytes: Int) {
         let normalizedExt = ext.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let fileName = "\(projectId.uuidString)-\(UUID().uuidString).\(normalizedExt.isEmpty ? "dat" : normalizedExt)"
-        try fileFamily.copyFileOrThrow(from: sourceURL, fileName: fileName)
-        return fileName
+        let bytes = try fileFamily.copyFileOrThrow(from: sourceURL, fileName: fileName, maximumBytes: maximumBytes)
+        return (fileName, bytes)
     }
 
     static func validatedFileURL(for fileName: String) throws -> URL {
@@ -57,6 +64,20 @@ enum ProjectDocumentStorage {
     static func delete(fileNames: [String]) {
         for fileName in fileNames {
             delete(fileName: fileName)
+        }
+    }
+
+    static func deletePermanently(fileNames: [String]) {
+        for fileName in fileNames {
+            do {
+                try fileFamily.deletePermanentlyOrThrow(
+                    fileName: fileName,
+                    event: "project_document.permanent_delete",
+                    source: "ProjectDocumentStorage.deletePermanently"
+                )
+            } catch {
+                DocumentStorageIssueLogger.record("project_document.permanent_delete_failed", fileName: fileName, error: error)
+            }
         }
     }
 
@@ -95,8 +116,10 @@ enum ProjectDocumentStorage {
     }
 
     static func orphanFileNames(for documents: [ProjectDocument]) -> [String] {
-        let referenced = referencedFileNames(for: documents)
-        return allStoredFileNames().filter { !referenced.contains($0) }
+        let referencedKeys = Set(
+            referencedFileNames(for: documents).map(AttachmentStoragePath.comparisonKey)
+        )
+        return allStoredFileNames().filter { !referencedKeys.contains(AttachmentStoragePath.comparisonKey($0)) }
     }
 
     static func restore(_ files: [ProjectDocumentBackupFile]) {

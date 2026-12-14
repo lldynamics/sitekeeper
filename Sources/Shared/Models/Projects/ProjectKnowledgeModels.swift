@@ -65,6 +65,21 @@ struct QuickNoteAttachment: Identifiable, Codable, Sendable {
         guard let durationSeconds, durationSeconds.isFinite, durationSeconds > 0 else { return nil }
         return Int(exactly: durationSeconds.rounded(.towardZero))
     }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, fileName, originalName, createdAt, durationSeconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? QuickNoteAttachmentKind.photo.rawValue
+        fileName = try container.decodeIfPresent(String.self, forKey: .fileName) ?? ""
+        originalName = try container.decodeIfPresent(String.self, forKey: .originalName) ?? ""
+        createdAt = try container.decodeIfPresent(BusinessDateValue.self, forKey: .createdAt) ?? .empty
+        let rawDuration = try container.decodeIfPresent(Double.self, forKey: .durationSeconds)
+        durationSeconds = (rawDuration?.isFinite == true) ? rawDuration : nil
+    }
 }
 
 struct QuickNote: Identifiable, Codable, Sendable {
@@ -146,6 +161,26 @@ struct MaterialPriceEntry: Identifiable, Codable, Sendable {
         self.note = note
         self.updatedAt = updatedAt
     }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, specification, brand, unit, referencePrice, supplier, category, note, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        specification = try container.decodeIfPresent(String.self, forKey: .specification) ?? ""
+        brand = try container.decodeIfPresent(String.self, forKey: .brand) ?? ""
+        unit = try container.decodeIfPresent(String.self, forKey: .unit) ?? ""
+        _referencePrice = NonNegativeDecimal(
+            wrappedValue: try container.decodeIfPresent(MoneyValue.self, forKey: .referencePrice) ?? .empty
+        )
+        supplier = try container.decodeIfPresent(String.self, forKey: .supplier) ?? ""
+        category = try container.decodeIfPresent(String.self, forKey: .category) ?? ""
+        note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
+        updatedAt = try container.decodeIfPresent(BusinessDateValue.self, forKey: .updatedAt) ?? .empty
+    }
 }
 
 struct UserMaterial: Identifiable, Codable, Sendable {
@@ -167,6 +202,19 @@ struct UserMaterial: Identifiable, Codable, Sendable {
         self.specification = specification
         self.unit = unit
         self.category = category
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, specification, unit, category
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        specification = try container.decodeIfPresent(String.self, forKey: .specification) ?? ""
+        unit = try container.decodeIfPresent(String.self, forKey: .unit) ?? ""
+        category = try container.decodeIfPresent(String.self, forKey: .category) ?? ""
     }
 }
 
@@ -198,6 +246,22 @@ struct SupplierProfile: Identifiable, Codable, Sendable {
         self.address = address
         self.note = note
         self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, category, contact, phone, address, note, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        category = try container.decodeIfPresent(String.self, forKey: .category) ?? ""
+        contact = try container.decodeIfPresent(String.self, forKey: .contact) ?? ""
+        phone = try container.decodeIfPresent(String.self, forKey: .phone) ?? ""
+        address = try container.decodeIfPresent(String.self, forKey: .address) ?? ""
+        note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
+        updatedAt = try container.decodeIfPresent(BusinessDateValue.self, forKey: .updatedAt) ?? .empty
     }
 }
 
@@ -359,9 +423,9 @@ struct ConstructionMethod: Identifiable, Codable, Sendable {
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         trade = try container.decodeIfPresent(String.self, forKey: .trade) ?? ""
         versionName = try container.decodeIfPresent(String.self, forKey: .versionName) ?? "V1"
-        publishStatus = try container.decodeIfPresent(PublishStatus.self, forKey: .publishStatus) ?? .draft
+        publishStatus = try container.decodeStringEnum(PublishStatus.self, forKey: .publishStatus, default: .draft)
         tutorialBody = try container.decodeIfPresent(String.self, forKey: .tutorialBody) ?? ""
-        tutorialTextSize = try container.decodeIfPresent(TutorialTextSize.self, forKey: .tutorialTextSize) ?? .normal
+        tutorialTextSize = try container.decodeStringEnum(TutorialTextSize.self, forKey: .tutorialTextSize, default: .normal)
         tutorialAttachments = try container.decodeIfPresent([QuickNoteAttachment].self, forKey: .tutorialAttachments) ?? []
         let legacySteps = try container.decodeIfPresent(String.self, forKey: .steps) ?? ""
         let legacyQuality = try container.decodeIfPresent(String.self, forKey: .qualityStandard) ?? ""
@@ -447,6 +511,30 @@ struct ProjectTemplate: Identifiable, Codable, Sendable {
     var name: String
     var category: TemplateCategory
     var content: String
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        category: TemplateCategory,
+        content: String
+    ) {
+        self.id = id
+        self.name = name
+        self.category = category
+        self.content = content
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, category, content
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        category = try container.decodeStringEnum(TemplateCategory.self, forKey: .category, default: .quotation)
+        content = try container.decodeIfPresent(String.self, forKey: .content) ?? ""
+    }
 }
 
 extension ProjectTemplate {

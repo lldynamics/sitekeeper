@@ -8,8 +8,7 @@ struct RepositoryFinancialPageView: View {
     @State private var order = RepositoryOrder.newestFirst
     @State private var direction: ProjectFinancialDirection?
     @State private var status: ProjectFinancialStatus? = .active
-    @State private var editor: FinancialEditorDestination?
-    @Environment(\.scenePhase) private var scenePhase
+    @State private var editor: RepositoryEditorDestination?
 
     init(session: RepositoryWorkspaceSession, projectID: UUID) {
         self.session = session
@@ -29,7 +28,7 @@ struct RepositoryFinancialPageView: View {
             if let summary = page.financialSummary { RepositoryFinancialSummarySection(summary: summary) }
             Section {
                 ForEach(page.items, id: \.id) { item in
-                    Button { editor = FinancialEditorDestination(recordID: item.id) } label: {
+                    Button { editor = RepositoryEditorDestination(recordID: item.id) } label: {
                         RepositoryFinancialRow(item: item)
                     }
                     .buttonStyle(.plain)
@@ -42,17 +41,15 @@ struct RepositoryFinancialPageView: View {
         .safeAreaInset(edge: .bottom) { RepositoryPageNavigation(page: page) }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索往来单位、票号或备注"))
         .toolbar {
-            Button(AppLocalization.string("新建财务记录")) { editor = FinancialEditorDestination(recordID: nil) }
+            Button(AppLocalization.string("新建财务记录")) { editor = RepositoryEditorDestination(recordID: nil) }
                 .accessibilityIdentifier("repository-finance-create")
         }
         .sheet(item: $editor) { destination in
             RepositoryFinancialEditorView(session: session, projectID: projectID, id: destination.recordID)
         }
-        .task(id: query) { await page.reset(to: query) }
-        .onChange(of: session.changeID) { _, _ in Task { await page.reset(to: query) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await page.reset(to: query) } } }
-        .refreshable { await page.reset(to: query) }
-        .onDisappear { page.cancel() }
+        .repositoryPageRefresh(query: query, changeID: session.changeID, cancel: page.cancel) {
+            await page.reset(to: $0)
+        }
     }
 
     private var filters: some View {
@@ -75,11 +72,6 @@ struct RepositoryFinancialPageView: View {
             RepositoryOrderPicker(order: $order)
         }
     }
-}
-
-private struct FinancialEditorDestination: Identifiable {
-    let id = UUID()
-    let recordID: UUID?
 }
 
 private struct RepositoryFinancialRow: View {

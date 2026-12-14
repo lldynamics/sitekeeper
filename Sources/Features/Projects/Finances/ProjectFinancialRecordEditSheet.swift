@@ -39,6 +39,7 @@ struct ProjectFinancialRecordEditSheet: View {
     @State var ocrErrorMessage = ""
     @State var showOCRError = false
     @State var ocrTask: Task<Void, Never>?
+    @State var activeOCRToken: UUID?
     @State var duplicateConfirmMessage = ""
     @State var pendingDuplicateRecord: ProjectFinancialRecord?
     @State var showDuplicateConfirm = false
@@ -149,9 +150,19 @@ struct ProjectFinancialRecordEditSheet: View {
                 if !duplicateWarnings.isEmpty {
                     ProjectFinancialDuplicateWarningsSection(warnings: duplicateWarnings)
                 }
+                if status == .draft {
+                    Section {
+                        Button {
+                            status = .active
+                        } label: {
+                            Label(AppLocalization.string("转为正式账目"), systemImage: "checkmark.seal.fill")
+                        }
+                        .buttonStyle(.appProminent())
+                    }
+                }
                 ProjectFinancialEntrySections(
                     date: $date, direction: $direction, category: $category, amount: $amount,
-                    counterparty: $counterparty, invoiceNumber: $invoiceNumber, note: $note,
+                    counterparty: $counterparty, invoiceNumber: $invoiceNumber, status: $status, note: $note,
                     hasDueDate: $hasDueDate, dueDate: $dueDate, reminderStatus: $reminderStatus,
                     focused: $isInputFocused
                 )
@@ -169,6 +180,9 @@ struct ProjectFinancialRecordEditSheet: View {
             }
             .onChange(of: direction) { _, newDirection in
                 category = ProjectFinancialCategory.normalized(category, for: newDirection)
+            }
+            .onChange(of: linkedDocuments.map(\.id)) { _, _ in
+                editingBase = BusinessDraftStore.fingerprint(record)
             }
             .appKeyboardToolbar {
                 KeyboardDismissToolbar {

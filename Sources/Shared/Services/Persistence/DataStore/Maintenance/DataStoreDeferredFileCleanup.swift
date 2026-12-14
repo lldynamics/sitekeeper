@@ -145,4 +145,37 @@ extension DataStoreDeferredFileCleanup {
             try ProjectDocumentStorage.deleteOrThrow(fileName: fileName)
         }
     }
+
+    static func permanentlyDeletePhotoFiles(_ fileNames: [String]) {
+        let normalizedFileNames = normalizedFileNames(fileNames)
+        guard !normalizedFileNames.isEmpty else { return }
+        PhotoStorage.deletePermanently(fileNames: normalizedFileNames)
+    }
+
+    static func permanentlyDeleteDrawingFiles(_ fileNames: [String]) {
+        let normalizedFileNames = normalizedFileNames(fileNames)
+        guard !normalizedFileNames.isEmpty else { return }
+        DrawingStorage.deletePermanently(fileNames: normalizedFileNames)
+    }
+
+    static func permanentlyDeleteQuickNoteAttachmentFiles(_ fileNames: [String]) {
+        let normalizedFileNames = normalizedFileNames(fileNames)
+        guard !normalizedFileNames.isEmpty else { return }
+        QuickNoteAttachmentStorage.deletePermanently(fileNames: normalizedFileNames)
+    }
+
+    static func permanentlyDeleteProjectDocumentFiles(_ fileNames: [String]) {
+        let normalizedFileNames = normalizedFileNames(fileNames)
+        guard !normalizedFileNames.isEmpty else { return }
+        ProjectDocumentStorage.deletePermanently(fileNames: normalizedFileNames)
+    }
+
+    static func permanentlyDeleteRecoverableStoresAndCaches() {
+        PhotoStorage.clearThumbnailCache()
+        QuickNoteAttachmentStorage.clearThumbnailCache()
+        FileQuarantineStore.purgeAll()
+        StorageCleanupTrashStore.purgeAll()
+        AppCADCache.clearAll()
+        UserPreferencesStore.shared.removeObject(for: UserPreferenceKeys.quickNoteDraftAttachments)
+    }
 }

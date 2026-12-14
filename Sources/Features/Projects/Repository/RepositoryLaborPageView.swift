@@ -8,8 +8,7 @@ struct RepositoryLaborPageView: View {
     @State private var order = RepositoryOrder.newestFirst
     @State private var settled: Bool?
     @State private var unit: LaborWorkloadUnit?
-    @State private var editor: LaborEditorDestination?
-    @Environment(\.scenePhase) private var scenePhase
+    @State private var editor: RepositoryEditorDestination?
 
     init(session: RepositoryWorkspaceSession, projectID: UUID?) {
         self.session = session
@@ -42,7 +41,7 @@ struct RepositoryLaborPageView: View {
             if let summary = page.laborSummary { RepositoryLaborSummarySection(summary: summary) }
             Section {
                 ForEach(page.items, id: \.id) { item in
-                    Button { editor = LaborEditorDestination(recordID: item.id) } label: {
+                    Button { editor = RepositoryEditorDestination(recordID: item.id) } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.title.isEmpty ? AppLocalization.string("人工记录") : item.title).font(.headline)
                             if let fields = item.labor {
@@ -63,23 +62,16 @@ struct RepositoryLaborPageView: View {
         .safeAreaInset(edge: .bottom) { RepositoryPageNavigation(page: page) }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索班组、工种或备注"))
         .toolbar {
-            Button(AppLocalization.string("添加人工记录")) { editor = LaborEditorDestination(recordID: nil) }
+            Button(AppLocalization.string("添加人工记录")) { editor = RepositoryEditorDestination(recordID: nil) }
                 .accessibilityIdentifier("repository-labor-create")
         }
         .sheet(item: $editor) { destination in
             RepositoryLaborEditorView(session: session, projectID: projectID, id: destination.recordID)
         }
-        .task(id: query) { await page.reset(to: query) }
-        .onChange(of: session.changeID) { _, _ in Task { await page.reset(to: query) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await page.reset(to: query) } } }
-        .refreshable { await page.reset(to: query) }
-        .onDisappear { page.cancel() }
+        .repositoryPageRefresh(query: query, changeID: session.changeID, cancel: page.cancel) {
+            await page.reset(to: $0)
+        }
     }
-}
-
-private struct LaborEditorDestination: Identifiable {
-    let id = UUID()
-    let recordID: UUID?
 }
 
 private struct RepositoryLaborSummarySection: View {

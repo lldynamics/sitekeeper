@@ -169,6 +169,34 @@ enum PhotoStorage {
         }
     }
 
+    static func deletePermanently(fileNames: [String]) {
+        for fileName in fileNames {
+            defer { PhotoCache.shared.invalidate(fileName: fileName) }
+            do {
+                _ = try FileOps.removeIfExists(
+                    at: validatedFileURL(for: fileName),
+                    strategy: .permanent,
+                    context: .init(
+                        event: "photo.permanent_delete",
+                        category: .fileStorage,
+                        source: "PhotoStorage.deletePermanently"
+                    )
+                )
+                _ = try FileOps.removeIfExists(
+                    at: validatedThumbnailFileURL(for: fileName),
+                    strategy: .permanent,
+                    context: .init(
+                        event: "photo_thumbnail.permanent_delete",
+                        category: .fileStorage,
+                        source: "PhotoStorage.deletePermanently"
+                    )
+                )
+            } catch {
+                logIssue("permanent_delete_failed", fileName: fileName, error: error)
+            }
+        }
+    }
+
     static func data(for fileName: String) -> Data? {
         do {
             return try Data(contentsOf: validatedFileURL(for: fileName))
@@ -230,8 +258,10 @@ enum PhotoStorage {
     }
 
     static func orphanFileNames(logs: [DailyLog], todos: [SiteTodo]) -> [String] {
-        let referenced = referencedFileNames(logs: logs, todos: todos)
-        return allStoredFileNames().filter { !referenced.contains($0) }
+        let referencedKeys = Set(
+            referencedFileNames(logs: logs, todos: todos).map(AttachmentStoragePath.comparisonKey)
+        )
+        return allStoredFileNames().filter { !referencedKeys.contains(AttachmentStoragePath.comparisonKey($0)) }
     }
 
     static func ensureDirectoryExists() throws {

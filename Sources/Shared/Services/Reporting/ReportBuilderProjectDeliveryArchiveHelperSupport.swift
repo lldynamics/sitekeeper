@@ -250,8 +250,8 @@ extension ReportBuilder {
             }
         }
 
-        let missingReceipts = projectPackageMissingReceiptRecords(
-            financialRecords: financialRecords,
+        let missingReceipts = ProjectFinancialMetrics.missingReceiptRecords(
+            financialRecords,
             documents: documents
         )
         if missingReceipts.isEmpty {
@@ -363,18 +363,6 @@ extension ReportBuilder {
                 detail: reference.missingDescription,
                 recommendedAction: loc("重新导入")
             )
-        }
-    }
-
-    static func projectPackageMissingReceiptRecords(
-        financialRecords: [ProjectFinancialRecord],
-        documents: [ProjectDocument]
-    ) -> [ProjectFinancialRecord] {
-        financialRecords.filter { record in
-            guard record.requiresAttachment else { return false }
-            let linkedByRecord = !record.linkedDocumentIds.isEmpty
-            let linkedByDocument = documents.contains { $0.linkedFinancialRecordId == record.id }
-            return !(linkedByRecord || linkedByDocument)
         }
     }
 

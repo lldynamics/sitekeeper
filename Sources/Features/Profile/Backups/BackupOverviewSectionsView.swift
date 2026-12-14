@@ -43,7 +43,7 @@ struct BackupOverviewSectionsView: View {
                 HStack {
                     Text(AppLocalization.string("备份格式版本"))
                     Spacer()
-                    Text("2 · ZIP").foregroundStyle(.secondary)
+                    Text("\(BackupSnapshot.currentSchemaVersion) · ZIP").foregroundStyle(.secondary)
                 }
             }
         }

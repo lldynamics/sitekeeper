@@ -29,6 +29,7 @@ struct ProjectDrawingEditSheet: View {
     @State private var note: String
     @State private var showIssueSheet = false
     @State private var showDeleteConfirm = false
+    @State private var focusedIssuePin: CADIssuePin?
 
     init(
         drawing: ProjectDrawing,
@@ -63,6 +64,10 @@ struct ProjectDrawingEditSheet: View {
         _issueStatus = State(initialValue: drawing.issueStatus)
         _issueNote = State(initialValue: drawing.issueNote)
         _note = State(initialValue: drawing.note)
+    }
+
+    private var isCADDrawing: Bool {
+        ProjectDetailDrawingHelper.isCADDrawingFile(drawing.fileType)
     }
 
     private var requiresExternalViewer: Bool {
@@ -151,7 +156,12 @@ struct ProjectDrawingEditSheet: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(linkedIssueTodos) { todo in
-                            DrawingIssueTodoLabel(todo: todo)
+                            DrawingIssueTodoLabel(
+                                todo: todo,
+                                onLocateInCAD: (isCADDrawing && DrawingStorage.exists(fileName: drawing.fileName))
+                                    ? { pin in focusedIssuePin = pin }
+                                    : nil
+                            )
                         }
                     }
                     Text(AppLocalization.string("问题单会进入现场待办，可用完成状态做闭环，不写入 DWG 红线。"))
@@ -192,9 +202,9 @@ struct ProjectDrawingEditSheet: View {
                         }
                     }
                 }
-                if requiresExternalViewer {
+                if isCADDrawing {
                     Section(AppLocalization.string("图纸原件")) {
-                        Text(AppLocalization.string("DWG / DXF 作为图纸原件管理，需通过外部专业看图软件打开；App 保留台账、版本、当前版和交付导出。"))
+                        Text(AppLocalization.string("DWG / DXF 支持应用内本地流畅看图，也可通过外部专业看图软件打开；App 保留台账、版本、当前版和交付导出。"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -204,9 +214,16 @@ struct ProjectDrawingEditSheet: View {
                         onPreview(drawing)
                     } label: {
                         Label(
-                            requiresExternalViewer ? AppLocalization.string("用外部专业看图软件打开") : AppLocalization.string("打开原件"),
-                            systemImage: "square.and.arrow.up"
+                            requiresExternalViewer
+                                ? AppLocalization.string("用外部专业看图软件打开")
+                                : (isCADDrawing ? AppLocalization.string("内置看图预览") : AppLocalization.string("打开原件")),
+                            systemImage: requiresExternalViewer ? "square.and.arrow.up" : "eye"
                         )
+                    }
+                    if isCADDrawing, DrawingStorage.exists(fileName: drawing.fileName) {
+                        ShareLink(item: DrawingStorage.fileURL(for: drawing.fileName)) {
+                            Label(AppLocalization.string("用外部专业看图软件打开"), systemImage: "square.and.arrow.up")
+                        }
                     }
                 }
                 Section {
@@ -229,7 +246,7 @@ struct ProjectDrawingEditSheet: View {
                         updated.drawingNumber = drawingNumber.trimmingCharacters(in: .whitespacesAndNewlines)
                         updated.discipline = discipline.trimmingCharacters(in: .whitespacesAndNewlines)
                         updated.floorArea = floorArea.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.version = version
+                        updated.version = ProjectDetailDrawingHelper.normalizedVersion(version)
                         updated.isCurrentVersion = isCurrentVersion
                         updated.issuedAt = issuedAt
                         updated.receiver = receiver.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -259,9 +276,19 @@ struct ProjectDrawingEditSheet: View {
                 Text(AppLocalization.string("删除后将无法在项目中打开或导出该图纸原件。"))
             }
             .fullScreenCover(isPresented: $showIssueSheet) {
-                ProjectDrawingIssueSheet(drawing: draftDrawingForIssue) { todo in
+                ProjectDrawingIssueSheet(
+                    drawing: draftDrawingForIssue,
+                    existingIssuePins: CADIssuePinCodec.makePins(from: linkedIssueTodos)
+                ) { todo in
                     try await createDrawingIssue(todo)
                 }
+            }
+            .sheet(item: $focusedIssuePin) { pin in
+                AppCADPreviewSheet(
+                    url: DrawingStorage.fileURL(for: drawing.fileName),
+                    issuePins: CADIssuePinCodec.makePins(from: linkedIssueTodos),
+                    initialFocusPin: pin
+                )
             }
         }
     }

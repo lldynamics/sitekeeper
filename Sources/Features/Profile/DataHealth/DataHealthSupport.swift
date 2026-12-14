@@ -165,6 +165,7 @@ enum DataHealthIssueRepair {
     case clearSiteTodoAfterPhoto(todoId: UUID, fileName: String)
     case removeProjectDocument(documentId: UUID)
     case removeQuickNoteAttachment(noteId: UUID, attachmentId: UUID)
+    case removeConstructionMethodAttachment(methodId: UUID, attachmentId: UUID, isTutorial: Bool)
     case unlinkFinancialDocument(recordId: UUID, documentId: UUID)
     case unlinkWarehouseDocument(movementId: UUID, documentId: UUID)
     case clearDocumentLinkedFinancialRecord(documentId: UUID)

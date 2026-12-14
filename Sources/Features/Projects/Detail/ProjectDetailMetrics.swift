@@ -29,7 +29,9 @@ enum ProjectDetailMetrics {
     }
 
     static func estimatedProfit(project: Project, materialCost: MoneyValue, laborCost: MoneyValue) -> MoneyValue {
-        project.contractAmount - materialCost - laborCost
+        guard project.contractAmount.isValid, !project.contractAmount.isNegative,
+              materialCost.isValid, laborCost.isValid else { return MoneyValue(.nan) }
+        return project.contractAmount - materialCost - laborCost
     }
 
     static func trim(_ value: QuantityValue) -> String {

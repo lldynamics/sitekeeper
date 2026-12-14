@@ -3,39 +3,39 @@ import SwiftUI
 extension DataHealthView {
     @ViewBuilder
     var issueFilterSection: some View {
-        Section(l("问题筛选")) {
-            Picker(l("排序"), selection: $selectedIssueSort) {
+        Section(loc("问题筛选")) {
+            Picker(loc("排序"), selection: $selectedIssueSort) {
                 ForEach(DataHealthIssueSortOption.allCases) { option in
                     Text(option.title).tag(option)
                 }
             }
             .pickerStyle(.menu)
 
-            Picker(l("按项目过滤"), selection: $selectedIssueProjectFilter) {
-                Text(l("全部问题")).tag(DataHealthIssueProjectFilter.all)
-                Text(l("无项目线索")).tag(DataHealthIssueProjectFilter.noProject)
-                Text(l("无效项目关联")).tag(DataHealthIssueProjectFilter.invalidProject)
+            Picker(loc("按项目过滤"), selection: $selectedIssueProjectFilter) {
+                Text(loc("全部问题")).tag(DataHealthIssueProjectFilter.all)
+                Text(loc("无项目线索")).tag(DataHealthIssueProjectFilter.noProject)
+                Text(loc("无效项目关联")).tag(DataHealthIssueProjectFilter.invalidProject)
                 ForEach(store.projects.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { project in
-                    Text(project.name.isEmpty ? l("未命名项目") : project.name)
+                    Text(project.name.isEmpty ? loc("未命名项目") : project.name)
                         .tag(DataHealthIssueProjectFilter.project(project.id))
                 }
             }
             .pickerStyle(.menu)
 
             Toggle(isOn: $showsOnlyAutoFixableIssues) {
-                Label(l("只看可自动修复"), systemImage: "wrench.and.screwdriver")
+                Label(loc("只看可自动修复"), systemImage: "wrench.and.screwdriver")
             }
 
             if !issueSearchKeyword.isEmpty {
-                LabeledContent(l("搜索关键词"), value: issueSearchKeyword)
+                LabeledContent(loc("搜索关键词"), value: issueSearchKeyword)
             }
-            LabeledContent(l("当前筛选结果"), value: "\(filteredIssueCount)")
+            LabeledContent(loc("当前筛选结果"), value: "\(filteredIssueCount)")
 
             if hasActiveIssueFilters {
                 Button {
                     resetIssueFilters()
                 } label: {
-                    Label(l("重置筛选"), systemImage: "arrow.counterclockwise")
+                    Label(loc("重置筛选"), systemImage: "arrow.counterclockwise")
                 }
             }
         }
@@ -43,15 +43,15 @@ extension DataHealthView {
 
     @ViewBuilder
     var issueRepairImpactPreviewSection: some View {
-        Section(l("批量修复影响预览")) {
-            LabeledContent(l("筛选内问题"), value: "\(filteredIssueCount)")
-            LabeledContent(l("可自动修复"), value: "\(autoFixableFilteredIssueCount)")
-            LabeledContent(l("需手动处理"), value: "\(manualFilteredIssueCount)")
-            LabeledContent(l("预计修复引用/关联"), value: "\(filteredRepairActionCount)")
-            LabeledContent(l("预计移入回收站"), value: "\(filteredTrashActionCount)")
+        Section(loc("批量修复影响预览")) {
+            LabeledContent(loc("筛选内问题"), value: "\(filteredIssueCount)")
+            LabeledContent(loc("可自动修复"), value: "\(autoFixableFilteredIssueCount)")
+            LabeledContent(loc("需手动处理"), value: "\(manualFilteredIssueCount)")
+            LabeledContent(loc("预计修复引用/关联"), value: "\(filteredRepairActionCount)")
+            LabeledContent(loc("预计移入回收站"), value: "\(filteredTrashActionCount)")
 
             if repairImpactRows.isEmpty {
-                Text(l("当前筛选项没有可批量执行的修复动作"))
+                Text(loc("当前筛选项没有可批量执行的修复动作"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -61,7 +61,7 @@ extension DataHealthView {
                         .font(.caption)
                 }
                 if repairImpactRows.count > 8 {
-                    Text(lf("其余 %lld 项可在筛选后分批处理", Int64(repairImpactRows.count - 8)))
+                    Text(locFormat("其余 %lld 项可在筛选后分批处理", Int64(repairImpactRows.count - 8)))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -71,10 +71,10 @@ extension DataHealthView {
 
     @ViewBuilder
     var issueRepairRecordPreviewSection: some View {
-        Section(l("修复前影响记录预览")) {
-            LabeledContent(l("引用修复目标"), value: "\(referenceIssueCount)")
+        Section(loc("修复前影响记录预览")) {
+            LabeledContent(loc("引用修复目标"), value: "\(referenceIssueCount)")
             if referenceRepairPreviewIssues.isEmpty {
-                Text(l("当前没有可执行的引用修复目标"))
+                Text(loc("当前没有可执行的引用修复目标"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -84,15 +84,15 @@ extension DataHealthView {
                 }
                 let remaining = max(referenceRepairPreviewIssues.count - impactRecordPreviewLimit, 0)
                 if remaining > 0 {
-                    Text(lf("其余 %lld 条可在下方异常列表查看", Int64(remaining)))
+                    Text(locFormat("其余 %lld 条可在下方异常列表查看", Int64(remaining)))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            LabeledContent(l("孤立清理目标"), value: "\(orphanFileIssueCount)")
+            LabeledContent(loc("孤立清理目标"), value: "\(orphanFileIssueCount)")
             if orphanCleanupPreviewFiles.isEmpty {
-                Text(l("当前没有可清理的孤立原文件"))
+                Text(loc("当前没有可清理的孤立原文件"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -107,7 +107,7 @@ extension DataHealthView {
                 }
                 let remaining = max(orphanCleanupPreviewFiles.count - impactRecordPreviewLimit, 0)
                 if remaining > 0 {
-                    Text(lf("其余 %lld 个孤立文件可在下方异常列表查看", Int64(remaining)))
+                    Text(locFormat("其余 %lld 个孤立文件可在下方异常列表查看", Int64(remaining)))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -122,10 +122,10 @@ extension DataHealthView {
         let visibleItems = isExpanded ? filteredItems : Array(filteredItems.prefix(issuePreviewLimit))
         Section(issueSectionTitle(section.title, filteredCount: filteredItems.count, totalCount: section.items.count)) {
             if section.items.isEmpty {
-                Text(l("未发现问题"))
+                Text(loc("未发现问题"))
                     .foregroundStyle(.secondary)
             } else if filteredItems.isEmpty {
-                Text(l("当前筛选无结果"))
+                Text(loc("当前筛选无结果"))
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(visibleItems) { item in
@@ -137,8 +137,8 @@ extension DataHealthView {
                     } label: {
                         Label(
                             isExpanded
-                            ? l("收起到前 50 条")
-                            : lf("查看全部 %lld 条", Int64(filteredItems.count)),
+                            ? loc("收起到前 50 条")
+                            : locFormat("查看全部 %lld 条", Int64(filteredItems.count)),
                             systemImage: isExpanded ? "chevron.up.circle" : "list.bullet.rectangle"
                         )
                     }
@@ -231,7 +231,7 @@ extension DataHealthView {
            }) {
             actions.insert(
                 .navigate(
-                    title: item.actionTitle ?? l("打开记录"),
+                    title: item.actionTitle ?? loc("打开记录"),
                     route: route
                 ),
                 at: 0
@@ -241,7 +241,7 @@ extension DataHealthView {
             if case .createTodo = action.kind { return true }
             return false
         }) {
-            actions.append(.createTodo(title: l("生成专项待办")))
+            actions.append(.createTodo(title: loc("生成专项待办")))
         }
         return actions
     }
@@ -300,7 +300,7 @@ extension DataHealthView {
             if let project = store.projects.first(where: { $0.id == projectId }) {
                 ProjectWarehouseView(project: project)
             } else {
-                ContentUnavailableView(l("项目不存在"), systemImage: "questionmark.folder")
+                ContentUnavailableView(loc("项目不存在"), systemImage: "questionmark.folder")
             }
         }
     }

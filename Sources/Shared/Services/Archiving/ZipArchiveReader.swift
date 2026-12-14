@@ -67,10 +67,10 @@ struct SimpleZipArchiveReader {
         onEntry: (ScanEntry, () throws -> Data, (URL) throws -> Void) throws -> Void
     ) throws {
         if shouldCancel?() == true { throw ZipReadError.cancelled }
-        let expectedCount = try ZipArchiveEnvelope.entryCount(at: fileURL)
-        guard expectedCount <= UInt64(max(limits.maximumEntryCount, 0)) else {
-            throw ZipReadError.limitExceeded("文件数量过多")
-        }
+        let expectedCount = try ZipArchiveEnvelope.entryCount(
+            at: fileURL, maximumEntries: limits.maximumEntryCount,
+            maximumEntryBytes: limits.maximumEntryBytes, shouldCancel: shouldCancel
+        )
         let archive: Archive
         do { archive = try Archive(url: fileURL, accessMode: .read, pathEncoding: nil) } catch { throw ZipReadError.invalidArchive }
         let (entries, total) = try validatedEntries(in: archive, expectedCount: expectedCount, limits: limits, shouldCancel: shouldCancel)
@@ -102,12 +102,17 @@ struct SimpleZipArchiveReader {
         in archive: Archive, expectedCount: UInt64, limits: BackupArchiveLimits, shouldCancel: (() -> Bool)?
     ) throws -> ([ZIPFoundation.Entry], UInt64) {
         var paths = Set<String>()
+        var remainingPathBytes = limits.maximumIndexPathBytes
         var total: UInt64 = 0
         var entries: [ZIPFoundation.Entry] = []
         // Validate the entire index before exposing any payload to a restore stage.
         for entry in archive {
             if shouldCancel?() == true { throw ZipReadError.cancelled }
-            try validateArchivePath(entry.path)
+            let path = entry.path
+            let pathBytes = path.utf8.count
+            guard pathBytes <= remainingPathBytes else { throw ZipReadError.limitExceeded(path) }
+            remainingPathBytes -= pathBytes
+            try validateArchivePath(path)
             guard paths.insert(entry.path).inserted else { throw ZipReadError.duplicateEntry(entry.path) }
             guard entry.type != .symlink else { throw ZipReadError.unsafePath(entry.path) }
             try limits.validate(path: entry.path, size: entry.uncompressedSize, entryCount: entries.count + 1, total: &total)

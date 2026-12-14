@@ -78,6 +78,42 @@ struct BackupCapacityContractTests {
         #expect(try Data(contentsOf: url) == before)
     }
 
+    @Test func importCopyPublishesOnlyFilesWithinTheByteBudget() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("ordinary.txt")
+        let destination = directory.appendingPathComponent("copy.txt")
+        let payload = Data("ordinary file".utf8)
+        try payload.write(to: source)
+        #expect(throws: CocoaError.self) {
+            try FileOps.copyImportedFile(from: source, to: destination, maximumBytes: payload.count - 1)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["ordinary.txt"])
+        let count = try FileOps.copyImportedFile(from: source, to: destination, maximumBytes: payload.count)
+        #expect(count == payload.count)
+        #expect(try Data(contentsOf: destination) == payload)
+    }
+
+    @Test func metadataStructureBudgetCountsMembersOutsideStrings() throws {
+        let sample = Data(#"{"note":"[1,2]","records":[{},{}]}"#.utf8)
+        try BackupArchiveService.validateMetadataBudget(sample, maximumSyntaxUnits: 8, maximumDepth: 3)
+        #expect(throws: SimpleZipArchiveReader.ZipReadError.self) {
+            try BackupArchiveService.validateMetadataBudget(sample, maximumSyntaxUnits: 7)
+        }
+        #expect(throws: SimpleZipArchiveReader.ZipReadError.self) {
+            try BackupArchiveService.validateMetadataBudget(sample, maximumDepth: 2)
+        }
+    }
+
+    @Test func materialSheetPhotoBudgetIncludesEveryDraft() {
+        let bytes = Data(repeating: 0, count: MaterialSheetPhotoBudget.maximumPhotoBytes)
+        let row = MaterialSheetDraftItem(name: "Sample material", attachmentData: bytes)
+        let first = MaterialSheetDraft(items: Array(repeating: row, count: 16))
+        #expect(MaterialSheetPhotoBudget.permits([first]))
+        #expect(!MaterialSheetPhotoBudget.permits([first, MaterialSheetDraft(items: [row])]))
+    }
+
     @Test func productionStreamingRestoreSupportsArchiveLargerThan500MiB() throws {
         guard BackupImportExportTestSupport.shouldRunLargeBackupStressTests else { return }
         try BackupImportExportTestSupport.assertEmbeddedRestoreRoundtrip(

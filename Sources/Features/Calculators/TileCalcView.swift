@@ -158,28 +158,38 @@ struct TileCalcView: View {
     }
 
     private func calc() {
-        guard let roomLength = roomLengthValidation.doubleValue,
-              let roomWidth = roomWidthValidation.doubleValue,
-              let tileLength = tileLengthValidation.doubleValue,
-              let tileWidth = tileWidthValidation.doubleValue,
-              let wastePercent = wasteValidation.doubleValue,
+        guard let roomLength = roomLengthValidation.decimalValue,
+              let roomWidth = roomWidthValidation.decimalValue,
+              let tileLength = tileLengthValidation.decimalValue,
+              let tileWidth = tileWidthValidation.decimalValue,
+              let wastePercent = wasteValidation.decimalValue,
               let boxPiecesValue = boxValidation.doubleValue else {
             resultModel = nil
             return
         }
         let boxPieces = Int(boxPiecesValue.rounded(.towardZero))
-        let area = roomLength * roomWidth
-        let ra = area * (1 + wastePercent / 100)
-        let ta = (tileLength / 1000) * (tileWidth / 1000)
-        let count = Int(ceil(ra / ta))
-        let boxes = Int(ceil(Double(count) / Double(boxPieces)))
+        guard let estimate = EngineeringCalculations.tileEstimate(
+            roomLengthMeters: roomLength,
+            roomWidthMeters: roomWidth,
+            tileLengthMillimeters: tileLength,
+            tileWidthMillimeters: tileWidth,
+            wastePercent: wastePercent,
+            piecesPerPackage: boxPieces
+        ) else {
+            resultModel = nil
+            return
+        }
+        let area = estimate.floorArea
+        let ra = estimate.adjustedArea
+        let count = estimate.pieceCount
+        let boxes = estimate.packageCount
         resultModel = .singleSection(
             headline: "\(CalculatorCopy.tileHeadlinePrefix) \(CalculatorFormatting.pieces(count)) / \(CalculatorFormatting.packages(boxes))",
             formula: CalculatorResultCopy.tileFormula(),
             items: [
                 CalculationResult.item(CalculatorResultLabel.floorArea, CalculatorFormatting.squareMeters(area)),
                 CalculationResult.item(CalculatorResultLabel.adjustedArea, CalculatorFormatting.squareMeters(ra)),
-                CalculationResult.item(CalculatorResultLabel.adhesive, CalculatorFormatting.kilograms(ra * 5)),
+                CalculationResult.item(CalculatorResultLabel.adhesive, CalculatorFormatting.kilograms(estimate.adhesiveKg)),
                 CalculationResult.item(CalculatorResultLabel.packageCount, CalculatorFormatting.packages(boxes), status: .pass),
             ]
         )

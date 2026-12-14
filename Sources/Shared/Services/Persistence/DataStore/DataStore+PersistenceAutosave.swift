@@ -12,13 +12,19 @@ extension DataStore {
             autosaveFirstMutationAt = now
         }
         guard scheduledSaveTask == nil else { return }
+        let token = UUID()
+        scheduledSaveToken = token
         scheduledSaveTask = Task { [weak self] in
-            await self?.runScheduledSaveLoop()
+            await self?.runScheduledSaveLoop(token: token)
         }
     }
 
-    func runScheduledSaveLoop() async {
-        defer { scheduledSaveTask = nil }
+    func runScheduledSaveLoop(token: UUID) async {
+        defer {
+            if scheduledSaveToken == token {
+                scheduledSaveTask = nil
+            }
+        }
         let minimumPollInterval: Duration = .milliseconds(120)
         while !Task.isCancelled {
             guard let firstMutationAt = autosaveFirstMutationAt,
@@ -53,6 +59,7 @@ extension DataStore {
     }
 
     func cancelScheduledSave() {
+        scheduledSaveToken = UUID()
         scheduledSaveTask?.cancel()
         scheduledSaveTask = nil
         autosaveFirstMutationAt = nil

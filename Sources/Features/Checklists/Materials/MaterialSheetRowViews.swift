@@ -53,7 +53,7 @@ struct MaterialSheetEditableItemRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(isExpanded ? "双击收起编辑项" : "双击展开编辑项")
+        .accessibilityHint(isExpanded ? AppLocalization.string("双击收起编辑项") : AppLocalization.string("双击展开编辑项"))
     }
 
     private var expandedFields: some View {
@@ -135,7 +135,7 @@ struct MaterialSheetEditableItemRow: View {
         return fieldLayout {
             PhotosPicker(selection: photoSelection, maxSelectionCount: 1, matching: .images) {
                 Label(
-                    hasAttachment ? "已添加照片" : "添加照片",
+                    hasAttachment ? AppLocalization.string("已添加照片") : AppLocalization.string("添加照片"),
                     systemImage: hasAttachment ? "photo.fill" : "photo.badge.plus"
                 )
                 .font(.caption)
@@ -146,7 +146,7 @@ struct MaterialSheetEditableItemRow: View {
 
             if hasAttachment {
                 HStack(alignment: .top, spacing: 8) {
-                    Text(item.attachmentFileName ?? "附件")
+                    Text(item.attachmentFileName ?? AppLocalization.string("附件"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -217,7 +217,7 @@ struct MaterialSheetDraftSelectorSection: View {
         Section(AppLocalization.string("材料单草稿")) {
             if activeDrafts.isEmpty {
                 ContentUnavailableView(
-                    "暂无材料单",
+                    AppLocalization.string("暂无材料单"),
                     systemImage: "doc.badge.plus",
                     description: Text(AppLocalization.string("可从材料库点击 + 直接创建，或先在这里新建一个。"))
                 )
@@ -238,7 +238,7 @@ struct MaterialSheetDraftSelectorSection: View {
                 if let selectedDraft {
                     let updatedAt = Formatters.displayDateText(selectedDraft.updatedAt)
                     let count = selectedDraft.items.count
-                    let projectLabel = selectedDraft.projectId.flatMap(projectName) ?? "无归属项目"
+                    let projectLabel = selectedDraft.projectId.flatMap(projectName) ?? AppLocalization.string("无归属项目")
                     Text(String(format: AppLocalization.string("%@ · %d 项 · 更新于 %@"), projectLabel, count, updatedAt))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -287,7 +287,7 @@ struct MaterialSheetSearchSection: View {
             if !searchText.isEmpty {
                 if !hasSearchResults {
                     ContentUnavailableView(
-                        "材料库没有匹配项",
+                        AppLocalization.string("材料库没有匹配项"),
                         systemImage: "shippingbox",
                         description: Text(AppLocalization.string("请先到材料库新增自定义材料，再加入材料单。"))
                     )

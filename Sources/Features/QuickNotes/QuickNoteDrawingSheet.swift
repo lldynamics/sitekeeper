@@ -147,9 +147,8 @@ struct QuickNoteDrawingSheet: View {
 
     private func loadBackgroundImage(_ item: PhotosPickerItem?) async {
         guard let item,
-              let data = try? await item.loadTransferable(type: Data.self),
-              !Task.isCancelled,
-              let image = UIImage(data: data) else { return }
+              let image = await ImageDownsampleService.pickerImage(item),
+              !Task.isCancelled else { return }
         await MainActor.run { backgroundImage = image }
     }
 

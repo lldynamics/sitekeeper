@@ -8,49 +8,51 @@ struct ProjectFileSearchIndexRow: Sendable {
 
 actor ProjectFileSearchIndexService {
     private static let queryCacheLimit = 64
+    private static let cachedIDLimit = 131_072
 
-    private var dataSignature: Int?
-    private var indexRows: [ProjectFileSearchIndexRow] = []
-    private var bigramIndex: [String: [Int]] = [:]
+    private let indexRows: [ProjectFileSearchIndexRow]
+    private let bigramIndex: [String: [Int]]
     private var queryCache: [String: [String]] = [:]
     private var queryCacheOrder: [String] = []
+    private var cachedIDCount = 0
 
-    static func normalizedKeyword(_ text: String) -> String {
+    init(rows: [ProjectFileSearchIndexRow]) throws {
+        indexRows = try rows.map { row in
+            try Task.checkCancellation()
+            return ProjectFileSearchIndexRow(
+                id: row.id,
+                searchableText: Self.normalizedKeyword(row.searchableText),
+                sortDate: row.sortDate
+            )
+        }.sorted { $0.sortDate > $1.sortDate }
+        bigramIndex = try Self.makeBigramIndex(rows: indexRows)
+    }
+
+    private static func normalizedKeyword(_ text: String) -> String {
         text
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
             .lowercased()
     }
 
-    func rebuild(signature: Int, rows: [ProjectFileSearchIndexRow]) {
-        guard dataSignature != signature else { return }
-
-        dataSignature = signature
-        queryCache.removeAll(keepingCapacity: true)
-        queryCacheOrder.removeAll(keepingCapacity: true)
-        indexRows = rows
-            .map { row in
-                ProjectFileSearchIndexRow(
-                    id: row.id,
-                    searchableText: Self.normalizedKeyword(row.searchableText),
-                    sortDate: row.sortDate
-                )
-            }
-            .sorted { lhs, rhs in
-                lhs.sortDate > rhs.sortDate
-            }
-        bigramIndex = Self.makeBigramIndex(rows: indexRows)
-    }
-
-    func search(keyword: String) -> [String] {
+    func search(keyword: String) throws -> [String] {
+        try Task.checkCancellation()
         let normalized = Self.normalizedKeyword(keyword)
         guard !normalized.isEmpty else { return [] }
         if let cached = queryCache[normalized] {
             return cached
         }
 
-        let ids = matchingIDs(for: normalized)
-        cache(ids: ids, for: normalized)
+        let ids = try matchingIDs(for: normalized)
+        if ids.count <= Self.cachedIDLimit {
+            while queryCacheOrder.count == Self.queryCacheLimit || cachedIDCount > Self.cachedIDLimit - ids.count {
+                let expired = queryCacheOrder.removeFirst()
+                cachedIDCount -= queryCache.removeValue(forKey: expired)?.count ?? 0
+            }
+            queryCacheOrder.append(normalized)
+            queryCache[normalized] = ids
+            cachedIDCount += ids.count
+        }
         return ids
     }
 
@@ -66,10 +68,10 @@ actor ProjectFileSearchIndexService {
         return result
     }
 
-    private static func makeBigramIndex(rows: [ProjectFileSearchIndexRow]) -> [String: [Int]] {
+    private static func makeBigramIndex(rows: [ProjectFileSearchIndexRow]) throws -> [String: [Int]] {
         var result: [String: [Int]] = [:]
-        result.reserveCapacity(rows.count * 2)
         for (index, row) in rows.enumerated() {
+            try Task.checkCancellation()
             for bigram in bigrams(in: row.searchableText) {
                 result[bigram, default: []].append(index)
             }
@@ -77,39 +79,25 @@ actor ProjectFileSearchIndexService {
         return result
     }
 
-    private func matchingIDs(for normalized: String) -> [String] {
-        let queryBigrams = Self.bigrams(in: normalized)
-        guard !queryBigrams.isEmpty else {
-            return indexRows.compactMap { row in
-                row.searchableText.contains(normalized) ? row.id : nil
+    private func matchingIDs(for normalized: String) throws -> [String] {
+        // Every match must contain the rarest bigram. Its posting list is already in result order.
+        var candidates: [Int]?
+        for bigram in Self.bigrams(in: normalized) {
+            guard let postings = bigramIndex[bigram] else { return [] }
+            if postings.count < (candidates?.count ?? Int.max) {
+                candidates = postings
             }
         }
 
-        let postingLists = queryBigrams.compactMap { bigramIndex[$0] }
-        guard postingLists.count == queryBigrams.count,
-              let shortest = postingLists.min(by: { $0.count < $1.count }) else {
-            return []
-        }
-
-        var candidates = Set(shortest)
-        for postingList in postingLists where postingList.count != shortest.count || postingList != shortest {
-            candidates.formIntersection(postingList)
-            if candidates.isEmpty { return [] }
-        }
-        return indexRows.enumerated().compactMap { index, row in
-            guard candidates.contains(index), row.searchableText.contains(normalized) else { return nil }
-            return row.id
-        }
-    }
-
-    private func cache(ids: [String], for keyword: String) {
-        if queryCache[keyword] == nil {
-            if queryCacheOrder.count >= Self.queryCacheLimit {
-                let expired = queryCacheOrder.removeFirst()
-                queryCache.removeValue(forKey: expired)
+        var matches: [String] = []
+        // Single-character queries have no bigrams and use the full collection.
+        for offset in 0..<(candidates?.count ?? indexRows.count) {
+            if offset.isMultiple(of: 256) { try Task.checkCancellation() }
+            let row = indexRows[candidates?[offset] ?? offset]
+            if row.searchableText.contains(normalized) {
+                matches.append(row.id)
             }
-            queryCacheOrder.append(keyword)
         }
-        queryCache[keyword] = ids
+        return matches
     }
 }

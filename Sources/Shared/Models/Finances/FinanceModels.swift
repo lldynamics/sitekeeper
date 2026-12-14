@@ -128,6 +128,33 @@ struct MaterialSheetDraftItem: Identifiable, Codable, Sendable {
     }
 }
 
+enum MaterialSheetPhotoBudget {
+    static let maximumPhotoBytes = 512 * 1024
+    static let maximumTotalBytes = 8 * 1024 * 1024
+
+    static func permits(_ drafts: [MaterialSheetDraft]) -> Bool {
+        permits(drafts, total: maximumTotalBytes, perPhoto: maximumPhotoBytes)
+    }
+
+    static func permitsLegacyRestore(_ drafts: [MaterialSheetDraft], limit: Int) -> Bool {
+        permits(drafts, total: limit, perPhoto: limit)
+    }
+
+    private static func permits(_ drafts: [MaterialSheetDraft], total: Int, perPhoto: Int) -> Bool {
+        var remaining = total
+        for draft in drafts {
+            for item in draft.items {
+                let bytes = item.attachmentData?.count ?? 0
+                guard bytes <= perPhoto, bytes <= remaining else { return false }
+                remaining -= bytes
+            }
+        }
+        return true
+    }
+
+    static var limitMessage: String { AppLocalization.string("材料单照片已达到容量上限。") }
+}
+
 struct MaterialSheetDraft: Identifiable, Codable, Sendable {
     var id: UUID
     var title: String

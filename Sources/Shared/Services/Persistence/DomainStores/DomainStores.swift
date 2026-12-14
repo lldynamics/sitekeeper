@@ -20,7 +20,6 @@ struct ProjectActivitySummary: Equatable {
     var collectedIncomeAmount = MoneyValue.zero
     var unattachedReceiptCount = 0
     var unsettledFinancialCount = 0
-    var linkedFinancialRecordIDs: Set<UUID> = []
 
     var latestActivityDate: Date? {
         [

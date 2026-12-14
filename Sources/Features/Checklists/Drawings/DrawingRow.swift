@@ -104,9 +104,6 @@ struct DrawingRow: View {
     }
 
     private var accessibilityLabel: String {
-        if ProjectDetailDrawingHelper.requiresExternalViewer(drawing.fileType) {
-            return String(format: AppLocalization.string("用外部专业看图软件打开 %@"), title)
-        }
         return String(format: AppLocalization.string("打开图纸原件 %@"), title)
     }
 }

@@ -20,7 +20,9 @@ enum BackupImportCoordinator {
                 source: "BackupImportCoordinator.copySelectedBackupToSandbox"
             )
         )
-        try FileManager.default.copyItem(at: selectedURL, to: copiedURL)
+        let budget = min(BackupArchiveLimits.maximumSourceBytes,
+                         try FileOps.availableImportBytes(in: copiedURL.deletingLastPathComponent()))
+        try FileOps.copyImportedFile(from: selectedURL, to: copiedURL, maximumBytes: budget)
         return copiedURL
     }
 
@@ -121,12 +123,37 @@ enum BackupImportCoordinator {
             store.isApplyingBackup = false
             store.cancelScheduledSave()
         }
+        let incomingDrafts = importedSnapshot.materialSheetDrafts
+        let currentDrafts = store.materialSheetDrafts
+        let existingDraftIDs = Set(currentDrafts.map(\.id))
+        let insertedDrafts = incomingDrafts.filter { !existingDraftIDs.contains($0.id) }
+        let projectedDrafts = importMode == .overwrite ? incomingDrafts : currentDrafts + insertedDrafts
+        let addsPhotoData = importMode == .overwrite || insertedDrafts.contains {
+            $0.items.contains { ($0.attachmentData?.count ?? 0) > 0 }
+        }
+        // Older versions embedded original photo bytes. Every valid archive fits
+        // this ceiling even when its photos exceed today's capture limits. Apply
+        // the same ceiling to the merged result so repeated imports cannot grow it.
+        let legacyByteLimit = Int(BackupArchiveLimits.backup.maximumMetadataBytes / 4 * 3)
+        guard !addsPhotoData || MaterialSheetPhotoBudget.permitsLegacyRestore(projectedDrafts, limit: legacyByteLimit) else {
+            throw BackupArchiveError.restoreFailed(MaterialSheetPhotoBudget.limitMessage)
+        }
+
         let preparation = try prepareImport(
             importedSnapshot: importedSnapshot,
             previousSnapshot: previousSnapshot,
             overwritesExistingFiles: importMode == .overwrite
         )
         applyImportMetadata(snapshot: preparation.snapshot, mode: importMode, store: store)
+        if importMode == .merge && addsPhotoData {
+            do {
+                // Include Base64 expansion and the rest of the actual exporter input.
+                _ = try BackupArchiveService.encodeMetadata(store.makeSnapshot(includePhotoFiles: false))
+            } catch {
+                applyImportMetadata(snapshot: previousSnapshot, mode: .overwrite, store: store)
+                throw error
+            }
+        }
 
         return try await commitAppliedImport(
             restoreTransaction: restoreTransaction, restorePolicy: preparation.restorePolicy,

@@ -135,6 +135,11 @@ struct BusinessDateValue: Hashable, Sendable, Codable, Comparable, CustomStringC
         }
     }
 
+    var isDay: Bool {
+        if case .day = kind { return true }
+        return false
+    }
+
     func date(in timeZone: TimeZone = .current) -> Date? {
         switch kind {
         case let .day(day): return day.date(in: timeZone)

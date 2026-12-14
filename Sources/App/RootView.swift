@@ -58,7 +58,7 @@ struct RootView: View {
             mainContentShell
             .disabled(!store.canEditBusinessData)
             .allowsHitTesting(!showOnboarding && store.canEditBusinessData)
-            .accessibilityHidden(!store.canEditBusinessData)
+            .accessibilityHidden(showOnboarding || !store.canEditBusinessData)
 
             if !store.canEditBusinessData {
                 StoreAvailabilityOverlay(
@@ -183,6 +183,8 @@ struct RootView: View {
             SiteTodoView()
                 .navigationTitle(AppLocalization.string("现场待办"))
                 .navigationBarTitleDisplayMode(.inline)
+        case .projects:
+            EmptyView()
         case .lowStock:
             MaterialCenterView(initialTab: .warehouse)
         case .missingReceipt:
@@ -206,25 +208,32 @@ struct RootView: View {
 
     private func handleIncomingURL(_ url: URL) {
         guard let destination = WidgetDeepLinkDestination(url: url) else { return }
-        guard store.canEditBusinessData else {
+        guard store.canEditBusinessData, !showOnboarding else {
             pendingDeepLinkURL = url
             return
         }
         switch destination {
-        case .todos:
+        case .projects:
+            selectedTab = .records
+            widgetDeepLinkDestination = nil
+            return
+        case .todos, .priceSpike:
             selectedTab = .dashboard
         case .lowStock:
             selectedTab = .checklist
-        case .missingReceipt:
+        case .missingReceipt, .project:
             selectedTab = .records
         case .backupOverdue:
             selectedTab = .profile
-        case .priceSpike:
-            selectedTab = .dashboard
-        case .project:
-            selectedTab = .records
         }
-        widgetDeepLinkDestination = destination
+        if widgetDeepLinkDestination != nil {
+            widgetDeepLinkDestination = nil
+            Task { @MainActor in
+                widgetDeepLinkDestination = destination
+            }
+        } else {
+            widgetDeepLinkDestination = destination
+        }
     }
 }
 
@@ -241,6 +250,10 @@ private extension RootView {
         didCompleteOnboarding = true
         completedOnboardingVersion = currentOnboardingVersion
         showOnboarding = false
+        if store.canEditBusinessData, let url = pendingDeepLinkURL {
+            pendingDeepLinkURL = nil
+            handleIncomingURL(url)
+        }
     }
 
     func migrateOnboardingVersionIfNeeded() {

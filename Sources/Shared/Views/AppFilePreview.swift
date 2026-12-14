@@ -3,10 +3,18 @@ import QuickLook
 
 enum AppFilePreviewRoute: Equatable {
     case pdf
+    case cad
     case quickLook
 
     static func route(for url: URL) -> Self {
-        url.pathExtension.lowercased() == "pdf" ? .pdf : .quickLook
+        switch url.pathExtension.lowercased() {
+        case "pdf":
+            return .pdf
+        case "dwg", "dxf":
+            return .cad
+        default:
+            return .quickLook
+        }
     }
 
     static func dismiss(_ route: Self, selection: inout URL?) {
@@ -21,12 +29,13 @@ extension View {
     }
 }
 
-private struct AppPDFPreviewItem: Identifiable {
+private struct AppPreviewItem: Identifiable {
     let url: URL
     var id: URL { url }
 }
 
 private struct AppFilePreviewModifier: ViewModifier {
+    @Environment(DataStore.self) private var store: DataStore?
     @Binding var selection: URL?
 
     func body(content: Content) -> some View {
@@ -34,18 +43,42 @@ private struct AppFilePreviewModifier: ViewModifier {
             .sheet(item: pdfSelection) { item in
                 AppPDFPreviewSheet(url: item.url)
             }
+            .sheet(item: cadSelection) { item in
+                AppCADPreviewSheet(url: item.url, issuePins: resolvedIssuePins(for: item.url))
+            }
             .quickLookPreview(quickLookSelection)
     }
 
-    private var pdfSelection: Binding<AppPDFPreviewItem?> {
+    private func resolvedIssuePins(for url: URL) -> [CADIssuePin] {
+        guard let store else { return [] }
+        let fileKey = AttachmentStoragePath.comparisonKey(url.lastPathComponent)
+        let linkedTodoIDs = Set(
+            store.projectDrawings
+                .filter { AttachmentStoragePath.comparisonKey($0.fileName) == fileKey }
+                .flatMap(\.linkedTodoIDs)
+        )
+        guard !linkedTodoIDs.isEmpty else { return [] }
+        let linkedTodos = store.siteTodos.filter { linkedTodoIDs.contains($0.id) }
+        return CADIssuePinCodec.makePins(from: linkedTodos)
+    }
+
+    private var pdfSelection: Binding<AppPreviewItem?> {
+        selectionBinding(for: .pdf)
+    }
+
+    private var cadSelection: Binding<AppPreviewItem?> {
+        selectionBinding(for: .cad)
+    }
+
+    private func selectionBinding(for route: AppFilePreviewRoute) -> Binding<AppPreviewItem?> {
         Binding(
             get: {
-                guard let selection, AppFilePreviewRoute.route(for: selection) == .pdf else { return nil }
-                return AppPDFPreviewItem(url: selection)
+                guard let selection, AppFilePreviewRoute.route(for: selection) == route else { return nil }
+                return AppPreviewItem(url: selection)
             },
             set: { item in
                 if let item { selection = item.url } else {
-                    AppFilePreviewRoute.dismiss(.pdf, selection: &selection)
+                    AppFilePreviewRoute.dismiss(route, selection: &selection)
                 }
             }
         )
@@ -85,6 +118,33 @@ private struct AppPDFPreviewSheet: View {
                             Label(AppLocalization.string("分享/打开"), systemImage: "square.and.arrow.up")
                         }
                         .accessibilityIdentifier("app-pdf-preview-share")
+                    }
+                }
+        }
+    }
+}
+
+struct AppCADPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let url: URL
+    var issuePins: [CADIssuePin] = []
+    var initialFocusPin: CADIssuePin?
+
+    var body: some View {
+        NavigationStack {
+            AppCADDocumentView(url: url, issuePins: issuePins, initialFocusPin: initialFocusPin)
+                .navigationTitle(url.lastPathComponent)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(AppLocalization.string("关闭")) { dismiss() }
+                            .accessibilityIdentifier("app-cad-preview-close")
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        ShareLink(item: url) {
+                            Label(AppLocalization.string("外部看图/分享"), systemImage: "square.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("app-cad-preview-share")
                     }
                 }
         }

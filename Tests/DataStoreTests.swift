@@ -359,6 +359,88 @@ extension DataStoreTests {
         #expect(testStore.relatedDataCount(for: project.id) == 2)
     }
 
+    @Test func removeProjectCascadePreservesSharedFilesAndProtectsDocumentLinks() throws {
+        testStore.clearAllBusinessData(deleteStoredFiles: false)
+        let photoFile = try PhotoStorage.saveOrThrow(
+            original: TestFixtures.makeJPEGData(),
+            fileName: "shared-project-photo-\(UUID().uuidString).jpg"
+        )
+        let docFile = try ProjectDocumentStorage.savePDFOrThrow(
+            data: Data([0x25, 0x50, 0x44, 0x46]),
+            projectId: UUID()
+        )
+        let methodAttachment = try QuickNoteAttachmentStorage.saveDataOrThrow(
+            Data([0x0A, 0x0B]),
+            fileName: "shared-method-attachment-\(UUID().uuidString).bin"
+        )
+        defer {
+            PhotoStorage.delete(fileNames: [photoFile])
+            ProjectDocumentStorage.delete(fileName: docFile)
+            QuickNoteAttachmentStorage.delete(fileName: methodAttachment)
+        }
+
+        let sharedDocB = ProjectDocument(projectId: UUID(), title: "B共享资料", fileName: docFile)
+        let projectAID = UUID()
+        let changeOrderDoc = ProjectDocument(projectId: projectAID, title: "增项资料", fileName: "co-\(UUID().uuidString).pdf")
+        let reverseFinancial = ProjectFinancialRecord(projectId: projectAID, amount: NumericInputSupport.money("80"))
+        let reverseDoc = ProjectDocument(
+            projectId: projectAID,
+            title: "反向关联票据",
+            fileName: "rev-\(UUID().uuidString).pdf",
+            linkedFinancialRecordId: reverseFinancial.id
+        )
+        let co = ProjectChangeOrder(title: "现场签证", documentIDs: [changeOrderDoc.id])
+        let projectA = Project(id: projectAID, name: "A", location: "", changeOrders: [co])
+        let projectB = Project(id: sharedDocB.projectId, name: "B", location: "")
+
+        let movement = ProjectWarehouseMovement(
+            projectId: projectA.id,
+            materialName: "电缆",
+            unit: "米",
+            quantity: NumericInputSupport.quantity("10"),
+            linkedDocumentIds: [changeOrderDoc.id, reverseDoc.id]
+        )
+
+        testStore.replaceProjects([projectA, projectB])
+        testStore.replaceDailyLogs([
+            DailyLog(date: BusinessDateValue(legacyText: "2026-05-16"), weather: "晴", content: "A日志", workers: NumericInputSupport.quantity("1"), photos: [LogPhoto(fileName: photoFile)], projectId: projectA.id),
+            DailyLog(date: BusinessDateValue(legacyText: "2026-05-16"), weather: "晴", content: "B日志", workers: NumericInputSupport.quantity("1"), photos: [LogPhoto(fileName: photoFile)], projectId: projectB.id)
+        ])
+        testStore.replaceQuickNotes([
+            QuickNote(title: "A随手记", projectId: projectA.id, attachments: [QuickNoteAttachment(kind: .file, fileName: methodAttachment)])
+        ])
+        testStore.replaceConstructionMethods([
+            ConstructionMethod(title: "工法", attachments: [QuickNoteAttachment(kind: .file, fileName: methodAttachment)])
+        ])
+        let docA = ProjectDocument(projectId: projectA.id, title: "A共享资料", fileName: docFile)
+        testStore.replaceProjectDocuments([docA, sharedDocB, changeOrderDoc, reverseDoc])
+        testStore.replaceProjectFinancialRecords([reverseFinancial])
+        testStore.replaceProjectWarehouseMovements([movement])
+
+        let warehouseDeletion = ProjectWarehouseDeletionActions.execute(
+            ids: Set([movement.id]),
+            deleteAttachments: true,
+            store: testStore
+        )
+        #expect(warehouseDeletion?.documents == nil)
+        #expect(testStore.projectDocuments.contains { $0.id == changeOrderDoc.id })
+        #expect(testStore.projectDocuments.contains { $0.id == reverseDoc.id })
+
+        let docDeletion = ProjectDetailFinanceDocumentActions.executeDocumentDeletion(
+            ids: Set([docA.id]),
+            store: testStore,
+            documentCleanupMode: .immediate,
+            recordsAuditImmediately: true
+        )
+        #expect(docDeletion?.removableDocumentFileNames.isEmpty == true)
+        #expect(ProjectDocumentStorage.exists(fileName: docFile))
+
+        let projectDeletion = testStore.removeProjectCascade(projectA.id)
+        projectDeletion.performDeferredFileCleanup()
+        #expect(PhotoStorage.exists(fileName: photoFile))
+        #expect(QuickNoteAttachmentStorage.exists(fileName: methodAttachment))
+    }
+
     // MARK: - flushSave
 
     @Test func flushSaveWritesToDisk() async throws {
@@ -381,5 +463,32 @@ extension DataStoreTests {
         let restored = DataStore(storageDirectory: storageDirectory)
         await restored.awaitInitialLoad()
         #expect(restored.projects.contains { $0.name == "flush pending" })
+    }
+
+    @Test func clearAllBusinessDataAsyncCancelsPendingSaveAndPurgesQuarantine() async throws {
+        let project = Project(
+            name: "pending-before-clear",
+            location: "",
+            status: .active,
+            startDate: BusinessDateValue(legacyText: "2025-01-01"),
+            expectedEndDate: BusinessDateValue(legacyText: "2025-06-01")
+        )
+        testStore.appendProject(project)
+        testStore.scheduleSave()
+
+        let quarantineRoot = storageDirectory.appendingPathComponent("QuarantineTestRoot", isDirectory: true)
+        try FileManager.default.createDirectory(at: quarantineRoot, withIntermediateDirectories: true)
+        FileQuarantineStore.withRootURLForTesting(quarantineRoot) {
+            FileQuarantineStore.purgeAll()
+            #expect(FileQuarantineStore.loadEntries().isEmpty)
+        }
+
+        await testStore.clearAllBusinessDataAsync(deleteStoredFiles: true)
+        #expect(testStore.projects.isEmpty)
+
+        let reopened = DataStore(storageDirectory: storageDirectory)
+        await reopened.awaitInitialLoad()
+        #expect(reopened.projects.isEmpty)
+        #expect(FileQuarantineStore.loadEntries().isEmpty)
     }
 }

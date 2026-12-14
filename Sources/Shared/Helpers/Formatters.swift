@@ -124,65 +124,28 @@ enum Formatters {
 
     /// 中文大写金额转换（用于现场防手滑录错大写校验）
     static func chineseCurrencySpellout(_ text: String) -> String? {
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let decimal = Decimal(string: clean), decimal >= 0, decimal < 100_000_000_000 else {
+        let clean = NumericInputSupport.normalizeSeparators(in: text).filter { !$0.isWhitespace }
+        guard !clean.isEmpty,
+              let decimal = DataValueParser.decimalValueIfPresent(from: clean, requiresEntireString: true),
+              !decimal.isNaN, decimal >= 0, decimal < 100_000_000_000 else {
             return nil
         }
-        if decimal == 0 { return "零元整" }
-
-        let digits = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"]
-        let integerUnits = ["", "拾", "佰", "仟"]
-        let sectionUnits = ["", "万", "亿"]
 
         var source = decimal
         var rounded = Decimal.zero
         NSDecimalRound(&rounded, &source, 2, .plain)
+        if rounded == 0 { return "零元整" }
 
-        let number = NSDecimalNumber(decimal: rounded)
-        let totalCents = Int64((number.doubleValue * 100).rounded())
+        var scaled = Decimal.zero
+        var hundred = Decimal(100)
+        NSDecimalMultiply(&scaled, &rounded, &hundred, .plain)
+        let totalCents = NSDecimalNumber(decimal: scaled).int64Value
         let integerPart = totalCents / 100
         let jiao = Int((totalCents % 100) / 10)
         let fen = Int(totalCents % 10)
 
-        var result = ""
-
-        if integerPart > 0 {
-            var tempInt = integerPart
-            var sectionIndex = 0
-            var intStr = ""
-
-            while tempInt > 0 {
-                let section = Int(tempInt % 10_000)
-                if section > 0 {
-                    var secStr = ""
-                    var secTemp = section
-                    var unitIndex = 0
-                    var zeroFlag = false
-
-                    while secTemp > 0 {
-                        let digit = secTemp % 10
-                        if digit == 0 {
-                            if !zeroFlag && !secStr.isEmpty {
-                                secStr = digits[0] + secStr
-                                zeroFlag = true
-                            }
-                        } else {
-                            secStr = digits[digit] + integerUnits[unitIndex] + secStr
-                            zeroFlag = false
-                        }
-                        secTemp /= 10
-                        unitIndex += 1
-                    }
-                    intStr = secStr + sectionUnits[sectionIndex] + intStr
-                } else if !intStr.isEmpty && !intStr.hasPrefix(digits[0]) {
-                    intStr = digits[0] + intStr
-                }
-                tempInt /= 10_000
-                sectionIndex += 1
-            }
-            result += intStr + "元"
-        }
-
+        let digits = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"]
+        var result = spellChineseIntegerSections(integerPart, digits: digits)
         if jiao == 0 && fen == 0 {
             result += "整"
         } else {
@@ -191,13 +154,54 @@ enum Formatters {
             } else if integerPart > 0 && fen > 0 {
                 result += "零"
             }
-            if fen > 0 {
-                result += digits[fen] + "分"
-            } else if jiao > 0 {
-                result += "整"
-            }
+            result += fen > 0 ? (digits[fen] + "分") : "整"
         }
         return result
+    }
+
+    private static func spellChineseIntegerSections(_ integerPart: Int64, digits: [String]) -> String {
+        guard integerPart > 0 else { return "" }
+        let sections: [(Int, String)] = [
+            (Int(integerPart / 100_000_000), "亿"),
+            (Int((integerPart / 10_000) % 10_000), "万"),
+            (Int(integerPart % 10_000), "")
+        ]
+        var output = ""
+        var hasHigher = false
+        var needsZero = false
+        for (section, unit) in sections {
+            if section == 0 {
+                if hasHigher { needsZero = true }
+                continue
+            }
+            if hasHigher && (needsZero || section < 1_000) {
+                output += digits[0]
+            }
+            output += spellFourDigitSection(section, digits: digits) + unit
+            hasHigher = true
+            needsZero = false
+        }
+        return output + "元"
+    }
+
+    private static func spellFourDigitSection(_ section: Int, digits: [String]) -> String {
+        let units = ["仟", "佰", "拾", ""]
+        let divisors = [1_000, 100, 10, 1]
+        var text = ""
+        var pendingZero = false
+        for (index, divisor) in divisors.enumerated() {
+            let digit = (section / divisor) % 10
+            if digit == 0 {
+                if !text.isEmpty { pendingZero = true }
+            } else {
+                if pendingZero {
+                    text += digits[0]
+                    pendingZero = false
+                }
+                text += digits[digit] + units[index]
+            }
+        }
+        return text
     }
 
     static func money(decimal value: Decimal) -> String {
@@ -220,12 +224,13 @@ enum Formatters {
         func formatter(_ format: String, timeZone: TimeZone) -> DateFormatter {
             lock.lock()
             defer { lock.unlock() }
-            let key = timeZone.identifier + "|" + format
+            let frozenZone = TimeZone(identifier: timeZone.identifier) ?? timeZone
+            let key = frozenZone.identifier + "|" + format
             if let cached = formatters[key] { return cached }
             let formatter = DateFormatter()
             formatter.locale = posixLocale
             formatter.calendar = Calendar(identifier: .gregorian)
-            formatter.timeZone = timeZone
+            formatter.timeZone = frozenZone
             formatter.dateFormat = format
             formatters[key] = formatter
             return formatter

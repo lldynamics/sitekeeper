@@ -90,7 +90,7 @@ enum MaterialSheetLogicHelpers {
 
     static func draftDisplayName(_ draft: MaterialSheetDraft) -> String {
         let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? "未命名材料单" : title
+        return title.isEmpty ? AppLocalization.string("未命名材料单") : title
     }
 
     static func projectName(for projectId: UUID, projects: [Project]) -> String? {
@@ -101,9 +101,9 @@ enum MaterialSheetLogicHelpers {
         if let projectId,
            let projectName = projectName(for: projectId, projects: projects),
            !projectName.isEmpty {
-            return "\(projectName)-材料单"
+            return String(format: AppLocalization.string("%@-材料单"), projectName)
         }
-        return "材料单-\(Formatters.date.string(from: now))"
+        return String(format: AppLocalization.string("材料单-%@"), Formatters.date.string(from: now))
     }
 
     static func resolvedDraftTitle(input: String, projectId: UUID?, projects: [Project]) -> String {
@@ -265,11 +265,15 @@ enum MaterialSheetLogicHelpers {
 
     static func materialItemAccessibilityLabel(_ item: MaterialSheetItem, isExpanded: Bool) -> String {
         var parts = [item.name]
-        if !item.specification.isEmpty { parts.append("规格 \(item.specification)") }
-        parts.append("数量 \(item.quantity)\(item.unit)")
-        if !item.unitPrice.isEmpty { parts.append("估价 \(item.unitPrice) 元") }
-        parts.append(isExpanded ? "已展开" : "已收起")
-        return parts.joined(separator: "，")
+        if !item.specification.isEmpty {
+            parts.append(String(format: AppLocalization.string("规格 %@"), item.specification))
+        }
+        parts.append(String(format: AppLocalization.string("数量 %@%@"), item.quantity, item.unit))
+        if !item.unitPrice.isEmpty {
+            parts.append(String(format: AppLocalization.string("估价 %@ 元"), item.unitPrice))
+        }
+        parts.append(isExpanded ? AppLocalization.string("已展开") : AppLocalization.string("已收起"))
+        return parts.joined(separator: AppLocalization.string("，"))
     }
 
     static func normalizedMaterialListQuantity(_ value: String) -> String {

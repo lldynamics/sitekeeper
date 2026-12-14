@@ -21,33 +21,20 @@ extension DataStore {
             return false
         }
         cancelScheduledSave()
-        if deleteStoredFiles {
-            DataStoreDeferredFileCleanup.combined(
-                summary: "dataStore.clearAllBusinessData",
-                cleanups: [
-                    DataStoreDeferredFileCleanup.photoFiles(
-                        PhotoStorage.allStoredFileNames(),
-                        summary: "dataStore.clearAll.photos"
-                    ),
-                    DataStoreDeferredFileCleanup.drawingFiles(
-                        DrawingStorage.allStoredFileNames(),
-                        summary: "dataStore.clearAll.drawings"
-                    ),
-                    DataStoreDeferredFileCleanup.projectDocumentFiles(
-                        ProjectDocumentStorage.allStoredFileNames(),
-                        summary: "dataStore.clearAll.projectDocuments"
-                    ),
-                    DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
-                        QuickNoteAttachmentStorage.allStoredFileNames(),
-                        summary: "dataStore.clearAll.quickNoteAttachments"
-                    )
-                ]
-            )
-            .perform()
-            StorageIssueLog.clear()
-        }
+        let inFlightPersistTask = persistTask
+        persistTask = nil
+        inFlightPersistTask?.cancel()
         clearAllData()
         save(includePhotoFiles: false)
+        if deleteStoredFiles {
+            DataStoreDeferredFileCleanup.permanentlyDeletePhotoFiles(PhotoStorage.allStoredFileNames())
+            DataStoreDeferredFileCleanup.permanentlyDeleteDrawingFiles(DrawingStorage.allStoredFileNames())
+            DataStoreDeferredFileCleanup.permanentlyDeleteProjectDocumentFiles(ProjectDocumentStorage.allStoredFileNames())
+            DataStoreDeferredFileCleanup.permanentlyDeleteQuickNoteAttachmentFiles(QuickNoteAttachmentStorage.allStoredFileNames())
+            DataStoreDeferredFileCleanup.permanentlyDeleteRecoverableStoresAndCaches()
+            AppCADViewStateStore.clearAll()
+            StorageIssueLog.clear()
+        }
         return true
     }
 
@@ -70,26 +57,36 @@ extension DataStore {
         }
         defer { withExtendedLifetime(copyPlan) {} }
         cancelScheduledSave()
+        let inFlightPersistTask = persistTask
+        persistTask = nil
+        inFlightPersistTask?.cancel()
+        _ = await inFlightPersistTask?.result
         guard !Task.isCancelled else {
             persistenceErrorMessage = CancellationError().localizedDescription
             return false
         }
-        do {
-            if deleteStoredFiles { try BusinessDraftStore.scoped(to: storeURL).removeAll() }
-        } catch {
-            persistenceErrorMessage = error.localizedDescription
-            return false
-        }
         isApplyingBackup = true
         defer { isApplyingBackup = false }
-        if deleteStoredFiles { await deleteBusinessFiles(onProgress: onProgress) }
 
+        let rollbackSnapshot = makeSnapshot(includePhotoFiles: false)
         onProgress?(AppLocalization.string("正在写入空数据"))
         clearAllData()
         do {
             try await persistAppliedBackup()
-            onProgress?(AppLocalization.string("正在清理试用副本"))
-            try await FileIOTaskRunner.run(priority: .userInitiated) { try copyPlan?.removeAll() }
+        } catch {
+            applyLoadedSnapshot(rollbackSnapshot)
+            persistenceErrorMessage = error.localizedDescription
+            return false
+        }
+
+        do {
+            if deleteStoredFiles {
+                try BusinessDraftStore.scoped(to: storeURL).removeAll()
+                AppCADViewStateStore.clearAll()
+                await deleteBusinessFiles(onProgress: onProgress)
+                onProgress?(AppLocalization.string("正在清理试用副本"))
+                try await FileIOTaskRunner.run(priority: .userInitiated) { try copyPlan?.removeAll() }
+            }
             onProgress?(AppLocalization.string("清空完成"))
             return true
         } catch {
@@ -108,31 +105,23 @@ extension DataStore {
         await withTaskGroup(of: Void.self) { group in
             group.addTask(priority: .userInitiated) {
                 guard !Task.isCancelled else { return }
-                DataStoreDeferredFileCleanup.photoFiles(
-                    photoNames,
-                    summary: "dataStore.clearAllAsync.photos"
-                )?.perform()
+                DataStoreDeferredFileCleanup.permanentlyDeletePhotoFiles(photoNames)
             }
             group.addTask(priority: .userInitiated) {
                 guard !Task.isCancelled else { return }
-                DataStoreDeferredFileCleanup.drawingFiles(
-                    drawingNames,
-                    summary: "dataStore.clearAllAsync.drawings"
-                )?.perform()
+                DataStoreDeferredFileCleanup.permanentlyDeleteDrawingFiles(drawingNames)
             }
             group.addTask(priority: .userInitiated) {
                 guard !Task.isCancelled else { return }
-                DataStoreDeferredFileCleanup.projectDocumentFiles(
-                    documentNames,
-                    summary: "dataStore.clearAllAsync.projectDocuments"
-                )?.perform()
+                DataStoreDeferredFileCleanup.permanentlyDeleteProjectDocumentFiles(documentNames)
             }
             group.addTask(priority: .userInitiated) {
                 guard !Task.isCancelled else { return }
-                DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
-                    attachmentNames,
-                    summary: "dataStore.clearAllAsync.quickNoteAttachments"
-                )?.perform()
+                DataStoreDeferredFileCleanup.permanentlyDeleteQuickNoteAttachmentFiles(attachmentNames)
+            }
+            group.addTask(priority: .userInitiated) {
+                guard !Task.isCancelled else { return }
+                DataStoreDeferredFileCleanup.permanentlyDeleteRecoverableStoresAndCaches()
             }
             await group.waitForAll()
         }
@@ -145,7 +134,7 @@ extension DataStore {
             }
             await group.waitForAll()
         }
-        }
+    }
 
     func refreshSearchIndexVersion() {
         searchIndexVersion &+= 1

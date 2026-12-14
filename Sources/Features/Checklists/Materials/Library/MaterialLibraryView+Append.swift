@@ -129,7 +129,12 @@ extension MaterialLibraryView {
             appendState.recentlyAddedDraftID = output.targetDraftID
             appendState.recentlyAddedDraftTitle = output.targetTitle
             appendState.recentlyAddedItemCount = contexts.count
-            appendState.showOpenMaterialSheetPrompt = promptAfterAdd && showPostAddPrompt
+            let shouldPrompt = promptAfterAdd && showPostAddPrompt
+            if deferToastUntilSheetDismissal {
+                appendState.deferredOpenMaterialSheetPrompt = shouldPrompt
+            } else {
+                appendState.showOpenMaterialSheetPrompt = shouldPrompt
+            }
             return true
         }
     }
@@ -143,9 +148,14 @@ extension MaterialLibraryView {
     }
 
     func flushDeferredOperationMessage() {
-        guard let message = appendState.deferredOperationMessage else { return }
-        appendState.deferredOperationMessage = nil
-        operationMessage = message
+        if let message = appendState.deferredOperationMessage {
+            appendState.deferredOperationMessage = nil
+            operationMessage = message
+        }
+        if appendState.deferredOpenMaterialSheetPrompt {
+            appendState.deferredOpenMaterialSheetPrompt = false
+            appendState.showOpenMaterialSheetPrompt = true
+        }
     }
 
     func handlePendingAddContextChange(_: UUID?, _ newValue: UUID?) {
@@ -202,7 +212,7 @@ extension MaterialLibraryView {
         lastAppendTargetModeRaw = MaterialSheetTargetMode.existing.rawValue
         lastAppendDraftIDRaw = newDraft.id.uuidString
         lastAppendProjectIDRaw = ""
-        operationMessage = "已创建默认材料单「\(newDraft.title)」"
+        operationMessage = String(format: AppLocalization.string("已创建默认材料单「%@」"), newDraft.title)
         return newDraft.id
     }
 

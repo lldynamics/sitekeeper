@@ -167,7 +167,7 @@ enum ExportFileURLPreparer {
         if cleaned.isEmpty {
             cleaned = "导出文件"
         }
-        if cleaned.split(separator: ".").count == 1, !fallbackExtension.isEmpty {
+        if (cleaned as NSString).pathExtension.isEmpty, !fallbackExtension.isEmpty {
             cleaned += ".\(fallbackExtension)"
         }
         return cleaned

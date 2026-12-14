@@ -41,15 +41,7 @@ enum QuickNoteAttachmentStorage {
         let fileName = makeFileName(extension: ext)
         let target = try validatedFileURL(for: fileName)
         try ensureDirectoryExists()
-        try FileOps.replaceByCopyWithRollback(
-            from: source,
-            to: target,
-            context: .init(
-                event: "quick_note_attachment.import_file",
-                category: .fileStorage,
-                source: "QuickNoteAttachmentStorage.importFileOrThrow"
-            )
-        )
+        try FileOps.copyImportedFile(from: source, to: target, maximumBytes: TransferLimitPolicy.maxImportBytes)
         return QuickNoteAttachment(kind: .file, fileName: fileName, originalName: source.lastPathComponent)
     }
 
@@ -58,15 +50,7 @@ enum QuickNoteAttachmentStorage {
         let fileName = makeFileName(extension: ext)
         let target = try validatedFileURL(for: fileName)
         try ensureDirectoryExists()
-        try FileOps.replaceByCopyWithRollback(
-            from: source,
-            to: target,
-            context: .init(
-                event: "quick_note_attachment.import_video",
-                category: .fileStorage,
-                source: "QuickNoteAttachmentStorage.importVideoOrThrow"
-            )
-        )
+        try FileOps.copyImportedFile(from: source, to: target, maximumBytes: TransferLimitPolicy.maxImportBytes)
         let byteSize = fileSize(for: fileName)
         let durationSeconds: Double? = await {
             let asset = AVURLAsset(url: target)
@@ -154,6 +138,21 @@ enum QuickNoteAttachmentStorage {
         }
     }
 
+    static func deletePermanently(fileNames: [String]) {
+        for fileName in fileNames {
+            defer { StorageThumbnailCache.invalidate(resourceURL: fileURL(for: fileName)) }
+            do {
+                try fileFamily.deletePermanentlyOrThrow(
+                    fileName: fileName,
+                    event: "quick_note_attachment.permanent_delete",
+                    source: "QuickNoteAttachmentStorage.deletePermanently"
+                )
+            } catch {
+                DocumentStorageIssueLogger.record("quick_note_attachment.permanent_delete_failed", fileName: fileName, error: error)
+            }
+        }
+    }
+
     static func backupFiles(
         for notes: [QuickNote],
         extraAttachments: [QuickNoteAttachment] = []
@@ -190,8 +189,11 @@ enum QuickNoteAttachmentStorage {
         for notes: [QuickNote],
         extraAttachments: [QuickNoteAttachment] = []
     ) -> [String] {
-        let referenced = referencedFileNames(for: notes, extraAttachments: extraAttachments)
-        return allStoredFileNames().filter { !referenced.contains($0) }
+        let referencedKeys = Set(
+            referencedFileNames(for: notes, extraAttachments: extraAttachments)
+                .map(AttachmentStoragePath.comparisonKey)
+        )
+        return allStoredFileNames().filter { !referencedKeys.contains(AttachmentStoragePath.comparisonKey($0)) }
     }
 
     static func restore(_ files: [QuickNoteAttachmentBackupFile]) {

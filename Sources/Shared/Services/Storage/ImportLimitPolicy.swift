@@ -116,15 +116,28 @@ enum TransferLimitPolicy {
     }
 
     static func genericTooLargeMessage(itemName: String, size: Int, limit: Int = maxImportBytes) -> String {
-        "\(itemName)过大（\(formattedBytes(size))），请控制在 \(formattedBytes(limit)) 内。"
+        String(
+            format: AppLocalization.string("%@过大（%@），请控制在 %@ 内。"),
+            itemName,
+            formattedBytes(size),
+            formattedBytes(limit)
+        )
     }
 
     static func fileTooLargeMessage(fileName: String, size: Int, limit: Int = maxImportBytes) -> String {
-        "\(fileName)（文件过大：\(formattedBytes(size))，上限 \(formattedBytes(limit))）"
+        String(
+            format: AppLocalization.string("%@（文件过大：%@，上限 %@）"),
+            fileName,
+            formattedBytes(size),
+            formattedBytes(limit)
+        )
     }
 }
 
 enum ImportLimitPolicy {
+    static let maximumBatchMembers = 100
+    static var maximumBatchBytes: Int { TransferLimitPolicy.maxImportBytes * 2 }
+
     static var maxImportBytes: Int { TransferLimitPolicy.maxImportBytes }
 
     static func genericTooLargeMessage(itemName: String, size: Int, limit: Int = maxImportBytes) -> String {

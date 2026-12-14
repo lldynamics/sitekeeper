@@ -125,19 +125,51 @@ extension QuotationView {
     }
 
     func applyQuotationTemplate(_ template: ProjectTemplate) {
-        guard let line = template.content
+        let lines = template.content
             .split(separator: "\n")
-            .map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty }) else { return }
-        let parsed = NumericInputSupport.parseQuotationTemplateLine(line, defaultPrice: "0")
-        formName = parsed.name.isEmpty ? template.name : parsed.name
-        formPrice = parsed.price
-        if let parsedUnit = parsed.unit, !parsedUnit.isEmpty {
-            formUnit = parsedUnit
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return }
+        if lines.count == 1, let line = lines.first {
+            let parsed = NumericInputSupport.parseQuotationTemplateLine(line, defaultPrice: "0")
+            formName = parsed.name.isEmpty ? template.name : parsed.name
+            formPrice = parsed.price
+            if let parsedUnit = parsed.unit, !parsedUnit.isEmpty {
+                formUnit = parsedUnit
+            }
+            if formQty.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { formQty = "1" }
+            if formUnit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { formUnit = AppLocalization.string("项") }
+            if formNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { formNotes = AppLocalization.string("模板导入") }
+            return
         }
-        if formQty.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { formQty = "1" }
-        if formUnit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { formUnit = AppLocalization.string("项") }
-        if formNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { formNotes = AppLocalization.string("模板导入") }
+        let defaultUnit = AppLocalization.string("项")
+        let importNote = formNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? AppLocalization.string("模板导入")
+            : formNotes
+        let trimmedVersion = formVersionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = trimmedVersion.isEmpty ? "V1" : trimmedVersion
+        for line in lines {
+            let parsed = NumericInputSupport.parseQuotationTemplateLine(line, defaultPrice: "0")
+            let name = parsed.name.isEmpty ? template.name : parsed.name
+            let unit = (parsed.unit?.isEmpty == false) ? (parsed.unit ?? defaultUnit) : defaultUnit
+            store.appendQuoteItem(QuoteItem(
+                name: name,
+                unitPrice: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(parsed.price, kind: .amount)),
+                quantity: NumericInputSupport.quantity("1"),
+                unit: unit,
+                notes: importNote,
+                taxRate: NumericInputSupport.quantity(NumericInputSupport.normalizedStorageText(formTax, kind: .taxRate)),
+                discountRate: NumericInputSupport.quantity(NumericInputSupport.normalizedStorageText(formDiscount, kind: .discountRate)),
+                versionName: version,
+                status: formStatus,
+                customerConfirmedDate: formCustomerConfirmedDate,
+                contractAmount: .zero,
+                projectId: formProjectId
+            ))
+        }
+        store.scheduleSave()
+        activeSheet = nil
+        operationNotice = .info(String(format: AppLocalization.string("已按模板导入 %lld 条报价"), Int64(lines.count)))
     }
 
     func generateQuoteItems() {

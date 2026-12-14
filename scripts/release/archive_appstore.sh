@@ -210,8 +210,15 @@ APP_PATH="$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -type d -name
 
 echo "==> Verifying archived signing and privacy manifest"
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-PRIVACY_MANIFEST="$(find "$APP_PATH" -type f -name 'PrivacyInfo.xcprivacy' -print -quit)"
-[[ -n "$PRIVACY_MANIFEST" ]] || { echo "ERROR: PrivacyInfo.xcprivacy is missing from the archive." >&2; exit 8; }
+PRIVACY_MANIFEST="$APP_PATH/PrivacyInfo.xcprivacy"
+[[ -f "$PRIVACY_MANIFEST" ]] || { echo "ERROR: PrivacyInfo.xcprivacy is missing from the app bundle." >&2; exit 8; }
+for appex_path in "$APP_PATH/PlugIns"/*.appex; do
+  [[ -d "$appex_path" ]] || continue
+  [[ -f "$appex_path/PrivacyInfo.xcprivacy" ]] || {
+    echo "ERROR: PrivacyInfo.xcprivacy is missing from extension $(basename "$appex_path")." >&2
+    exit 8
+  }
+done
 
 ENTITLEMENTS_PATH="$ARTIFACT_DIR/archived-app-entitlements.plist"
 codesign -d --entitlements :- "$APP_PATH" >"$ENTITLEMENTS_PATH" 2>/dev/null

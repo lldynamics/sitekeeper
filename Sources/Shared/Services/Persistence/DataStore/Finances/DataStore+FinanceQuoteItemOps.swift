@@ -16,7 +16,7 @@ extension DataStore {
     }
 
     func mergeQuoteItemsByID(_ items: [QuoteItem]) {
-        replaceQuoteItems(mergedFinanceElementsByID(quoteItems, with: items))
+        replaceQuoteItems(mergedUniqueByID(quoteItems, with: items))
     }
 
     func restoreQuoteItems(from deletion: DataStoreRemovalResult<QuoteItem>) {
@@ -30,7 +30,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<QuoteItem> {
-        removeFinanceElements(
+        removeElements(
             from: quoteItems,
             ids: ids,
             id: \.id,

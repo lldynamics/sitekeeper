@@ -91,6 +91,41 @@ struct ProjectFinancialMetricsTests {
         #expect(store.projectActivitySummary(for: projectId).unattachedReceiptCount == 1)
     }
 
+    @Test @MainActor func replacingReceiptIDsRefreshesProjectActivityAndChecksBothLinkDirections() {
+        let project = Project(name: "Receipts", location: "")
+        let document = ProjectDocument(projectId: project.id, title: "Receipt", fileName: "receipt.pdf")
+        var record = ProjectFinancialRecord(projectId: project.id, category: .material, linkedDocumentIds: [document.id])
+        let foreign = ProjectDocument(
+            projectId: UUID(), title: "Different project", fileName: "foreign.pdf", linkedFinancialRecordId: record.id
+        )
+        let store = ProjectStore()
+        store.setProjects([project])
+        store.setProjectDocuments([document, foreign])
+        store.setProjectFinancialRecords([record])
+        #expect(store.projectActivitySummary(for: project.id).unattachedReceiptCount == 0)
+
+        record.linkedDocumentIds = [foreign.id]
+        store.setProjectFinancialRecords([record])
+        #expect(store.projectActivitySummary(for: project.id).unattachedReceiptCount == 1)
+        #expect(ProjectFinancialMetrics.missingReceiptRecords([record], documents: [document, foreign]).map(\.id) == [record.id])
+        #expect(ProjectDetailFinanceDocumentActions.linkedDocuments(for: record, documents: [document, foreign]).isEmpty)
+
+        var reverse = document
+        reverse.linkedFinancialRecordId = record.id
+        store.setProjectDocuments([reverse, foreign])
+        #expect(store.projectActivitySummary(for: project.id).unattachedReceiptCount == 0)
+        #expect(ProjectFinancialMetrics.missingReceiptRecords([record], documents: [reverse, foreign]).isEmpty)
+        #expect(ProjectDetailFinanceDocumentActions.linkedDocuments(for: record, documents: [reverse, foreign]).map(\.id) == [reverse.id])
+
+        record.linkedDocumentIds = [document.id]
+        store.setProjectFinancialRecords([record])
+        store.setProjectDocuments([document])
+        var replacement = document
+        replacement.id = UUID()
+        store.setProjectDocuments([replacement])
+        #expect(store.projectActivitySummary(for: project.id).unattachedReceiptCount == 1)
+    }
+
     @Test func zeroValuedDetailsDoNotFallBackToStaleManualCosts() {
         let project = Project(
             name: "零价明细",
@@ -127,9 +162,10 @@ struct ProjectFinancialMetricsTests {
         let draft = ProjectFinancialRecord(projectId: projectId, category: .material, status: .draft)
         let archived = ProjectFinancialRecord(projectId: projectId, category: .material, status: .archived)
 
-        #expect(BookAttachmentFilter.unattached.matches(active) { _ in [] })
-        #expect(!BookAttachmentFilter.unattached.matches(draft) { _ in [] })
-        #expect(!BookAttachmentFilter.unattached.matches(archived) { _ in [] })
+        #expect(BookAttachmentFilter.unattached.matches(active) { _ in false })
+        #expect(!BookAttachmentFilter.unattached.matches(active) { _ in true })
+        #expect(!BookAttachmentFilter.unattached.matches(draft) { _ in false })
+        #expect(!BookAttachmentFilter.unattached.matches(archived) { _ in false })
     }
 
     @Test func financialSummaryAndPaidFallbackUseOneSharedRule() {

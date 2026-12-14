@@ -61,10 +61,10 @@ extension QuickNoteEditSheet {
         projectDocumentGenerationTask = Task {
             let imageDataByFileName = await buildProjectDocumentImageDataMap()
             guard !Task.isCancelled else { return }
-            let pdfData = makeProjectDocumentPDF(imageDataByFileName: imageDataByFileName)
+            let pdfResult = makeProjectDocumentPDF(imageDataByFileName: imageDataByFileName)
             let fileName: String
             do {
-                fileName = try ProjectDocumentStorage.savePDFOrThrow(data: pdfData, projectId: projectId)
+                fileName = try ProjectDocumentStorage.savePDFOrThrow(data: pdfResult.data, projectId: projectId)
             } catch {
                 await MainActor.run {
                     isPreparingProjectDocument = false
@@ -80,7 +80,7 @@ extension QuickNoteEditSheet {
                     category: .constructionRecord,
                     fileName: fileName,
                     fileType: "pdf",
-                    pageCount: 1,
+                    pageCount: pdfResult.pageCount,
                     note: AppLocalization.string("由随手记转入")
                 ))
                 store.scheduleSave()
@@ -109,23 +109,26 @@ extension QuickNoteEditSheet {
         showAlert = true
     }
 
-    func makeProjectDocumentPDF(imageDataByFileName: [String: Data]) -> Data {
+    func makeProjectDocumentPDF(imageDataByFileName: [String: Data]) -> (data: Data, pageCount: Int) {
         let page = CGRect(x: 0, y: 0, width: 595, height: 842)
         let margin: CGFloat = 36
         let renderer = UIGraphicsPDFRenderer(bounds: page)
-        return renderer.pdfData { context in
+        var totalPages = 1
+        let data = renderer.pdfData { context in
             context.beginPage()
             var y = margin
-            y = drawText(AppLocalization.string("随手记资料"), atY: y, font: .boldSystemFont(ofSize: 22), page: page, margin: margin)
-            y = drawText(String(format: AppLocalization.string("生成时间: %@"), Formatters.displayNow()), atY: y + 8, font: .systemFont(ofSize: 11), color: .secondaryLabel, page: page, margin: margin)
+            y = drawText(AppLocalization.string("随手记资料"), atY: y, font: .boldSystemFont(ofSize: 22), page: page, margin: margin, context: context, pageCount: &totalPages)
+            y = drawText(String(format: AppLocalization.string("生成时间: %@"), Formatters.displayNow()), atY: y + 8, font: .systemFont(ofSize: 11), color: .secondaryLabel, page: page, margin: margin, context: context, pageCount: &totalPages)
             if let projectId, let project = projects.first(where: { $0.id == projectId }) {
-                y = drawText(String(format: AppLocalization.string("关联工程: %@"), project.name), atY: y + 4, font: .systemFont(ofSize: 11), color: .secondaryLabel, page: page, margin: margin)
+                y = drawText(String(format: AppLocalization.string("关联工程: %@"), project.name), atY: y + 4, font: .systemFont(ofSize: 11), color: .secondaryLabel, page: page, margin: margin, context: context, pageCount: &totalPages)
             }
-            y = drawText(currentText.isEmpty ? updatedNote.title : currentText, atY: y + 18, font: .systemFont(ofSize: 14), page: page, margin: margin)
+            y = drawText(currentText.isEmpty ? updatedNote.title : currentText, atY: y + 18, font: .systemFont(ofSize: 14), page: page, margin: margin, context: context, pageCount: &totalPages)
             for attachment in attachments where [.photo, .drawing].contains(attachment.attachmentKind) {
-                guard let data = imageDataByFileName[attachment.fileName], let image = UIImage(data: data) else { continue }
+                guard let data = imageDataByFileName[attachment.fileName], let image = UIImage(data: data),
+                      image.size.width > 0, image.size.height > 0 else { continue }
                 if y > page.height - 260 {
                     context.beginPage()
+                    totalPages += 1
                     y = margin
                 }
                 let maxWidth = page.width - margin * 2
@@ -135,6 +138,7 @@ extension QuickNoteEditSheet {
                 y += size.height + 22
             }
         }
+        return (data, totalPages)
     }
 
     func buildProjectDocumentImageDataMap() async -> [String: Data] {
@@ -148,17 +152,39 @@ extension QuickNoteEditSheet {
         return dataByFileName
     }
 
-    func drawText(_ text: String, atY y: CGFloat, font: UIFont, color: UIColor = .label, page: CGRect, margin: CGFloat) -> CGFloat {
+    func drawText(
+        _ text: String,
+        atY y: CGFloat,
+        font: UIFont,
+        color: UIColor = .label,
+        page: CGRect,
+        margin: CGFloat,
+        context: UIGraphicsPDFRendererContext,
+        pageCount: inout Int
+    ) -> CGFloat {
+        let maxWidth = page.width - margin * 2
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
-        let rect = (text as NSString).boundingRect(
-            with: CGSize(width: page.width - margin * 2, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: attributes,
-            context: nil
-        )
-        (text as NSString).draw(in: CGRect(x: margin, y: y, width: page.width - margin * 2, height: ceil(rect.height)), withAttributes: attributes)
-        return y + ceil(rect.height)
+        var currentY = y
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        for line in lines {
+            let candidate = line.isEmpty ? " " : line
+            let rect = (candidate as NSString).boundingRect(
+                with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attributes,
+                context: nil
+            )
+            let height = ceil(rect.height)
+            if currentY > margin && currentY + height > page.height - margin {
+                context.beginPage()
+                pageCount += 1
+                currentY = margin
+            }
+            (candidate as NSString).draw(in: CGRect(x: margin, y: currentY, width: maxWidth, height: height), withAttributes: attributes)
+            currentY += height + 2
+        }
+        return currentY
     }
 }

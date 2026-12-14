@@ -1,0 +1,334 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Hub & Navigation -->
+    <string name="calculators_title">Engineering Calculators</string>
+    <string name="calculators_subtitle">11 offline electrical, civil &amp; field survey calculators for jobsite crews</string>
+    <string name="calculators_hub_count_badge">%1$d tools</string>
+    <string name="calculators_back_to_hub">All Calculators</string>
+    <string name="calculators_open_tool">Open</string>
+    <string name="calculators_reset">Reset</string>
+    <string name="calculators_enter_values">Enter parameters to see live results.</string>
+    <string name="calculators_group_all">All (11)</string>
+    <string name="calculators_group_electrical">Electrical (5)</string>
+    <string name="calculators_group_civil">Civil (4)</string>
+    <string name="calculators_group_survey">Survey &amp; Units (2)</string>
+    <string name="calculators_group_label_electrical">Electrical</string>
+    <string name="calculators_group_label_civil">Civil &amp; Finishing</string>
+    <string name="calculators_group_label_survey">Survey &amp; Units</string>
+    <string name="calculators_status_pass">Compliant</string>
+    <string name="calculators_status_fail">Exceeds Limit</string>
+
+    <!-- 11 Calculator Hub Titles & Descriptions -->
+    <string name="calculators_tool_current_breaker_title">Current &amp; Breaker</string>
+    <string name="calculators_tool_current_breaker_desc">Load current, recommended breaker rating, and conductor cross-section.</string>
+    <string name="calculators_tool_voltage_drop_title">Voltage Drop</string>
+    <string name="calculators_tool_voltage_drop_desc">Line voltage drop, drop percentage check, and minimum wire sizing.</string>
+    <string name="calculators_tool_conduit_fill_title">Conduit Fill</string>
+    <string name="calculators_tool_conduit_fill_desc">Check wire fill ratio against 40% code limit and recommended pipe ID.</string>
+    <string name="calculators_tool_tray_fill_title">Tray Fill</string>
+    <string name="calculators_tool_tray_fill_desc">Multi-group cable area summation, tray fill check, and tray sizing.</string>
+    <string name="calculators_tool_three_phase_title">Three-Phase Balance</string>
+    <string name="calculators_tool_three_phase_desc">Auto-assign circuits across L1/L2/L3 phases and check imbalance %.</string>
+    <string name="calculators_tool_concrete_title">Concrete Volume</string>
+    <string name="calculators_tool_concrete_desc">Estimate C20/C25/C30 mix volume, cement bags, sand, and gravel.</string>
+    <string name="calculators_tool_rebar_title">Rebar Weight</string>
+    <string name="calculators_tool_rebar_desc">Steel rebar unit weight, total tonnage, and optional material cost.</string>
+    <string name="calculators_tool_tile_title">Tile Quantity</string>
+    <string name="calculators_tool_tile_desc">Piece count, box count, waste allowance, and tile adhesive estimate.</string>
+    <string name="calculators_tool_wall_area_title">Wall Area</string>
+    <string name="calculators_tool_wall_area_desc">Perimeter, gross area, and net plaster/paint area after openings.</string>
+    <string name="calculators_tool_slope_height_title">Slope &amp; Height</string>
+    <string name="calculators_tool_slope_height_desc">Two-way conversion between slope (%, ‰, 1:n) and vertical height.</string>
+    <string name="calculators_tool_unit_converter_title">Unit Converter</string>
+    <string name="calculators_tool_unit_converter_desc">Instant field conversion for length, area, volume, mass, and power.</string>
+
+    <!-- Validation Error Localization -->
+    <string name="calculators_error_invalid_number">%1$s must be a valid number.</string>
+    <string name="calculators_error_not_finite">%1$s has an invalid numeric value. Check your input.</string>
+    <string name="calculators_error_non_negative">%1$s cannot be less than 0.</string>
+    <string name="calculators_error_greater_than_zero">%1$s must be greater than 0.</string>
+    <string name="calculators_error_out_of_range">%1$s must be between %2$s and %3$s.</string>
+    <string name="calculators_error_count_out_of_range">%1$s must be a whole number between %2$d and %3$d.</string>
+
+    <string name="calculators_field_generic">Parameter</string>
+    <string name="calculators_field_convert_value">Input value</string>
+    <string name="calculators_field_from_factor">Source unit factor</string>
+    <string name="calculators_field_to_factor">Target unit factor</string>
+    <string name="calculators_field_power">Load power</string>
+    <string name="calculators_field_voltage">Voltage</string>
+    <string name="calculators_field_power_factor">Power factor</string>
+    <string name="calculators_field_calculation">Calculation result</string>
+    <string name="calculators_field_current">Current</string>
+    <string name="calculators_field_length">Length</string>
+    <string name="calculators_field_width">Width</string>
+    <string name="calculators_field_wire_section">Wire section</string>
+    <string name="calculators_field_resistivity">Resistivity</string>
+    <string name="calculators_field_conduit_diameter">Conduit inner diameter</string>
+    <string name="calculators_field_wire_diameter">Wire outer diameter</string>
+    <string name="calculators_field_wire_count">Wire count</string>
+    <string name="calculators_field_wire_area">Wire cross-section area</string>
+    <string name="calculators_field_fill_rate">Fill rate</string>
+    <string name="calculators_field_cable_diameter">Cable outer diameter</string>
+    <string name="calculators_field_cable_count">Cable count</string>
+    <string name="calculators_field_cable_area">Total cable area</string>
+    <string name="calculators_field_tray_width">Tray width</string>
+    <string name="calculators_field_tray_height">Tray height</string>
+    <string name="calculators_field_max_drop">Max voltage drop %</string>
+    <string name="calculators_field_circuit_load">Circuit load</string>
+    <string name="calculators_field_thickness_cm">Thickness (cm)</string>
+    <string name="calculators_field_waste_percent">Waste (%)</string>
+    <string name="calculators_field_rebar_diameter">Rebar diameter</string>
+    <string name="calculators_field_bar_count">Bar count</string>
+    <string name="calculators_field_unit_price">Unit price</string>
+    <string name="calculators_field_room_length">Room length</string>
+    <string name="calculators_field_room_width">Room width</string>
+    <string name="calculators_field_tile_length">Tile length</string>
+    <string name="calculators_field_tile_width">Tile width</string>
+    <string name="calculators_field_pieces_per_box">Pieces per box</string>
+    <string name="calculators_field_wall_length">Wall length</string>
+    <string name="calculators_field_wall_height">Wall height</string>
+    <string name="calculators_field_door_deduction">Door deduction</string>
+    <string name="calculators_field_window_deduction">Window deduction</string>
+    <string name="calculators_field_total_deduction">Total deduction</string>
+    <string name="calculators_field_slope_ratio">Slope ratio (n)</string>
+    <string name="calculators_field_slope">Slope</string>
+    <string name="calculators_field_height_diff">Vertical height</string>
+    <string name="calculators_field_horizontal_distance">Horizontal distance</string>
+
+    <!-- 1. Current & Breaker -->
+    <string name="calculators_cb_header">Current &amp; Breaker Sizing</string>
+    <string name="calculators_cb_single_phase">Single-Phase</string>
+    <string name="calculators_cb_three_phase">Three-Phase</string>
+    <string name="calculators_cb_copper">Copper Core</string>
+    <string name="calculators_cb_aluminum">Aluminum Core</string>
+    <string name="calculators_cb_power_kw">Load Power (kW)</string>
+    <string name="calculators_cb_voltage_v">Voltage (V)</string>
+    <string name="calculators_cb_power_factor">Power Factor (cos φ)</string>
+    <string name="calculators_cb_power_factor_hint">Valid range: (0, 1], typically 0.80 – 0.95</string>
+    <string name="calculators_cb_pf_presets">Power Factor Presets</string>
+    <string name="calculators_cb_result_current">Calculated Load Current</string>
+    <string name="calculators_cb_result_breaker">Recommended Breaker (1.25×)</string>
+    <string name="calculators_cb_result_wire">Recommended Conductor (1.15×)</string>
+    <string name="calculators_cb_exceeds_table">Exceeds standard table</string>
+
+    <!-- 2. Voltage Drop -->
+    <string name="calculators_vd_header">Voltage Drop &amp; Wire Sizing</string>
+    <string name="calculators_vd_one_way">One-Way Run</string>
+    <string name="calculators_vd_loop_length">Loop Length (2×)</string>
+    <string name="calculators_vd_current_a">Load Current (A)</string>
+    <string name="calculators_vd_length_m">Run Length (m)</string>
+    <string name="calculators_vd_section_mm2">Wire Section (mm²)</string>
+    <string name="calculators_vd_section_presets">Standard Wire Sections (mm²)</string>
+    <string name="calculators_vd_voltage_v">System Voltage (V)</string>
+    <string name="calculators_vd_max_drop_percent">Max Allowable Drop (%)</string>
+    <string name="calculators_vd_limit_3">Lighting (3%)</string>
+    <string name="calculators_vd_limit_5">Power (5%)</string>
+    <string name="calculators_vd_result_drop">Voltage Drop</string>
+    <string name="calculators_vd_result_end_voltage">Receiving-End Voltage</string>
+    <string name="calculators_vd_result_resistance">Circuit Resistance</string>
+    <string name="calculators_vd_result_ampacity">Selected Wire Ampacity</string>
+    <string name="calculators_vd_result_recommended_section">Recommended Wire Section</string>
+    <string name="calculators_vd_custom_section">Non-standard section</string>
+    <string name="calculators_vd_ampacity_exceeded">Exceeds Ampacity</string>
+    <string name="calculators_vd_drop_value">%1$s V (%2$s%%)</string>
+
+    <!-- 3. Conduit Fill -->
+    <string name="calculators_cf_header">Conduit Fill Check</string>
+    <string name="calculators_cf_mode_diameter">By Wire OD (mm)</string>
+    <string name="calculators_cf_mode_area">By Wire Area (mm²)</string>
+    <string name="calculators_cf_conduit_id_mm">Conduit Inner Diameter (mm)</string>
+    <string name="calculators_cf_conduit_presets">Standard Conduit ID (mm)</string>
+    <string name="calculators_cf_wire_od_mm">Wire Outer Diameter (mm)</string>
+    <string name="calculators_cf_wire_area_mm2">Single Wire Area (mm²)</string>
+    <string name="calculators_cf_wire_count">Wire Count</string>
+    <string name="calculators_cf_limit_hint">Code fill threshold: ≤ 40% of conduit cross-section</string>
+    <string name="calculators_cf_result_fill_rate">Conduit Fill Ratio</string>
+    <string name="calculators_cf_result_wire_area">Total Wire Area</string>
+    <string name="calculators_cf_result_conduit_area">Conduit Inner Area</string>
+    <string name="calculators_cf_result_recommended_id">Recommended Min Conduit ID</string>
+    <string name="calculators_cf_exceeds_table">Exceeds Ø63 mm standard</string>
+
+    <!-- 4. Tray Fill -->
+    <string name="calculators_tf_header">Cable Tray Fill Check</string>
+    <string name="calculators_tf_tray_presets">Standard Tray Sizes (W × H mm)</string>
+    <string name="calculators_tf_width_mm">Tray Width (mm)</string>
+    <string name="calculators_tf_height_mm">Tray Height (mm)</string>
+    <string name="calculators_tf_cable_groups">Cable Groups</string>
+    <string name="calculators_tf_add_group">Add Group</string>
+    <string name="calculators_tf_remove_group">Remove group</string>
+    <string name="calculators_tf_group_label">Group %1$d</string>
+    <string name="calculators_tf_cable_od_mm">Cable OD (mm)</string>
+    <string name="calculators_tf_cable_count">Count</string>
+    <string name="calculators_tf_group_area">Subtotal: %1$s mm²</string>
+    <string name="calculators_tf_result_fill_rate">Tray Fill Ratio</string>
+    <string name="calculators_tf_result_cable_area">Total Cable Area</string>
+    <string name="calculators_tf_result_tray_area">Tray Cross-Section</string>
+    <string name="calculators_tf_result_recommended_tray">Recommended Min Tray Size</string>
+    <string name="calculators_tf_exceeds_table">Exceeds 800 × 200 mm table</string>
+
+    <!-- 5. Three-Phase Balance -->
+    <string name="calculators_tp_header">Three-Phase Load Balancing</string>
+    <string name="calculators_tp_circuits_label">Branch Circuits</string>
+    <string name="calculators_tp_add_circuit">Add Circuit</string>
+    <string name="calculators_tp_remove_circuit">Remove circuit</string>
+    <string name="calculators_tp_circuit_name">Circuit Name</string>
+    <string name="calculators_tp_circuit_default">Circuit %1$d</string>
+    <string name="calculators_tp_circuit_power_kw">Load (kW)</string>
+    <string name="calculators_tp_phase_a">Phase A</string>
+    <string name="calculators_tp_phase_b">Phase B</string>
+    <string name="calculators_tp_phase_c">Phase C</string>
+    <string name="calculators_tp_result_imbalance">Phase Imbalance</string>
+    <string name="calculators_tp_result_total_load">Total Connected Load</string>
+    <string name="calculators_tp_result_phase_a">Phase A (L1) Total</string>
+    <string name="calculators_tp_result_phase_b">Phase B (L2) Total</string>
+    <string name="calculators_tp_result_phase_c">Phase C (L3) Total</string>
+    <string name="calculators_tp_status_balanced">Balanced (≤ 15%)</string>
+    <string name="calculators_tp_status_imbalanced">Unbalanced (&gt; 15%)</string>
+    <string name="calculators_tp_threshold_hint">Recommended three-phase imbalance ≤ 15%</string>
+
+    <!-- 6. Concrete -->
+    <string name="calculators_concrete_header">Concrete Volume &amp; Mix</string>
+    <string name="calculators_concrete_grade">Concrete Grade</string>
+    <string name="calculators_concrete_length_m">Length (m)</string>
+    <string name="calculators_concrete_width_m">Width (m)</string>
+    <string name="calculators_concrete_thickness_cm">Thickness (cm)</string>
+    <string name="calculators_concrete_waste_percent">Waste Allowance (%)</string>
+    <string name="calculators_concrete_waste_presets">Waste Presets (%)</string>
+    <string name="calculators_concrete_result_total_vol">Total Pour Volume</string>
+    <string name="calculators_concrete_result_net_vol">Net Volume</string>
+    <string name="calculators_concrete_result_cement">Cement Estimate</string>
+    <string name="calculators_concrete_cement_value">%1$s kg (%2$s bags)</string>
+    <string name="calculators_concrete_result_sand">Sand Estimate</string>
+    <string name="calculators_concrete_result_gravel">Gravel Estimate</string>
+
+    <!-- 7. Rebar -->
+    <string name="calculators_rebar_header">Rebar Weight &amp; Tonnage</string>
+    <string name="calculators_rebar_diameter_mm">Rebar Diameter (mm)</string>
+    <string name="calculators_rebar_diameter_presets">Standard Bar Diameters (mm)</string>
+    <string name="calculators_rebar_length_m">Length per Bar (m)</string>
+    <string name="calculators_rebar_length_presets">Bar Length Presets (m)</string>
+    <string name="calculators_rebar_count">Bar Count</string>
+    <string name="calculators_rebar_unit_price">Unit Price per kg (Optional)</string>
+    <string name="calculators_rebar_unit_price_hint">Leave blank to skip cost estimate</string>
+    <string name="calculators_rebar_result_total_weight">Total Weight</string>
+    <string name="calculators_rebar_result_tonnage">Total Tonnage</string>
+    <string name="calculators_rebar_result_unit_weight">Unit Weight</string>
+    <string name="calculators_rebar_result_cost">Estimated Cost</string>
+
+    <!-- 8. Tile Estimate -->
+    <string name="calculators_tile_header">Tile &amp; Adhesive Estimate</string>
+    <string name="calculators_tile_room_length_m">Area Length (m)</string>
+    <string name="calculators_tile_room_width_m">Area Width (m)</string>
+    <string name="calculators_tile_presets">Common Tile Sizes (mm)</string>
+    <string name="calculators_tile_length_mm">Tile Length (mm)</string>
+    <string name="calculators_tile_width_mm">Tile Width (mm)</string>
+    <string name="calculators_tile_waste_percent">Waste (%)</string>
+    <string name="calculators_tile_pieces_per_box">Pieces / Box</string>
+    <string name="calculators_tile_result_pieces">Total Pieces Needed</string>
+    <string name="calculators_tile_result_boxes">Estimated Boxes</string>
+    <string name="calculators_tile_result_floor_area">Net Surface Area</string>
+    <string name="calculators_tile_result_adjusted_area">Area incl. Waste</string>
+    <string name="calculators_tile_result_adhesive">Tile Adhesive Est.</string>
+    <string name="calculators_tile_unit_pcs">%1$d pcs</string>
+    <string name="calculators_tile_unit_boxes">%1$d boxes</string>
+
+    <!-- 9. Wall Area -->
+    <string name="calculators_wall_header">Wall Plaster &amp; Paint Area</string>
+    <string name="calculators_wall_length_1">Wall 1 Length (m)</string>
+    <string name="calculators_wall_length_2">Wall 2 Length (m)</string>
+    <string name="calculators_wall_length_3">Wall 3 Length (m)</string>
+    <string name="calculators_wall_length_4">Wall 4 Length (m)</string>
+    <string name="calculators_wall_height_m">Wall Height (m)</string>
+    <string name="calculators_wall_height_hint">Supported height range: 1.8 – 20 m; unused walls may be 0</string>
+    <string name="calculators_wall_door_deduction">Door Deduction (m²)</string>
+    <string name="calculators_wall_window_deduction">Window Deduction (m²)</string>
+    <string name="calculators_wall_result_net_area">Net Wall Area</string>
+    <string name="calculators_wall_result_perimeter">Total Perimeter</string>
+    <string name="calculators_wall_result_gross_area">Gross Wall Area</string>
+    <string name="calculators_wall_result_deduction">Total Deductions</string>
+
+    <!-- 10. Slope & Height -->
+    <string name="calculators_slope_header">Slope &amp; Elevation Converter</string>
+    <string name="calculators_slope_mode_to_height">Slope → Height</string>
+    <string name="calculators_slope_mode_to_slope">Height → Slope</string>
+    <string name="calculators_slope_distance">Horizontal Distance</string>
+    <string name="calculators_slope_distance_unit">Distance Unit</string>
+    <string name="calculators_slope_slope_value">Slope Value</string>
+    <string name="calculators_slope_slope_unit">Slope Unit</string>
+    <string name="calculators_slope_ratio_hint">Enter n for 1:n ratio (e.g., 50 represents 1:50)</string>
+    <string name="calculators_slope_height_value">Vertical Height</string>
+    <string name="calculators_slope_height_unit">Height Unit</string>
+    <string name="calculators_slope_result_distance">Horizontal Distance</string>
+    <string name="calculators_slope_result_height">Vertical Height</string>
+    <string name="calculators_slope_result_percent">Gradient (%)</string>
+    <string name="calculators_slope_result_per_mille">Gradient (‰)</string>
+    <string name="calculators_slope_result_ratio">Slope Ratio</string>
+
+    <!-- 11. Unit Converter -->
+    <string name="calculators_uc_header">Engineering Unit Converter</string>
+    <string name="calculators_category_length">Length</string>
+    <string name="calculators_category_area">Area</string>
+    <string name="calculators_category_volume">Volume</string>
+    <string name="calculators_category_mass">Mass</string>
+    <string name="calculators_category_power">Power</string>
+    <string name="calculators_unit_mm">Millimeter</string>
+    <string name="calculators_unit_cm">Centimeter</string>
+    <string name="calculators_unit_m">Meter</string>
+    <string name="calculators_unit_km">Kilometer</string>
+    <string name="calculators_unit_in">Inch</string>
+    <string name="calculators_unit_ft">Foot</string>
+    <string name="calculators_unit_mm2">Sq. Millimeter</string>
+    <string name="calculators_unit_cm2">Sq. Centimeter</string>
+    <string name="calculators_unit_m2">Sq. Meter</string>
+    <string name="calculators_unit_ft2">Sq. Foot</string>
+    <string name="calculators_unit_liter">Liter</string>
+    <string name="calculators_unit_m3">Cubic Meter</string>
+    <string name="calculators_unit_ft3">Cubic Foot</string>
+    <string name="calculators_unit_g">Gram</string>
+    <string name="calculators_unit_kg">Kilogram</string>
+    <string name="calculators_unit_ton">Metric Ton</string>
+    <string name="calculators_unit_lb">Pound</string>
+    <string name="calculators_unit_w">Watt</string>
+    <string name="calculators_unit_kw">Kilowatt</string>
+    <string name="calculators_unit_mw">Megawatt</string>
+    <string name="calculators_unit_hp">Horsepower</string>
+    <string name="calculators_uc_input_label">Value (%1$s)</string>
+    <string name="calculators_uc_from_unit">From Unit</string>
+    <string name="calculators_uc_to_unit">To Unit</string>
+    <string name="calculators_uc_swap">Swap units</string>
+    <string name="calculators_uc_result_label">Converted Result</string>
+
+    <!-- Calculation History -->
+    <string name="calculators_history_action">History</string>
+    <string name="calculators_history_title">Calculation History</string>
+    <string name="calculators_history_empty_title">No saved history yet</string>
+    <string name="calculators_history_empty_message">Tap \"Save to History\" on any calculator result card to keep a jobsite calculation log.</string>
+    <string name="calculators_save_to_history">Save to History</string>
+    <string name="calculators_history_saved_snackbar">Saved %1$s result to history</string>
+    <string name="calculators_history_saved_inline">Saved</string>
+    <string name="calculators_history_delete_item">Delete record</string>
+    <string name="calculators_history_clear_all">Clear All</string>
+    <string name="calculators_history_clear_confirm_title">Clear All History?</string>
+    <string name="calculators_history_clear_confirm_message">Remove all %1$d saved calculation records? This cannot be undone.</string>
+    <string name="calculators_history_close">Close</string>
+    <string name="calculators_cancel">Cancel</string>
+    <string name="calculators_history_save_failed">Failed to save calculation history. Please try again.</string>
+    <string name="calculators_history_label_single_phase">1-Ph</string>
+    <string name="calculators_history_label_three_phase">3-Ph</string>
+    <string name="calculators_history_label_copper">Cu</string>
+    <string name="calculators_history_label_aluminum">Al</string>
+    <string name="calculators_history_label_breaker">MCB</string>
+    <string name="calculators_history_label_recommended">Rec.</string>
+    <string name="calculators_history_label_circuits">circuits</string>
+    <string name="calculators_history_label_balanced">Balanced</string>
+    <string name="calculators_history_label_unbalanced">Unbalanced</string>
+    <string name="calculators_history_label_cement">Cement</string>
+    <string name="calculators_history_label_bags">bags</string>
+    <string name="calculators_history_label_cost">Est. Cost</string>
+    <string name="calculators_history_label_pieces">pcs</string>
+    <string name="calculators_history_label_boxes">boxes</string>
+    <string name="calculators_history_label_adhesive">Adhesive</string>
+    <string name="calculators_history_label_perimeter">Perimeter</string>
+    <string name="calculators_history_label_net">Net</string>
+    <string name="calculators_history_label_gross">Gross</string>
+</resources>

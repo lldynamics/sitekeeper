@@ -39,8 +39,11 @@ enum DashboardSubtitleBuilder {
         isDone ? AppLocalization.string("已完成") : AppLocalization.string("未完成")
     }
 
-    static func labor(workers: String, hours: String) -> String {
-        joined(["\(workers)人", "\(hours)h"])
+    static func labor(workers: String, hours: String, unitSuffix: String = "h") -> String {
+        joined([
+            String(format: AppLocalization.string("%@人"), workers),
+            "\(hours)\(unitSuffix)"
+        ])
     }
 
     static func document(category: String, pageCount: Int) -> String {

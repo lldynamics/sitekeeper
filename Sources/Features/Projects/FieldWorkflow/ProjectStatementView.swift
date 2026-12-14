@@ -61,6 +61,12 @@ struct ProjectStatementView: View {
         .navigationTitle(AppLocalization.string("客户精简对账单"))
         .navigationBarTitleDisplayMode(.inline)
         .appFilePreview($previewURL)
+        .onDisappear {
+            if let previewURL {
+                ExportFileURLPreparer.cleanup(fileURL: previewURL)
+                self.previewURL = nil
+            }
+        }
         .alert(AppLocalization.string("无法生成报表"), isPresented: $exportFailed) {
             Button(AppLocalization.string("关闭"), role: .cancel) { }
         } message: { Text(AppLocalization.string("报表文件写入失败，请重试。")) }

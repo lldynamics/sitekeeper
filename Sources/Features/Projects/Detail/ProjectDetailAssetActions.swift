@@ -85,7 +85,7 @@ enum ProjectDetailAssetActions {
                 recordDrawingOpenFailure(
                     drawingID: drawing.id,
                     availabilityStatus: .missing,
-                    reason: ProjectDetailDrawingHelper.requiresExternalViewer(drawing.fileType) ? message : "",
+                    reason: ProjectDetailDrawingHelper.isCADDrawingFile(drawing.fileType) ? message : "",
                     store: store
                 )
             }
@@ -196,8 +196,9 @@ enum ProjectDetailAssetActions {
     }
 
     static func timelineDrawings(name: String, relatedDrawings: [ProjectDrawing]) -> [ProjectDrawing] {
-        relatedDrawings
-            .filter { $0.name == name }
+        let key = ProjectDetailDrawingHelper.normalizedDrawingNameKey(name)
+        return relatedDrawings
+            .filter { ProjectDetailDrawingHelper.normalizedDrawingNameKey($0.name) == key }
             .sorted { lhs, rhs in
                 let lv = ProjectDetailDrawingHelper.versionNumber(lhs.version) ?? 0
                 let rv = ProjectDetailDrawingHelper.versionNumber(rhs.version) ?? 0
@@ -209,10 +210,11 @@ enum ProjectDetailAssetActions {
     }
 
     static func updateCurrentVersionFlags(for drawing: ProjectDrawing, store: DataStore) {
+        let key = ProjectDetailDrawingHelper.normalizedDrawingNameKey(drawing.name)
         var drawings = store.projectDrawings
         for index in drawings.indices {
             if drawings[index].projectId == drawing.projectId,
-               drawings[index].name == drawing.name,
+               ProjectDetailDrawingHelper.normalizedDrawingNameKey(drawings[index].name) == key,
                drawings[index].id != drawing.id {
                 drawings[index].isCurrentVersion = false
             }

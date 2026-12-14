@@ -20,9 +20,20 @@ extension MaterialSheetView {
         defer {
             rowPhotoSelections[itemId] = []
         }
-        guard let first = items.first else { return }
-        guard let data = try? await first.loadTransferable(type: Data.self) else { return }
-        guard let idx = sheetItems.firstIndex(where: { $0.id == itemId }) else { return }
+        guard let first = items.first, let draftID = loadedDraftID else { return }
+        guard let image = await ImageDownsampleService.pickerImage(first),
+              let data = ImageDownsampleService.downsampledJPEGData(image, maxPixelSize: 1_200, compressionQuality: 0.75),
+              loadedDraftID == draftID,
+              let idx = sheetItems.firstIndex(where: { $0.id == itemId }) else { return }
+        let storedPhotoBytes = store.materialSheetDrafts.lazy.filter { $0.id != draftID }
+            .flatMap(\.items).reduce(0) { $0 + ($1.attachmentData?.count ?? 0) }
+        let otherPhotoBytes = sheetItems.lazy.filter { $0.id != itemId }
+            .reduce(0) { $0 + ($1.attachmentData?.count ?? 0) }
+        guard data.count <= MaterialSheetPhotoBudget.maximumPhotoBytes,
+              storedPhotoBytes + otherPhotoBytes + data.count <= MaterialSheetPhotoBudget.maximumTotalBytes else {
+            operationNotice = OperationToastNotice.info(MaterialSheetPhotoBudget.limitMessage)
+            return
+        }
         sheetItems[idx].attachmentData = data
         sheetItems[idx].attachmentFileName = "照片.jpg"
     }
@@ -48,18 +59,26 @@ extension MaterialSheetView {
 
     func clearCurrentSheetItemsWithUndo(
         message: String = AppLocalization.string("已清空材料单"),
-        auditSummary: String? = nil
+        auditSummary: String? = nil,
+        onUndoExtra: (() -> Void)? = nil
     ) {
         let ids = Set(sheetItems.map(\.id))
         guard !ids.isEmpty else { return }
         queueSheetItemDeletion(
             ids: ids,
             message: message,
-            auditSummary: auditSummary ?? String(format: AppLocalization.string("清空材料单 %lld 项"), Int64(ids.count))
+            auditSummary: auditSummary ?? String(format: AppLocalization.string("清空材料单 %lld 项"), Int64(ids.count)),
+            onUndoExtra: onUndoExtra
         )
     }
 
-    func queueSheetItemDeletion(ids: Set<UUID>, message: String, auditSummary: String) {
+    func queueSheetItemDeletion(
+        ids: Set<UUID>,
+        message: String,
+        auditSummary: String,
+        onUndoExtra: (() -> Void)? = nil
+    ) {
+        let targetDraftID = selectedDraftID
         let snapshot = sheetItems
         let deletedItems = snapshot.filter { ids.contains($0.id) }
         guard !deletedItems.isEmpty else { return }
@@ -78,14 +97,29 @@ extension MaterialSheetView {
                 persistCurrentDraft()
             },
             undo: {
-                sheetItems = UndoableDeletionCoordinator.restoringItems(
-                    snapshot: snapshot,
-                    current: sheetItems,
-                    deletedIDs: ids
-                )
-                itemExpanded = previousExpanded
-                rowPhotoSelections = previousPhotoSelections
-                persistCurrentDraft()
+                if selectedDraftID == targetDraftID {
+                    sheetItems = UndoableDeletionCoordinator.restoringItems(
+                        snapshot: snapshot,
+                        current: sheetItems,
+                        deletedIDs: ids
+                    )
+                    itemExpanded = previousExpanded
+                    rowPhotoSelections = previousPhotoSelections
+                    persistCurrentDraft()
+                } else if let targetDraftID {
+                    var drafts = store.materialSheetDrafts
+                    if let idx = drafts.firstIndex(where: { $0.id == targetDraftID }) {
+                        drafts[idx].items = UndoableDeletionCoordinator.restoringItems(
+                            snapshot: snapshot.map(\.draftItem),
+                            current: drafts[idx].items,
+                            deletedIDs: ids
+                        )
+                        drafts[idx].updatedAt = .now()
+                        store.replaceMaterialSheetDrafts(drafts)
+                    }
+                }
+                onUndoExtra?()
+                store.scheduleSave()
             },
             audit: UndoableDeletionAuditContext(
                 summary: auditSummary,

@@ -7,6 +7,7 @@ struct MaterialSheetView: View {
     @Environment(DataStore.self) var store
     @State var sheetItems: [MaterialSheetItem] = []
     @State var selectedDraftID: UUID?
+    @State var loadedDraftID: UUID?
     @State var isApplyingDraftState = false
     @State var showCreateDraftSheet = false
     @State var showRenameDraftSheet = false
@@ -56,9 +57,17 @@ struct MaterialSheetView: View {
         )
     }
     var librarySuggestions: [CommonMaterial] {
-        MaterialSheetLogicHelpers.librarySuggestions(
+        let userMaterials = store.userMaterials.map { user in
+            CommonMaterial(
+                name: user.name,
+                specification: user.specification,
+                unit: user.unit,
+                category: MaterialCategory(rawValue: user.category) ?? .other
+            )
+        }
+        return MaterialSheetLogicHelpers.librarySuggestions(
             keyword: searchText,
-            materials: MaterialLibrary.all
+            materials: userMaterials + MaterialLibrary.all
         )
     }
     var hasSearchResults: Bool { !priceSuggestions.isEmpty || !librarySuggestions.isEmpty }
@@ -266,10 +275,14 @@ struct MaterialSheetView: View {
 extension MaterialSheetView {
     private func saveSheetToMaterialListAndClear() {
         guard !sheetItems.isEmpty else { return }
-        saveToMaterialList()
+        let appendedIDs = Set(saveToMaterialList())
         clearCurrentSheetItemsWithUndo(
             message: AppLocalization.string("已保存到材料清单并清空材料单"),
-            auditSummary: AppLocalization.string("保存并清空材料单")
+            auditSummary: AppLocalization.string("保存并清空材料单"),
+            onUndoExtra: {
+                guard !appendedIDs.isEmpty else { return }
+                _ = store.removeMaterialItems(ids: appendedIDs)
+            }
         )
     }
 
@@ -306,21 +319,26 @@ extension MaterialSheetView {
         sheetItems.append(newItem)
     }
 
-    private func saveToMaterialList() {
+    @discardableResult
+    private func saveToMaterialList() -> [UUID] {
         let projectId = selectedDraft?.projectId
+        var appendedIDs: [UUID] = []
         for item in sheetItems {
             let finalQty = MaterialSheetLogicHelpers.normalizedMaterialListQuantity(item.quantity)
             let price = item.unitPrice.trimmingCharacters(in: .whitespacesAndNewlines)
-            store.appendMaterialItem(MaterialItem(
+            let materialItem = MaterialItem(
                 name: item.name, quantity: NumericInputSupport.quantity(finalQty),
                 unit: item.unit.isEmpty ? "个" : item.unit,
                 unitPrice: NumericInputSupport.money(price),
                 specification: item.specification,
                 supplier: item.supplier,
                 projectId: projectId
-            ))
+            )
+            store.appendMaterialItem(materialItem)
+            appendedIDs.append(materialItem.id)
         }
         store.scheduleSave()
+        return appendedIDs
     }
 }
 

@@ -185,12 +185,10 @@ struct ConcreteCalcView: View {
                 length: length,
                 width: width,
                 thickness: thickness,
+                waste: waste,
                 grade: grade.displayName
             ),
-            result: CalculatorHistoryCopy.volumeResult(
-                prefix: CalculatorResultLabel.netVolume,
-                value: net
-            )
+            result: CalculatorResultCopy.concreteHeadline(total: total)
         )
     }
 }

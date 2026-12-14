@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dashboard_load_failed">无法读取首页数据</string>
+    <string name="dashboard_load_failed_message">首页暂时无法读取本机的项目、待办或财务记录。</string>
+    <string name="dashboard_retry_load">重试</string>
+    <string name="dashboard_brand_title">工地掌柜工作台</string>
+    <string name="dashboard_brand_subtitle">实时施工指标、工程计算器与跨平台本地备份互通。</string>
+    <string name="dashboard_metric_active_projects">在建项目</string>
+    <string name="dashboard_metric_projects_subtitle">共 %1$d 个 · %2$d 个已竣工</string>
+    <string name="dashboard_metric_open_todos">待办事项</string>
+    <string name="dashboard_metric_overdue_subtitle">%1$d 项已逾期</string>
+    <string name="dashboard_metric_todos_on_track">进度正常</string>
+    <string name="dashboard_finance_title">项目财务汇总</string>
+    <string name="dashboard_finance_active_only_hint">仅统计正式账目（不含草稿与已归档）</string>
+    <string name="dashboard_finance_invalid_warning">%1$d 条异常账目</string>
+    <string name="dashboard_finance_income">收入</string>
+    <string name="dashboard_finance_expense">支出</string>
+    <string name="dashboard_finance_balance">净结余</string>
+    <string name="dashboard_quick_actions_title">快捷入口</string>
+    <string name="dashboard_quick_actions_subtitle">直达高频施工现场工作流</string>
+    <string name="dashboard_action_new_project">新建项目</string>
+    <string name="dashboard_action_new_project_desc">创建并保存本地项目记录</string>
+    <string name="dashboard_action_projects">全部项目</string>
+    <string name="dashboard_action_projects_desc">按状态与关键词检索项目</string>
+    <string name="dashboard_action_calculators">工程计算器</string>
+    <string name="dashboard_action_calculators_desc">负荷电流、空开选型与单位换算</string>
+    <string name="dashboard_action_backup">备份与恢复</string>
+    <string name="dashboard_action_backup_desc">导入或导出标准 ZIP 备份包</string>
+    <string name="dashboard_action_checklists">清单与台账</string>
+    <string name="dashboard_action_checklists_desc">材料采购、工程报价与人工记工</string>
+    <string name="dashboard_action_quicknotes">随手记</string>
+    <string name="dashboard_action_quicknotes_desc">记录并检索现场文本备忘</string>
+    <string name="dashboard_recent_projects_title">在建与最近项目</string>
+    <string name="dashboard_view_all">查看全部</string>
+    <string name="dashboard_empty_projects_title">暂无本地项目</string>
+    <string name="dashboard_empty_projects_message">可点击“新建项目”创建，或在“我的”中导入 ZIP 备份包恢复数据。</string>
+    <string name="dashboard_todos_preview_title">待办与逾期事项</string>
+    <string name="dashboard_todos_preview_subtitle">%1$d 项待处理</string>
+    <string name="dashboard_empty_todos_title">暂无待办事项</string>
+    <string name="dashboard_empty_todos_message">当前现场待办已全部处理完毕，可在项目详情中添加新任务。</string>
+    <string name="dashboard_todo_untitled">未命名待办</string>
+    <string name="dashboard_todo_overdue_badge">已逾期</string>
+    <string name="dashboard_todo_due_label">截止 %1$s</string>
+    <string name="dashboard_todo_priority_high">高优先级</string>
+    <string name="dashboard_todo_priority_medium">中优先级</string>
+    <string name="dashboard_todo_priority_low">低优先级</string>
+</resources>

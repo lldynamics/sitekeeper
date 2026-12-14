@@ -37,7 +37,12 @@ struct ProjectDetailExportHost: ViewModifier {
                 }
                 exportPayload = nil
             }
-            .sheet(isPresented: showFileURLExporter) {
+            .sheet(isPresented: showFileURLExporter, onDismiss: {
+                if let sourceFileURL = exportPayload?.sourceFileURL {
+                    ExportFileURLPreparer.cleanup(fileURL: sourceFileURL)
+                }
+                exportPayload = nil
+            }) {
                 if let sourceFileURL = exportPayload?.sourceFileURL {
                     FileURLDocumentExporter(fileURL: sourceFileURL) { result in
                         switch result {

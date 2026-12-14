@@ -21,6 +21,21 @@ struct ReportBuilderTests {
             .joined(separator: "\n")
     }
 
+    @Test func deliveryArchiveNamesSkipPreexistingSuffixesForSharedFiles() {
+        let projectID = UUID()
+        let fileNames = ["source.pdf", "source-2.pdf", "source.pdf", "source-4.pdf", "source.pdf", "source.pdf"]
+        let documents = fileNames.map { ProjectDocument(projectId: projectID, title: "Receipt", fileName: $0) }
+        let references = ReportBuilder.projectPackageSourceReferences(
+            documents: documents, drawings: [], logs: [], quickNotes: []
+        )
+
+        #expect(references.map(\.fileName) == fileNames)
+        #expect(references.map { ($0.archivePath as NSString).lastPathComponent } == [
+            "Receipt-source.pdf", "Receipt-source-2.pdf", "Receipt-source-3.pdf",
+            "Receipt-source-4.pdf", "Receipt-source-5.pdf", "Receipt-source-6.pdf"
+        ])
+    }
+
     @Test func spreadsheetSerializersNeutralizeFormulaPrefixesAndPreserveNumbers() {
         let prefixes = ["", " ", "\t", "\r\n", "\u{0000}", "\u{200B}", " \t\u{FEFF}"]
         for prefix in prefixes {

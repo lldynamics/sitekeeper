@@ -210,7 +210,13 @@ extension DailyLogView {
             notice: $operationNotice,
             message: String(format: AppLocalization.string("已删除 %lld 条施工日志"), Int64(deletion.deletedCount)),
             commit: {
-                deletion.performDeferredFileCleanup()
+                let surviving = PhotoStorage.referencedFileNames(logs: store.dailyLogs, todos: store.siteTodos)
+                let survivingKeys = Set(surviving.map(AttachmentStoragePath.comparisonKey))
+                let removable = photoFileNames.filter {
+                    !survivingKeys.contains(AttachmentStoragePath.comparisonKey($0))
+                }
+                DataStoreDeferredFileCleanup.photoFiles(removable, summary: "dailyLog.photoFiles")?.perform()
+                BusinessDraftStore.scoped(to: store.storeURL).discardEditDrafts(dailyLogIDs: Array(idSet))
                 store.scheduleSave()
             },
             undo: {

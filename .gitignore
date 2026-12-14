@@ -46,14 +46,27 @@ AppStoreShots/
 sitekeeper.xcodeproj/project.xcworkspace/xcuserdata/**/UserInterfaceState.xcuserstate
 
 # Android local/build artifacts
+.idea/
 android/.gradle/
 android/.kotlin/
+android/.idea/
 android/local.properties
+android/*.jks
+android/*.keystore
+android/keystore.properties
+android/app/release/
 android/**/build/
+android/**/.cxx/
+android/**/*.apk
+android/**/*.aab
+*.hprof
 
 # Local Xcode derived outputs generated inside repo build/
 build/
 build/DerivedData-*/
+
+# Rust CAD bridge intermediate build outputs
+Native/AcadRustBridge/target/
 
 # Local App Store review package, preserved separately with workspace backups
 AppStoreMetadata/engineering-bookkeeping-quote-review/

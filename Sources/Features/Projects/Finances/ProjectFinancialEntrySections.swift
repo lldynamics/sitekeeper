@@ -8,6 +8,7 @@ struct ProjectFinancialEntrySections: View {
     @Binding var amount: String
     @Binding var counterparty: String
     @Binding var invoiceNumber: String
+    @Binding var status: ProjectFinancialStatus
     @Binding var note: String
     @Binding var hasDueDate: Bool
     @Binding var dueDate: BusinessDateValue
@@ -27,10 +28,11 @@ struct ProjectFinancialEntrySections: View {
     }
 
     private func addQuickAmount(_ increment: Int) {
-        let current = Double(amount.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-        let newAmount = current + Double(increment)
-        amount = String(format: "%.2f", newAmount)
-            .replacingOccurrences(of: "\\.00$", with: "", options: .regularExpression)
+        let currentValidation = NumericInputSupport.validate(amount, kind: .amount, requirement: .optionalNonNegative)
+        let base = currentValidation.decimalValue ?? .zero
+        let next = DecimalMath.add(base, Decimal(increment))
+        guard !next.isNaN else { return }
+        amount = NSDecimalNumber(decimal: next).stringValue
         AppHaptics.impact(.light)
     }
 
@@ -130,6 +132,11 @@ struct ProjectFinancialEntrySections: View {
                     .focused(focused)
                 TextField(AppLocalization.string("发票号/收据号"), text: $invoiceNumber)
                     .focused(focused)
+                Picker(AppLocalization.string("状态"), selection: $status) {
+                    ForEach(ProjectFinancialStatus.allCases, id: \.self) { item in
+                        Text(item.displayName).tag(item)
+                    }
+                }
                 TextField(AppLocalization.string("备注"), text: $note, axis: .vertical)
                     .accessibilityIdentifier("finance-draft-note")
                     .lineLimit(2...4)

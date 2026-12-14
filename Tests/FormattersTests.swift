@@ -97,6 +97,44 @@ struct FormattersTests {
             #expect(BusinessDateValue(legacyText: text).storageText == text)
         }
     }
+
+    @Test func chineseCurrencySpelloutHandlesCrossSectionZerosTinyValuesAndGrouping() {
+        #expect(Formatters.chineseCurrencySpellout("0") == "零元整")
+        #expect(Formatters.chineseCurrencySpellout("0.004") == "零元整")
+        #expect(Formatters.chineseCurrencySpellout("0.05") == "伍分")
+        #expect(Formatters.chineseCurrencySpellout("10.05") == "壹拾元零伍分")
+        #expect(Formatters.chineseCurrencySpellout("10001") == "壹万零壹元整")
+        #expect(Formatters.chineseCurrencySpellout("10100") == "壹万零壹佰元整")
+        #expect(Formatters.chineseCurrencySpellout("11000") == "壹万壹仟元整")
+        #expect(Formatters.chineseCurrencySpellout("100100") == "壹拾万零壹佰元整")
+        #expect(Formatters.chineseCurrencySpellout("100000500") == "壹亿零伍佰元整")
+        #expect(Formatters.chineseCurrencySpellout("12,345.60") == "壹万贰仟叁佰肆拾伍元陆角整")
+        #expect(Formatters.chineseCurrencySpellout("12abc") == nil)
+    }
+
+    @Test func receiptOCRParsesGroupedIntegersWithoutCommasAndValidatesDates() {
+        let parsed = ReceiptOCRService.parseStructuredResult(from: """
+        开票日期：2026-02-31
+        交易日期：2026-02-28
+        价税合计：¥12,000
+        销售方名称：江南建设工程有限公司
+        发票号码：12345678
+        """)
+        #expect(parsed.amount == "12000.00")
+        #expect(Formatters.chineseCurrencySpellout(parsed.amount ?? "") == "壹万贰仟元整")
+        #expect(parsed.date == "2026-02-28")
+        #expect(parsed.counterparty == "江南建设工程有限公司")
+        #expect(parsed.invoiceNumber == "12345678")
+    }
+
+    @Test func receiptOCRExtractsAmountFromCombinedDateAndAmountLine() {
+        let parsed = ReceiptOCRService.parseStructuredResult(from: """
+        2026年03月15日 合计 ¥1,280.00
+        """)
+        #expect(parsed.date == "2026-03-15")
+        #expect(parsed.amount == "1280.00")
+        #expect(parsed.amountCandidates.map(\.amount) == ["1280.00"])
+    }
 }
 
 extension FormattersTests {

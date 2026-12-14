@@ -66,7 +66,11 @@ enum ProjectDetailFinanceDocumentHelper {
         guard currentLongEdge > longEdge, currentLongEdge > 0 else { return image }
         let ratio = longEdge / currentLongEdge
         let newSize = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
-        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
         return renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: newSize))
         }

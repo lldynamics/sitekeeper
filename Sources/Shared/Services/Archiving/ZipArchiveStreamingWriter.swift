@@ -35,6 +35,7 @@ struct StreamingZipArchiveWriter {
     private var entryPaths = Set<String>()
     private let limits: BackupArchiveLimits?
     private var totalUncompressedBytes: UInt64 = 0
+    private var totalPathBytes = 0
 
     init(fileURL: URL, limits: BackupArchiveLimits? = nil) throws {
         self.fileURL = fileURL
@@ -98,6 +99,10 @@ struct StreamingZipArchiveWriter {
     mutating func finish() throws -> URL {
         guard archive != nil else { throw StreamingZipArchiveWriterError.writerClosed }
         try close()
+        if let limits {
+            _ = try ZipArchiveEnvelope.entryCount(at: fileURL, maximumEntries: limits.maximumEntryCount,
+                                                  maximumEntryBytes: limits.maximumEntryBytes)
+        }
         return fileURL
     }
 
@@ -111,11 +116,16 @@ struct StreamingZipArchiveWriter {
         do { try SimpleZipArchiveReader.validateArchivePath(path) } catch { throw StreamingZipArchiveWriterError.invalidPath(path) }
         guard !path.hasSuffix("/") else { throw StreamingZipArchiveWriterError.invalidPath(path) }
         guard !entryPaths.contains(path) else { throw StreamingZipArchiveWriterError.duplicatePath(path) }
+        let pathBytes = path.utf8.count
+        if let limits, pathBytes > limits.maximumIndexPathBytes - totalPathBytes {
+            throw SimpleZipArchiveReader.ZipReadError.limitExceeded(path)
+        }
         var total = totalUncompressedBytes
         try limits?.validate(path: path, size: size, entryCount: entryPaths.count + 1, total: &total)
         try Task.checkCancellation()
         entryPaths.insert(path)
         totalUncompressedBytes = total
+        totalPathBytes += pathBytes
         return archive
     }
 }

@@ -5,7 +5,8 @@ extension DrawingLibraryToolView {
         switch ProjectDetailAssetActions.previewDrawingURL(for: drawing, store: store) {
         case .success(let url):
             recordRecentDrawing(drawing.id)
-            if drawing.fileType.lowercased() == "pdf" {
+            let ext = drawing.fileType.lowercased()
+            if ext == "pdf" || ProjectDetailDrawingHelper.isCADDrawingFile(ext) {
                 quickLookURL = url
             } else {
                 shareDrawingID = drawing.id
@@ -22,6 +23,17 @@ extension DrawingLibraryToolView {
                     "error_message": message
                 ]
             )
+            operationMessage = message
+        }
+    }
+
+    func openDrawingExternally(_ drawing: ProjectDrawing) {
+        switch ProjectDetailAssetActions.previewDrawingURL(for: drawing, store: store) {
+        case .success(let url):
+            recordRecentDrawing(drawing.id)
+            shareDrawingID = drawing.id
+            shareURL = url
+        case .failure(let message):
             operationMessage = message
         }
     }

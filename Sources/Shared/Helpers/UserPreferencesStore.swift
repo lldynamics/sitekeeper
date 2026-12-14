@@ -1,22 +1,25 @@
+import Darwin
 import Foundation
 import Observation
 
 // UserDefaults and ObservationRegistrar support concurrent access. No mutable
-// cache is kept here: @AppStorage and background services share the same values.
+// preference cache is kept here: @AppStorage and background services share the same values.
 final class UserPreferencesStore: Observable, @unchecked Sendable {
     static let shared = UserPreferencesStore()
 
     private let defaults: UserDefaults
     private let observation = ObservationRegistrar()
+    private let mutationLock = NSLock()
+    private var activeMutationCounts: [mach_port_t: Int] = [:]
     private var defaultsObserver: NSObjectProtocol?
     private var changeToken: Bool { false }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         defaultsObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: nil, queue: nil
+            forName: UserDefaults.didChangeNotification, object: defaults, queue: nil
         ) { [weak self] _ in
-            self?.invalidate()
+            self?.invalidateFromNotification()
         }
     }
 
@@ -28,11 +31,33 @@ final class UserPreferencesStore: Observable, @unchecked Sendable {
         observation.access(self, keyPath: \.changeToken)
     }
 
+    private func invalidateFromNotification() {
+        let thread = pthread_mach_thread_np(pthread_self())
+        mutationLock.lock()
+        let isMutatingOnCurrentThread = (activeMutationCounts[thread] ?? 0) > 0
+        mutationLock.unlock()
+        guard !isMutatingOnCurrentThread else { return }
+        invalidate()
+    }
+
     private func invalidate() {
         observation.withMutation(of: self, keyPath: \.changeToken) {}
     }
 
     private func mutate(_ operation: () -> Void) {
+        let thread = pthread_mach_thread_np(pthread_self())
+        mutationLock.lock()
+        activeMutationCounts[thread, default: 0] += 1
+        mutationLock.unlock()
+        defer {
+            mutationLock.lock()
+            if let count = activeMutationCounts[thread], count > 1 {
+                activeMutationCounts[thread] = count - 1
+            } else {
+                activeMutationCounts.removeValue(forKey: thread)
+            }
+            mutationLock.unlock()
+        }
         observation.withMutation(of: self, keyPath: \.changeToken, operation)
     }
 

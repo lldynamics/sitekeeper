@@ -363,6 +363,29 @@ enum FileQuarantineStore {
 }
 
 extension FileQuarantineStore {
+    static func purgeAll() {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        guard let rootURL else { return }
+        do {
+            _ = try FileOps.removeIfExists(
+                at: rootURL,
+                strategy: .permanent,
+                context: .init(
+                    event: "quarantine.purge_all",
+                    category: .fileStorage,
+                    source: "FileQuarantineStore.purgeAll"
+                )
+            )
+        } catch {
+            StorageIssueLog.recordEvent(
+                "quarantine.purge_all_failed",
+                category: .fileStorage,
+                error: error
+            )
+        }
+    }
+
     @discardableResult
     static func purgeExpiredEntries(now: Date = Date()) -> Int {
         transactionLock.lock()

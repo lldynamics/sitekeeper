@@ -20,7 +20,11 @@ enum CloudBackupCapacityPolicy {
         }
 
         return .skip(
-            statusMessage: "自动备份已跳过：本机可用空间不足（预计需 \(formattedBytes(requiredBytes))，可用 \(formattedBytes(availableBytes))）。"
+            statusMessage: String(
+                format: AppLocalization.string("自动备份已跳过：本机可用空间不足（预计需 %@，可用 %@）。"),
+                formattedBytes(requiredBytes),
+                formattedBytes(availableBytes)
+            )
         )
     }
 

@@ -95,8 +95,8 @@ enum MaterialLibraryLogicHelpers {
     }
 
     static func materialSheetDraftPickerTitle(_ draft: MaterialSheetDraft, projects: [Project]) -> String {
-        let resolvedTitle = draft.title.isEmpty ? "未命名材料单" : draft.title
-        let projectPart = projectName(for: draft.projectId, projects: projects) ?? "无归属"
+        let resolvedTitle = draft.title.isEmpty ? AppLocalization.string("未命名材料单") : draft.title
+        let projectPart = projectName(for: draft.projectId, projects: projects) ?? AppLocalization.string("无归属")
         return "\(resolvedTitle) · \(projectPart)"
     }
 
@@ -106,7 +106,7 @@ enum MaterialLibraryLogicHelpers {
         recentlyAddedItemCount: Int
     ) -> String {
         guard recentlyAddedDraftID == draft.id, recentlyAddedItemCount > 0 else { return "" }
-        return " · 最近添加 \(recentlyAddedItemCount) 项"
+        return String(format: AppLocalization.string(" · 最近添加 %lld 项"), Int64(recentlyAddedItemCount))
     }
 
     static func defaultMaterialSheetDraftTitle(
@@ -115,9 +115,9 @@ enum MaterialLibraryLogicHelpers {
         now: Date = Date()
     ) -> String {
         if let name = projectName(for: projectId, projects: projects), !name.isEmpty {
-            return "\(name)-材料单"
+            return String(format: AppLocalization.string("%@-材料单"), name)
         }
-        return "材料单-\(Formatters.date.string(from: now))"
+        return String(format: AppLocalization.string("材料单-%@"), Formatters.date.string(from: now))
     }
 
     static func resolvedMaterialSheetDraftTitle(
@@ -194,11 +194,11 @@ enum MaterialLibraryLogicHelpers {
 
 extension MaterialLibraryLogicHelpers {
     static func appendSuccessMessage(itemCount: Int, draftTitle: String) -> String {
-        let resolvedTitle = draftTitle.isEmpty ? "未命名材料单" : draftTitle
+        let resolvedTitle = draftTitle.isEmpty ? AppLocalization.string("未命名材料单") : draftTitle
         if itemCount > 1 {
-            return "已添加 \(itemCount) 项到「\(resolvedTitle)」"
+            return String(format: AppLocalization.string("已添加 %lld 项到「%@」"), Int64(itemCount), resolvedTitle)
         }
-        return "已添加到「\(resolvedTitle)」"
+        return String(format: AppLocalization.string("已添加到「%@」"), resolvedTitle)
     }
 
     static func toggledBatchSelection(
@@ -259,11 +259,17 @@ extension MaterialLibraryLogicHelpers {
     static func deleteConfirmMessage(for target: MaterialLibraryPendingDeleteTarget?) -> String {
         switch target {
         case .preset(let item):
-            return "确认删除材料「\(resolvedMaterialTitle(name: item.name, specification: item.specification))」吗？可在回收站恢复。"
+            return String(
+                format: AppLocalization.string("确认删除材料「%@」吗？可在回收站恢复。"),
+                resolvedMaterialTitle(name: item.name, specification: item.specification)
+            )
         case .user(let item):
-            return "确认删除自定义材料「\(resolvedMaterialTitle(name: item.name, specification: item.specification))」吗？可在回收站恢复。"
+            return String(
+                format: AppLocalization.string("确认删除自定义材料「%@」吗？可在回收站恢复。"),
+                resolvedMaterialTitle(name: item.name, specification: item.specification)
+            )
         case .none:
-            return "确认删除所选材料吗？"
+            return AppLocalization.string("确认删除所选材料吗？")
         }
     }
 

@@ -231,7 +231,7 @@ enum CalculatorFormatting {
     ) -> String {
         calculatorLocFormat(
             "%@ × %lld 根",
-            diameterMillimeters(diameter, digits: 0),
+            diameterMillimeters(diameter, digits: 1),
             Int64(count)
         )
     }

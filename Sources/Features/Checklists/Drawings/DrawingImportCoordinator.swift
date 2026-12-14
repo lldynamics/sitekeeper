@@ -136,12 +136,29 @@ enum DrawingImportCoordinator {
             versioned.isCurrentVersion = resolved.isCurrentVersion
 
             if let replacement = resolved.replacement {
-                store.removeProjectDrawings(
-                    ids: Set([replacement.id]),
-                    deferredFileCleanup: DataStoreDeferredFileCleanup.drawingFiles(
+                versioned.drawingNumber = replacement.drawingNumber
+                versioned.discipline = replacement.discipline
+                versioned.floorArea = replacement.floorArea
+                versioned.issuedAt = replacement.issuedAt
+                versioned.receiver = replacement.receiver
+                versioned.issueStatus = replacement.issueStatus
+                versioned.issueNote = replacement.issueNote
+                versioned.linkedTodoIDs = replacement.linkedTodoIDs
+                versioned.linkedLogIDs = replacement.linkedLogIDs
+                versioned.linkedDocumentIDs = replacement.linkedDocumentIDs
+                let replacementKey = AttachmentStoragePath.comparisonKey(replacement.fileName)
+                let fileSharedByOther = store.projectDrawings.contains {
+                    $0.id != replacement.id && AttachmentStoragePath.comparisonKey($0.fileName) == replacementKey
+                }
+                let cleanup = fileSharedByOther
+                    ? nil
+                    : DataStoreDeferredFileCleanup.drawingFiles(
                         [replacement.fileName],
                         summary: replacementCleanupSummary
-                    ),
+                    )
+                store.removeProjectDrawings(
+                    ids: Set([replacement.id]),
+                    deferredFileCleanup: cleanup,
                     recordsAuditImmediately: true
                 )
                 currentDrawings.removeAll { $0.id == replacement.id }
@@ -164,20 +181,29 @@ enum DrawingImportCoordinator {
             result.importedCount += 1
         }
 
+        guard urls.count <= ImportLimitPolicy.maximumBatchMembers else {
+            result.failures.append(DrawingImportFailure(fileName: "", reason: AppLocalization.string("文件数量过多")))
+            return result
+        }
+        var remaining = ImportLimitPolicy.maximumBatchBytes
         for url in urls {
             if url.pathExtension.lowercased() == "zip" {
                 importZipDrawings(
                     from: url,
                     projectId: projectId,
                     result: &result,
+                    remainingBytes: &remaining,
                     importDrawing: importDrawing
                 )
                 continue
             }
 
             do {
-                let drawing = try DrawingStorage.saveImportedFileOrThrow(from: url, projectId: projectId)
-                importDrawing(drawing)
+                let imported = try DrawingStorage.saveImportedFileOrThrow(
+                    from: url, projectId: projectId, maximumBytes: min(remaining, TransferLimitPolicy.maxImportBytes)
+                )
+                remaining -= imported.bytes
+                importDrawing(imported.drawing)
             } catch {
                 StorageIssueLog.recordEvent(
                     "drawing.import_file_failed",
@@ -199,21 +225,35 @@ enum DrawingImportCoordinator {
         from url: URL,
         projectId: UUID,
         result: inout DrawingImportResult,
+        remainingBytes: inout Int,
         importDrawing: (ProjectDrawing) -> Void
     ) {
         do {
+            let hasSecurityAccess = url.startAccessingSecurityScopedResource()
+            defer {
+                if hasSecurityAccess {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
             var hasDrawingEntries = false
-            try SimpleZipArchiveReader.scan(fileURL: url) { entry, readData, _ in
+            var limits = BackupArchiveLimits.inMemory
+            limits.maximumTotalBytes = min(limits.maximumTotalBytes, UInt64(remainingBytes))
+            // The index preflight and ZIPFoundation both read this private snapshot.
+            let copy = StreamingZipArchiveWriter.makeTemporaryFileURL(prefix: "drawing-import")
+            defer { try? FileManager.default.removeItem(at: copy) }
+            let maximumSourceBytes = Int(limits.maximumTotalBytes) + 80 * 1024 * 1024
+            try FileOps.copyImportedFile(from: url, to: copy, maximumBytes: maximumSourceBytes)
+            try SimpleZipArchiveReader.scan(fileURL: copy, limits: limits) { entry, _, writeEntry in
                 let ext = (entry.path as NSString).pathExtension.lowercased()
                 guard ProjectDrawing.allowedFileExtensions.contains(ext) else { return }
                 hasDrawingEntries = true
                 do {
-                    let entryData = try readData()
-                    var drawing = try DrawingStorage.saveImportedDataOrThrow(
-                        data: entryData,
+                    var drawing = try DrawingStorage.saveImportedDrawing(
                         sourceFileName: entry.path,
-                        projectId: projectId
+                        projectId: projectId,
+                        writeFile: writeEntry
                     )
+                    remainingBytes -= entry.dataSize
                     drawing.note = ProjectDetailDrawingHelper.packageNote(for: entry.path)
                     importDrawing(drawing)
                 } catch {

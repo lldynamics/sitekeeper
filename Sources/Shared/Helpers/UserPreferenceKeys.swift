@@ -76,4 +76,7 @@ enum UserPreferenceKeys {
     static let watermarkCameraShowGrid = "watermarkCameraShowGrid"
     static let watermarkCameraFlashEnabled = "watermarkCameraFlashEnabled"
     static let watermarkCameraBurstCount = "watermarkCameraBurstCount"
+    static let trayFillCableDraft = "calculator.trayFill.cablesDraft"
+    static let cadViewerDarkBackground = "cad.viewer.darkBackground"
+    static let cadViewerLineWeightEnabled = "cad.viewer.lineWeightEnabled"
 }

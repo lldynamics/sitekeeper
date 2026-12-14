@@ -61,15 +61,22 @@ final class WatermarkCameraLocationManager: NSObject, ObservableObject, CLLocati
         requestTimeout?.cancel()
         requestTimeout = nil
         requestError = nil
-        geocodingGeneration = UUID()
+        let generation = UUID()
+        geocodingGeneration = generation
         geocoder.cancelGeocode()
         pendingExplicitRequest = true
         isRequesting = true
-        guard CLLocationManager.locationServicesEnabled() else {
-            finishRequest(message: AppLocalization.string("wm_camera_location_service_disabled"))
-            return
+        Task {
+            let servicesEnabled = await Task.detached(priority: .userInitiated) {
+                CLLocationManager.locationServicesEnabled()
+            }.value
+            guard pendingExplicitRequest, geocodingGeneration == generation else { return }
+            guard servicesEnabled else {
+                finishRequest(message: AppLocalization.string("wm_camera_location_service_disabled"))
+                return
+            }
+            continueExplicitRequest()
         }
-        continueExplicitRequest()
     }
 
     func cancelRequest() {
@@ -88,6 +95,7 @@ final class WatermarkCameraLocationManager: NSObject, ObservableObject, CLLocati
         switch manager.authorizationStatus {
         case .notDetermined:
             statusText = AppLocalization.string("wm_camera_location_requesting_permission")
+            scheduleTimeoutIfNeeded()
             manager.requestWhenInUseAuthorization()
         case .authorizedAlways, .authorizedWhenInUse:
             statusText = AppLocalization.string("wm_camera_location_fetching")

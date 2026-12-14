@@ -3,19 +3,19 @@ import SwiftUI
 extension DataHealthView {
     var issueSections: [DataHealthIssueSection] {
         [
-            DataHealthIssueSection(id: "missingPhotoFiles", title: l("缺失照片文件"), items: missingPhotoFileIssues),
-            DataHealthIssueSection(id: "missingDocumentFiles", title: l("缺失票据文件"), items: missingDocumentFileIssues),
-            DataHealthIssueSection(id: "missingQuickNoteAttachmentFiles", title: l("缺失随手记附件"), items: missingQuickNoteAttachmentIssues),
-            DataHealthIssueSection(id: "orphanPhotoFiles", title: l("孤立照片文件"), items: orphanPhotoFileIssues),
-            DataHealthIssueSection(id: "orphanDrawingFiles", title: l("孤立图纸文件"), items: orphanDrawingFileIssues),
-            DataHealthIssueSection(id: "orphanDocumentFiles", title: l("孤立票据文件"), items: orphanDocumentFileIssues),
-            DataHealthIssueSection(id: "orphanQuickNoteAttachmentFiles", title: l("孤立随手记附件"), items: orphanQuickNoteAttachmentIssues),
-            DataHealthIssueSection(id: "orphanAttachmentMappings", title: l("孤立附件映射"), items: orphanAttachmentMappingIssues),
-            DataHealthIssueSection(id: "orphanWarehouseAttachmentMappings", title: l("仓库悬空附件映射"), items: orphanWarehouseAttachmentMappingIssues),
-            DataHealthIssueSection(id: "danglingDocumentLinks", title: l("资料悬空关联"), items: danglingDocumentLinkIssues),
-            DataHealthIssueSection(id: "autoFixableInvalidProjectRefs", title: l("无效项目关联（可自动修复）"), items: autoFixableInvalidProjectRefIssues),
-            DataHealthIssueSection(id: "manualInvalidProjectRefs", title: l("无效项目关联（需手动处理）"), items: manualInvalidProjectRefIssues),
-            DataHealthIssueSection(id: "storageIssueRows", title: l("存储错误记录"), items: storageIssueRows)
+            DataHealthIssueSection(id: "missingPhotoFiles", title: loc("缺失照片文件"), items: missingPhotoFileIssues),
+            DataHealthIssueSection(id: "missingDocumentFiles", title: loc("缺失票据文件"), items: missingDocumentFileIssues),
+            DataHealthIssueSection(id: "missingQuickNoteAttachmentFiles", title: loc("缺失随手记附件"), items: missingQuickNoteAttachmentIssues),
+            DataHealthIssueSection(id: "orphanPhotoFiles", title: loc("孤立照片文件"), items: orphanPhotoFileIssues),
+            DataHealthIssueSection(id: "orphanDrawingFiles", title: loc("孤立图纸文件"), items: orphanDrawingFileIssues),
+            DataHealthIssueSection(id: "orphanDocumentFiles", title: loc("孤立票据文件"), items: orphanDocumentFileIssues),
+            DataHealthIssueSection(id: "orphanQuickNoteAttachmentFiles", title: loc("孤立随手记附件"), items: orphanQuickNoteAttachmentIssues),
+            DataHealthIssueSection(id: "orphanAttachmentMappings", title: loc("孤立附件映射"), items: orphanAttachmentMappingIssues),
+            DataHealthIssueSection(id: "orphanWarehouseAttachmentMappings", title: loc("仓库悬空附件映射"), items: orphanWarehouseAttachmentMappingIssues),
+            DataHealthIssueSection(id: "danglingDocumentLinks", title: loc("资料悬空关联"), items: danglingDocumentLinkIssues),
+            DataHealthIssueSection(id: "autoFixableInvalidProjectRefs", title: loc("无效项目关联（可自动修复）"), items: autoFixableInvalidProjectRefIssues),
+            DataHealthIssueSection(id: "manualInvalidProjectRefs", title: loc("无效项目关联（需手动处理）"), items: manualInvalidProjectRefIssues),
+            DataHealthIssueSection(id: "storageIssueRows", title: loc("存储错误记录"), items: storageIssueRows)
         ]
     }
 

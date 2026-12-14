@@ -34,10 +34,39 @@ enum AppLocalization {
         string(String.LocalizationValue(key), table: table, bundle: bundle, locale: locale, comment: comment)
     }
 
+    private final class LocalizedBundleCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bundles: [ObjectIdentifier: [String: Bundle]] = [:]
+
+        func bundle(language: AppLanguage, base: Bundle) -> Bundle {
+            let code = language.resourceLanguageCode
+            let bundleKey = ObjectIdentifier(base)
+            lock.lock()
+            if let cached = bundles[bundleKey]?[code] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+
+            let resolved: Bundle
+            if let path = base.path(forResource: code, ofType: "lproj"),
+               let localized = Bundle(path: path) {
+                resolved = localized
+            } else {
+                resolved = base
+            }
+
+            lock.lock()
+            bundles[bundleKey, default: [:]][code] = resolved
+            lock.unlock()
+            return resolved
+        }
+    }
+
+    private static let bundleCache = LocalizedBundleCache()
+
     static func localizedBundle(language: AppLanguage, bundle: Bundle = .main) -> Bundle {
-        guard let path = bundle.path(forResource: language.resourceLanguageCode, ofType: "lproj"),
-              let localized = Bundle(path: path) else { return bundle }
-        return localized
+        bundleCache.bundle(language: language, base: bundle)
     }
 }
 

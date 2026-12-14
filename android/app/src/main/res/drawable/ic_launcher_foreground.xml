@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Hard hat dome -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,56 C30,41.64 40.75,30 54,30 C67.25,30 78,41.64 78,56 L30,56 Z" />
+    <!-- Center ridge -->
+    <path
+        android:fillColor="#A7F2D7"
+        android:pathData="M51,27 L57,27 L58,56 L50,56 Z" />
+    <!-- Brim -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,56 L84,56 C85.66,56 87,57.34 87,59 C87,60.66 85.66,62 84,62 L24,62 C22.34,62 21,60.66 21,59 C21,57.34 22.34,56 24,56 Z" />
+    <!-- Blueprint ledger card -->
+    <path
+        android:fillColor="#E9EFEC"
+        android:pathData="M34,67 L74,67 C76.21,67 78,68.79 78,71 L78,78 C78,80.21 76.21,82 74,82 L34,82 C31.79,82 30,80.21 30,78 L30,71 C30,68.79 31.79,67 34,67 Z" />
+    <path
+        android:fillColor="#146C53"
+        android:pathData="M38,73 L58,73 L58,76 L38,76 Z" />
+    <path
+        android:fillColor="#4DB6AC"
+        android:pathData="M62,73 L70,73 L70,76 L62,76 Z" />
+</vector>

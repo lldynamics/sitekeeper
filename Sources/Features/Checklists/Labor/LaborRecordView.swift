@@ -18,6 +18,7 @@ struct LaborRecordView: View {
     @State var newDate = Date()
     @State var newWorkers = ""
     @State var newDays = ""
+    @State var newWorkloadUnit: LaborWorkloadUnit = .workday
     @State var newUnitRate = ""
     @State var newWorkType = ""
     @State var newTeamName = ""

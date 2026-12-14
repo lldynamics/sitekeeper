@@ -2,14 +2,14 @@ import SwiftUI
 
 struct ConduitFillView: View {
     @State private var conduitInnerDia = "16"
-    @State private var wireDia = "2.5"
+    @State private var wireDia = "3.6"
     @State private var wireCount = "3"
     @State private var resultModel: CalculationResult?
     @State private var didAttemptSubmit = false
     @State private var calculatedInnerDia: Double? = 16
-    @State private var calculatedWireDia: Double? = 2.5
+    @State private var calculatedWireDia: Double? = 3.6
     @State private var calculatedWireCount: Int? = 3
-    @State private var currentRate: Double? = 7.32
+    @State private var currentRate: Double? = 15.19
     @State private var currentPass: Bool = true
     @FocusState private var isInputFocused: Bool
 
@@ -72,14 +72,17 @@ struct ConduitFillView: View {
                 CalculatorPresetChips(title: CalculatorCopy.conduitCommonDiameter, options: ["16", "20", "25", "32", "40", "50"], selection: $conduitInnerDia)
                 CalculatorInputField(
                     title: CalculatorCopy.conduitWireDiameter,
-                    placeholder: "2.5",
+                    placeholder: "3.6",
                     unit: "mm",
                     text: $wireDia,
                     rule: wireDiaRule,
                     showWhenEmpty: didAttemptSubmit,
                     focus: $isInputFocused
                 )
-                CalculatorPresetChips(title: CalculatorCopy.conduitCommonWireDiameter, options: ["2.5", "4", "6", "10", "16"], selection: $wireDia)
+                CalculatorPresetChips(title: CalculatorCopy.conduitCommonWireDiameter, options: ["3.2", "3.6", "4.2", "4.8", "6.2", "7.8"], selection: $wireDia)
+                Text(calculatorLoc("预设对应常见 BV 1.5–16mm² 绝缘外径参考值，实际请按线缆实测外径填写。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 CalculatorInputField(
                     title: CalculatorCopy.conduitWireCount,
                     placeholder: "3",
@@ -103,14 +106,17 @@ struct ConduitFillView: View {
                     calc()
                 }
             }
-            if let resultModel, let calculatedInnerDia, let calculatedWireDia, let calculatedWireCount, let currentRate {
-                ConduitCrossSectionVisualizer(
-                    conduitDiameter: calculatedInnerDia,
-                    wireDiameter: calculatedWireDia,
-                    wireCount: calculatedWireCount,
-                    fillRate: currentRate,
-                    isPass: currentPass
-                )
+            if let resultModel {
+                if resultModel.primaryStatus != .fail,
+                   let calculatedInnerDia, let calculatedWireDia, let calculatedWireCount, let currentRate {
+                    ConduitCrossSectionVisualizer(
+                        conduitDiameter: calculatedInnerDia,
+                        wireDiameter: calculatedWireDia,
+                        wireCount: calculatedWireCount,
+                        fillRate: currentRate,
+                        isPass: currentPass
+                    )
+                }
                 CalculatorResultPanel(cardTitle: CalculatorCopy.conduitResultTitle, result: resultModel)
             }
         }
@@ -139,12 +145,12 @@ struct ConduitFillView: View {
             currentRate = rate
             currentPass = pass
             if resultModel != nil {
-                calc()
+                calc(normalizeInputs: false)
             }
         }
     }
 
-    private func calc() {
+    private func calc(normalizeInputs: Bool = true) {
         guard let cd = conduitInnerDiaValidation.doubleValue,
               let wd = wireDiaValidation.doubleValue,
               let wcValue = wireCountValidation.doubleValue else {
@@ -213,12 +219,15 @@ struct ConduitFillView: View {
             ),
             result: CalculatorFormatting.percent(rate)
         )
-        conduitInnerDia = NumericInputSupport.normalizedStorageText(conduitInnerDia, kind: .quantity, preservingInvalid: false)
-        wireDia = NumericInputSupport.normalizedStorageText(wireDia, kind: .quantity, preservingInvalid: false)
-        wireCount = NumericInputSupport.normalizedStorageText(wireCount, kind: .quantity, preservingInvalid: false)
+        if normalizeInputs {
+            conduitInnerDia = NumericInputSupport.normalizedStorageText(conduitInnerDia, kind: .quantity, preservingInvalid: false)
+            wireDia = NumericInputSupport.normalizedStorageText(wireDia, kind: .quantity, preservingInvalid: false)
+            wireCount = NumericInputSupport.normalizedStorageText(wireCount, kind: .quantity, preservingInvalid: false)
+        }
     }
 
     private func presentError(_ message: String) {
+        currentRate = nil
         resultModel = .error(message)
     }
 }

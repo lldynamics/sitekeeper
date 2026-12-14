@@ -120,7 +120,7 @@ enum ProjectPackageArchiveError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .cancelled:
-            return "已取消交付包导出。"
+            return AppLocalization.string("已取消交付包导出。")
         }
     }
 }

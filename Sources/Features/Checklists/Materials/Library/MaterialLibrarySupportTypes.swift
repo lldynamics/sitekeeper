@@ -98,6 +98,7 @@ struct MaterialLibraryAppendState {
     var recentlyAddedDraftTitle = ""
     var recentlyAddedItemCount = 0
     var showOpenMaterialSheetPrompt = false
+    var deferredOpenMaterialSheetPrompt = false
     var navigateToMaterialSheet = false
     var deferredOperationMessage: String?
 }

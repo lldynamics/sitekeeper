@@ -6,6 +6,12 @@ extension ProjectFinancialRecordAddSheet {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
+            let hasSecurityAccess = url.startAccessingSecurityScopedResource()
+            defer {
+                if hasSecurityAccess {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
             let size = QuickNoteAttachmentStorage.fileSize(at: url)
             if size > ImportLimitPolicy.maxImportBytes {
                 ocrErrorMessage = ImportLimitPolicy.fileTooLargeMessage(fileName: url.lastPathComponent, size: size)
@@ -24,20 +30,26 @@ extension ProjectFinancialRecordAddSheet {
     @MainActor
     func startOCR(for url: URL) {
         ocrTask?.cancel()
+        let token = UUID()
+        activeOCRToken = token
         isRecognizingReceipt = true
         ocrTask = Task { @MainActor in
             defer {
-                isRecognizingReceipt = false
-                ocrTask = nil
+                if activeOCRToken == token {
+                    isRecognizingReceipt = false
+                    ocrTask = nil
+                }
             }
             do {
                 let parsed = try await ReceiptOCRService.recognize(from: url)
+                guard activeOCRToken == token, !Task.isCancelled else { return }
                 applyOCRResult(parsed)
                 ocrPreview = parsed
                 AppHaptics.success()
             } catch is CancellationError {
                 return
             } catch {
+                guard activeOCRToken == token else { return }
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 StorageIssueLog.recordEvent(
                     "project_finance.receipt_ocr_failed",
@@ -57,9 +69,19 @@ extension ProjectFinancialRecordAddSheet {
 
     @MainActor
     func applyOCRResult(_ result: ReceiptOCRResult) {
-        if result.amountCandidates.isEmpty,
-           let amountText = result.amount,
-           !amountText.isEmpty {
+        if amount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if result.amountCandidates.isEmpty,
+               let amountText = result.amount,
+               !amountText.isEmpty {
+                amount = NumericInputSupport.sanitize(amountText, kind: .amount)
+            } else if result.amountCandidates.count == 1,
+                      let candidateAmount = result.amountCandidates.first?.amount,
+                      !candidateAmount.isEmpty {
+                amount = NumericInputSupport.sanitize(candidateAmount, kind: .amount)
+            }
+        } else if result.amountCandidates.isEmpty,
+                  let amountText = result.amount,
+                  !amountText.isEmpty {
             amount = NumericInputSupport.sanitize(amountText, kind: .amount)
         }
         if let party = result.counterparty, !party.isEmpty {

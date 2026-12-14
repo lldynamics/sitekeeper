@@ -303,8 +303,7 @@ extension QuickNoteAttachmentPickerBar {
                 await importVideoItem(item)
                 continue
             }
-            guard let data = try? await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data) else {
+            guard let image = await ImageDownsampleService.pickerImage(item) else {
                 guard !Task.isCancelled else { break }
                 await MainActor.run { showError(AppLocalization.string("quick_note_media_import_failed_single_item_error")) }
                 continue
@@ -324,6 +323,13 @@ extension QuickNoteAttachmentPickerBar {
         do {
             guard let transfer = try await item.loadTransferable(type: QuickNoteVideoTransfer.self) else {
                 await MainActor.run { showError(AppLocalization.string("quick_note_media_video_import_failed_error")) }
+                return
+            }
+            if Task.isCancelled {
+                DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
+                    [transfer.fileName],
+                    summary: "quickNoteMediaPicker.cancelledVideoImport"
+                )?.perform()
                 return
             }
             _ = QuickNoteAttachmentStorage.videoThumbnail(for: transfer.fileName)
@@ -405,6 +411,13 @@ extension QuickNoteAttachmentPickerBar {
                             )
                         ) {
                             try QuickNoteFileAttachmentImport.copyFile(from: url)
+                        }
+                        if Task.isCancelled {
+                            DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
+                                [attachment.fileName],
+                                summary: "quickNoteMediaPicker.cancelledFileImport"
+                            )?.perform()
+                            break
                         }
                         await MainActor.run {
                             onAppend(attachment)

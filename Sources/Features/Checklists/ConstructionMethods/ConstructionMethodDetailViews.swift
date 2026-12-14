@@ -189,9 +189,9 @@ struct ConstructionMethodDetailContent: View {
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    if let sourceURL = URL(string: method.sourceURL), !method.sourceID.isEmpty {
+                    if let sourceURL = methodSourceURL(method.sourceURL), let host = sourceURL.host, !method.sourceID.isEmpty {
                         Link(destination: sourceURL) {
-                            Label(AppLocalization.string("查看工程知识网站原文"), systemImage: "globe.asia.australia")
+                            Label(host, systemImage: "globe.asia.australia")
                                 .font(.caption.weight(.semibold))
                         }
                     }
@@ -313,9 +313,9 @@ private struct ConstructionMethodKnowledgeReferencesBlock: View {
                 Label(AppLocalization.string("来源与关联资料"), systemImage: "link")
                     .font(.headline)
 
-                if let sourceURL = normalizedURL(method.sourceURL) {
+                if let sourceURL = methodSourceURL(method.sourceURL), let host = sourceURL.host {
                     Link(destination: sourceURL) {
-                        Label(AppLocalization.string("来源网站原文"), systemImage: "globe.asia.australia")
+                        Label(host, systemImage: "globe.asia.australia")
                             .font(.callout.weight(.semibold))
                     }
                 }
@@ -421,4 +421,11 @@ private struct ConstructionMethodKnowledgeReferencesBlock: View {
         }
         return result
     }
+}
+
+private func methodSourceURL(_ raw: String) -> URL? {
+    guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+          let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+          let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
+    return url
 }

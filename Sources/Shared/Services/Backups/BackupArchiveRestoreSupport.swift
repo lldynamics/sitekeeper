@@ -126,7 +126,8 @@ extension BackupArchiveService {
         func commit(
             policy: BackupEmbeddedFileRestorePolicy = .restoreAll,
             storeURL: URL? = nil,
-            metadataAfter: Data? = nil
+            metadataAfter: Data? = nil,
+            originalMetadataPreservations: Int = 0
         ) throws -> BackupEmbeddedRestoreCounts {
             guard !finished, journal == nil else {
                 throw BackupArchiveError.restoreFailed(AppLocalization.string("备份回滚尚未完成，恢复包已保留，请重试加载后再操作。"))
@@ -141,7 +142,8 @@ extension BackupArchiveService {
             restoresMetadata = metadataAfter != nil
             do {
                 let prepared = try BackupArchiveRestoreJournal.begin(
-                    stageRoot: stageRoot, storeURL: metadataURL, metadataAfter: metadataAfter, policy: policy
+                    stageRoot: stageRoot, storeURL: metadataURL, metadataAfter: metadataAfter, policy: policy,
+                    originalMetadataPreservations: originalMetadataPreservations
                 )
                 journal = prepared
                 return try prepared.commitFiles()

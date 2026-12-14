@@ -18,6 +18,7 @@ struct SiteTodoView: View {
     @State private var editingTodo: SiteTodo?
     @State private var didAutoOpenComposer = false
     @State private var didOpenFocusedTodo = false
+    @State private var hasConsumedInitialPhotos = false
     @State private var operationNotice: OperationToastNotice?
     @State private var undoableDeletion = UndoableDeletionCoordinator()
     @State private var preferredColumn: NavigationSplitViewColumn = .detail
@@ -86,9 +87,10 @@ struct SiteTodoView: View {
                 projects: store.projects,
                 constructionMethods: store.constructionMethods,
                 initialProjectId: projectFilter ?? initialProjectId,
-                initialBeforePhotoData: initialBeforePhotoData,
-                initialAfterPhotoData: initialAfterPhotoData
+                initialBeforePhotoData: hasConsumedInitialPhotos ? nil : initialBeforePhotoData,
+                initialAfterPhotoData: hasConsumedInitialPhotos ? nil : initialAfterPhotoData
             ) { _ in
+                hasConsumedInitialPhotos = true
                 showAdd = false
             }
         }
@@ -274,7 +276,13 @@ private extension SiteTodoView {
             notice: $operationNotice,
             message: String(format: AppLocalization.string("已删除 %lld 条现场待办"), Int64(deletion.deletedCount)),
             commit: {
-                deletion.performDeferredFileCleanup()
+                let surviving = PhotoStorage.referencedFileNames(logs: store.dailyLogs, todos: store.siteTodos)
+                let survivingKeys = Set(surviving.map(AttachmentStoragePath.comparisonKey))
+                let removable = photoFileNames.filter {
+                    !survivingKeys.contains(AttachmentStoragePath.comparisonKey($0))
+                }
+                DataStoreDeferredFileCleanup.photoFiles(removable, summary: "siteTodo.photoFiles")?.perform()
+                BusinessDraftStore.scoped(to: store.storeURL).discardEditDrafts(siteTodoIDs: Array(ids))
                 store.scheduleSave()
             },
             undo: {

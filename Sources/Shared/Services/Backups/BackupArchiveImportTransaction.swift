@@ -13,6 +13,9 @@ extension BackupImportCoordinator {
     ) async throws -> BackupEmbeddedRestoreCounts {
         let appliedSnapshot = store.makeSnapshot(includePhotoFiles: false)
         let storeURL = store.storeURL
+        // Allow for a schema migration copy, plus a recovery copy when the live
+        // store could not be read. The journal accounts for its own copy separately.
+        let originalMetadataPreservations = store.loadState == .failed ? 2 : 1
         var failedStage = "commit_files"
         var metadataCommitted = false
         do {
@@ -31,7 +34,7 @@ extension BackupImportCoordinator {
             ) {
                 try restoreTransaction.commit(
                     policy: restorePolicy, storeURL: storeURL,
-                    metadataAfter: metadataAfter
+                    metadataAfter: metadataAfter, originalMetadataPreservations: originalMetadataPreservations
                 )
             }
             failedStage = "persist_metadata"

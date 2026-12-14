@@ -52,9 +52,10 @@ extension ProjectListView {
 
                 if let url = customerPhoneURL(for: project) {
                     Button {
-                        openURL(url)
+                        pendingCustomerCall = url
+                        showCustomerCallConfirm = true
                     } label: {
-                        Label(AppLocalization.string("联系客户"), systemImage: "phone.fill")
+                        Label("\(AppLocalization.string("联系客户")) · \(String(url.absoluteString.dropFirst("tel:".count)))", systemImage: "phone.fill")
                     }
                     .tint(Color.appDoc)
                 }

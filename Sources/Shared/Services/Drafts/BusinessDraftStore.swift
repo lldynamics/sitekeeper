@@ -101,6 +101,22 @@ struct BusinessDraftStore {
         let url = directory(key)
         _ = try FileOps.removeIfExists(at: url, context: .init(event: "business_draft.discard", category: .fileStorage, source: "BusinessDraftStore.discard"))
     }
+
+    func removeProjectDrafts(projectID: UUID) {
+        for key in [Key.daily(projectID: projectID), Key.finance(projectID: projectID), Key.todo(projectID: projectID)] {
+            try? discard(key: key)
+        }
+    }
+
+    func discardEditDrafts(
+        dailyLogIDs: [UUID] = [],
+        siteTodoIDs: [UUID] = [],
+        financialRecordIDs: [UUID] = []
+    ) {
+        for id in dailyLogIDs { try? discard(key: .dailyEdit(id)) }
+        for id in siteTodoIDs { try? discard(key: .todoEdit(id)) }
+        for id in financialRecordIDs { try? discard(key: .financeEdit(id)) }
+    }
 }
 
 extension BusinessDraftStore {

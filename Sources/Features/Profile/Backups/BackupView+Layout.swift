@@ -60,6 +60,7 @@ extension BackupView {
                     hasCompletedBackupExportTask = true
                     lastExportSucceeded = true
                     lastImportSucceeded = false
+                    store.publishWidgetData()
                 }
                 showExporter = false
                 cleanupExportArchiveIfNeeded()

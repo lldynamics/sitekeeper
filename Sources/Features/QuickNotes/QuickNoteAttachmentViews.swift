@@ -129,6 +129,7 @@ struct QuickNoteAttachmentPreview: View {
     let attachment: QuickNoteAttachment
     @State private var previewImage: UIImage?
     @State private var attemptedImageLoad = false
+    @State private var videoPlayer: AVPlayer?
 
     var body: some View {
         NavigationStack {
@@ -144,16 +145,16 @@ struct QuickNoteAttachmentPreview: View {
                     filePreview
                 }
             }
-            .navigationTitle(pdfURL == nil ? attachment.attachmentKind.title : attachment.displayName)
+            .navigationTitle(inAppPreviewURL == nil ? attachment.attachmentKind.title : attachment.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(AppLocalization.string("quick_note_attachment_close_button")) { dismiss() }
                         .accessibilityIdentifier("quick-note-attachment-close")
                 }
-                if let pdfURL {
+                if let inAppPreviewURL {
                     ToolbarItem(placement: .primaryAction) {
-                        ShareLink(item: pdfURL) {
+                        ShareLink(item: inAppPreviewURL) {
                             Label(AppLocalization.string("quick_note_attachment_open_or_share"), systemImage: "square.and.arrow.up")
                         }
                         .accessibilityIdentifier("quick-note-pdf-share")
@@ -163,10 +164,11 @@ struct QuickNoteAttachmentPreview: View {
         }
     }
 
-    private var pdfURL: URL? {
+    private var inAppPreviewURL: URL? {
         guard attachment.attachmentKind == .file else { return nil }
         let url = QuickNoteAttachmentStorage.fileURL(for: attachment.fileName)
-        return AppFilePreviewRoute.route(for: url) == .pdf ? url : nil
+        let route = AppFilePreviewRoute.route(for: url)
+        return (route == .pdf || route == .cad) ? url : nil
     }
 
     @ViewBuilder
@@ -200,7 +202,16 @@ struct QuickNoteAttachmentPreview: View {
     @ViewBuilder
     private var videoPreview: some View {
         if QuickNoteAttachmentStorage.exists(fileName: attachment.fileName) {
-            VideoPlayer(player: AVPlayer(url: QuickNoteAttachmentStorage.fileURL(for: attachment.fileName)))
+            VideoPlayer(player: videoPlayer)
+                .onAppear {
+                    if videoPlayer == nil {
+                        videoPlayer = AVPlayer(url: QuickNoteAttachmentStorage.fileURL(for: attachment.fileName))
+                    }
+                }
+                .onDisappear {
+                    videoPlayer?.pause()
+                    videoPlayer = nil
+                }
         } else {
             ContentUnavailableView(AppLocalization.string("quick_note_attachment_video_missing"), systemImage: "exclamationmark.triangle")
         }
@@ -223,7 +234,7 @@ struct QuickNoteAttachmentPreview: View {
             VStack(spacing: 0) {
                 QuickNoteFilePreviewController(url: url)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if pdfURL == nil {
+                if inAppPreviewURL == nil {
                     fileDetails(url: url)
                 }
             }

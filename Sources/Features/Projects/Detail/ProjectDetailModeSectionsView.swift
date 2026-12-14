@@ -155,7 +155,7 @@ struct ProjectDetailModeSectionsView: View {
 
     private var overviewBusinessSummary: ProjectBusinessSummary {
         ProjectBusinessSummary(
-            quoteTotal: relatedQuotes.reduce(MoneyValue.zero) { $0 + ReportBuilder.quoteGrandTotal($1) },
+            quoteTotal: ProjectBusinessQuoteMetrics(project: project, quotes: relatedQuotes).amount ?? .zero,
             contractAmount: project.contractAmount,
             paidAmount: paidAmount,
             receivableAmount: unpaidAmount,
@@ -360,7 +360,7 @@ struct ProjectDetailModeSectionsView: View {
 
     private var overviewMissingReceiptCount: Int {
         relatedFinancialRecords.filter { record in
-            guard record.requiresAttachment else { return false }
+            guard record.countsInBusinessMetrics, record.requiresAttachment else { return false }
             let linkedByRecord = !record.linkedDocumentIds.isEmpty
             let linkedByDocument = relatedDocuments.contains { $0.linkedFinancialRecordId == record.id }
             return !(linkedByRecord || linkedByDocument)

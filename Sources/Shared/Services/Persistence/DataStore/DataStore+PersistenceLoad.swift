@@ -43,10 +43,11 @@ extension DataStore {
     func preserveUnreadableData(
         _ data: Data,
         underlyingError: (any Error)? = nil,
-        writeBackup: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+        writeBackup: ((Data, URL) throws -> Void)? = nil
     ) {
+        let directory = storeURL.deletingLastPathComponent()
         let backupName = "sitekeeper_corrupt_\(UUID().uuidString).json"
-        let backupURL = storeURL.deletingLastPathComponent().appendingPathComponent(backupName)
+        let backupURL = directory.appendingPathComponent(backupName)
         if let underlyingError {
             var details = ["file": storeURL.lastPathComponent]
             if let identifierError = underlyingError as? BackupSnapshotIdentifierError {
@@ -55,8 +56,19 @@ extension DataStore {
             Self.recordIssue("datastore.load_decode_failed", details: details, error: underlyingError)
         }
         let reasonSuffix = (underlyingError as? BackupSnapshotIdentifierError)?.errorDescription.map { " " + $0 } ?? ""
+        if writeBackup == nil, let existingURL = existingCorruptBackupURL(matching: data, in: directory) {
+            persistenceErrorMessage = String(
+                format: AppLocalization.string("本地数据解析失败，已暂停保存并保留异常文件：%@。请重试读取或从备份恢复。"),
+                existingURL.path
+            ) + reasonSuffix
+            return
+        }
         do {
-            try writeBackup(data, backupURL)
+            if let writeBackup {
+                try writeBackup(data, backupURL)
+            } else {
+                try data.write(to: backupURL, options: .atomic)
+            }
             BackupArchiveSecurity.applyDataProtection(to: backupURL)
             persistenceErrorMessage = String(
                 format: AppLocalization.string("本地数据解析失败，已暂停保存并保留异常文件：%@。请重试读取或从备份恢复。"),
@@ -69,6 +81,22 @@ extension DataStore {
                 storeURL.path + " · " + error.localizedDescription
             ) + reasonSuffix
         }
+    }
+
+    private func existingCorruptBackupURL(matching data: Data, in directory: URL) -> URL? {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey]
+        ) else { return nil }
+        for url in urls where url.lastPathComponent.hasPrefix("sitekeeper_corrupt_") {
+            if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size != data.count {
+                continue
+            }
+            if (try? Data(contentsOf: url, options: [.mappedIfSafe])) == data {
+                return url
+            }
+        }
+        return nil
     }
 
     func awaitInitialLoad() async {

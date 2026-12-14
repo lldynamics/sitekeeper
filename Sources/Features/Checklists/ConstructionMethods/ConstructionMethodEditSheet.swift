@@ -32,14 +32,16 @@ struct ConstructionMethodEditSheet: View {
     @State var alertMessage = ""
     @State var showAlert = false
     @State var showDeleteConfirm = false
+    private static let newMethodDraftScopeID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     @State var sessionAddedFileNames: Set<String> = []
     @State var didSave = false
+    @State var didCancel = false
     @State var didRestoreDraft = false
     @State var draftSaveTask: Task<Void, Never>?
 
     init(method: ConstructionMethod?, onSave: @escaping (ConstructionMethod) -> Void, onDelete: ((ConstructionMethod) -> Void)? = nil) {
         self.method = method
-        self.draftScopeID = method?.id ?? UUID()
+        self.draftScopeID = method?.id ?? Self.newMethodDraftScopeID
         self.onSave = onSave
         self.onDelete = onDelete
         _title = State(initialValue: method?.title ?? "")
@@ -78,7 +80,7 @@ struct ConstructionMethodEditSheet: View {
         }
         .onDisappear {
             draftSaveTask?.cancel()
-            if didSave {
+            if didSave || didCancel {
                 ConstructionMethodEditDraftStore.clear(methodID: method?.id, scopeID: draftScopeID)
                 return
             }

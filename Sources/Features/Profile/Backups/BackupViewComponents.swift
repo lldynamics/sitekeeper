@@ -158,22 +158,22 @@ struct BackupImportPreviewView: View {
                     if let scope = preview.manifest.scope {
                         LabeledContent(AppLocalization.string("备份范围"), value: scope.displayName)
                     }
-                    LabeledContent(AppLocalization.string("材料"), value: "\(snapshot.materialItems.count) 条")
-                    LabeledContent(AppLocalization.string("报价"), value: "\(snapshot.quoteItems.count) 条")
-                    LabeledContent(AppLocalization.string("人工记录"), value: "\(snapshot.laborRecords.count) 条")
-                    LabeledContent(AppLocalization.string("项目"), value: "\(snapshot.projects.count) 个")
-                    LabeledContent(AppLocalization.string("现场待办"), value: "\(snapshot.siteTodos.count) 条")
-                    LabeledContent(AppLocalization.string("项目图纸"), value: "\(snapshot.projectDrawings.count) 份")
-                    LabeledContent(AppLocalization.string("项目联系人"), value: "\(snapshot.projectContacts.count) 位")
-                    LabeledContent(AppLocalization.string("零星收支"), value: "\(snapshot.projectFinancialRecords.count) 条")
-                    LabeledContent(AppLocalization.string("项目资料"), value: "\(snapshot.projectDocuments.count) 份")
-                    LabeledContent(AppLocalization.string("随手记"), value: "\(snapshot.quickNotes.count) 条")
-                    LabeledContent(AppLocalization.string("施工日志"), value: "\(snapshot.dailyLogs.count) 条")
-                    LabeledContent(AppLocalization.string("材料价格库"), value: "\(snapshot.materialPriceEntries.count) 条")
-                    LabeledContent(AppLocalization.string("供应商库"), value: "\(snapshot.supplierProfiles.count) 条")
-                    LabeledContent(AppLocalization.string("施工工艺库"), value: "\(snapshot.constructionMethods.count) 条")
-                    LabeledContent(AppLocalization.string("进度任务"), value: "\(snapshot.progressTasks.count) 条")
-                    LabeledContent(AppLocalization.string("历史计算"), value: "\(snapshot.historyRecords.count) 条")
+                    LabeledContent(AppLocalization.string("材料"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.materialItems.count)))
+                    LabeledContent(AppLocalization.string("报价"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.quoteItems.count)))
+                    LabeledContent(AppLocalization.string("人工记录"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.laborRecords.count)))
+                    LabeledContent(AppLocalization.string("项目"), value: String(format: AppLocalization.string("%lld 个"), Int64(snapshot.projects.count)))
+                    LabeledContent(AppLocalization.string("现场待办"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.siteTodos.count)))
+                    LabeledContent(AppLocalization.string("项目图纸"), value: String(format: AppLocalization.string("%lld 份"), Int64(snapshot.projectDrawings.count)))
+                    LabeledContent(AppLocalization.string("项目联系人"), value: String(format: AppLocalization.string("%lld 位"), Int64(snapshot.projectContacts.count)))
+                    LabeledContent(AppLocalization.string("零星收支"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.projectFinancialRecords.count)))
+                    LabeledContent(AppLocalization.string("项目资料"), value: String(format: AppLocalization.string("%lld 份"), Int64(snapshot.projectDocuments.count)))
+                    LabeledContent(AppLocalization.string("随手记"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.quickNotes.count)))
+                    LabeledContent(AppLocalization.string("施工日志"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.dailyLogs.count)))
+                    LabeledContent(AppLocalization.string("材料价格库"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.materialPriceEntries.count)))
+                    LabeledContent(AppLocalization.string("供应商库"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.supplierProfiles.count)))
+                    LabeledContent(AppLocalization.string("施工工艺库"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.constructionMethods.count)))
+                    LabeledContent(AppLocalization.string("进度任务"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.progressTasks.count)))
+                    LabeledContent(AppLocalization.string("历史计算"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.historyRecords.count)))
                 }
                 if let blockedReason {
                     Section(AppLocalization.string("将恢复到本机的原文件")) {
@@ -255,25 +255,25 @@ private struct BackupFileImpactSectionView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                LabeledContent(AppLocalization.string("合计"), value: "\(summary.totalCount) 项")
+                LabeledContent(AppLocalization.string("合计"), value: String(format: AppLocalization.string("%lld 项"), Int64(summary.totalCount)))
                 categoryDisclosure(
                     title: AppLocalization.string("现场照片"),
-                    value: "\(summary.photoFileCount) 张",
+                    value: String(format: AppLocalization.string("%lld 张"), Int64(summary.photoFileCount)),
                     fileNames: summary.photoFileNames
                 )
                 categoryDisclosure(
                     title: AppLocalization.string("图纸文件"),
-                    value: "\(summary.drawingFileCount) 份",
+                    value: String(format: AppLocalization.string("%lld 份"), Int64(summary.drawingFileCount)),
                     fileNames: summary.drawingFileNames
                 )
                 categoryDisclosure(
                     title: AppLocalization.string("扫描资料"),
-                    value: "\(summary.documentFileCount) 份",
+                    value: String(format: AppLocalization.string("%lld 份"), Int64(summary.documentFileCount)),
                     fileNames: summary.documentFileNames
                 )
                 categoryDisclosure(
                     title: AppLocalization.string("随手记/工艺附件"),
-                    value: "\(summary.quickNoteAttachmentFileCount) 份",
+                    value: String(format: AppLocalization.string("%lld 份"), Int64(summary.quickNoteAttachmentFileCount)),
                     fileNames: summary.quickNoteAttachmentFileNames
                 )
             }

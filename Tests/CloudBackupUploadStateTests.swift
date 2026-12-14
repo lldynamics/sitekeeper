@@ -65,9 +65,90 @@ struct CloudBackupUploadStateTests {
         for scope in [CloudBackupScope.complete, .partial] {
             let name = CloudBackupService.makeBackupFileName(date: date, scope: scope)
             #expect(CloudBackupService.scope(forBackupFileName: name) == scope)
+            #expect(CloudBackupService.scope(forBackupFileName: ".\(name).icloud") == scope)
         }
         #expect(CloudBackupService.scope(forBackupFileName: CloudBackupService.makeBackupFileName(date: date)) == nil)
         #expect(CloudBackupService.scope(forBackupFileName: "renamed-complete.zip") == nil)
+    }
+
+    @MainActor @Test func listBackupsSurfacesICloudPlaceholdersAndRequiresSidecarDownload() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloud-placeholder-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let archiveName = CloudBackupService.makeBackupFileName(date: Date(timeIntervalSince1970: 200), scope: .complete)
+        let placeholderArchive = dir.appendingPathComponent(".\(archiveName).icloud")
+        let placeholderSidecar = dir.appendingPathComponent(".\(archiveName).sha256.icloud")
+        try Data("placeholder".utf8).write(to: placeholderArchive)
+        try Data("digest".utf8).write(to: placeholderSidecar)
+
+        let listed = try CloudBackupService.listBackups(in: dir)
+        #expect(listed.count == 1)
+        let first = try #require(listed.first)
+        #expect(first.fileName == archiveName)
+        #expect(first.fileURL == dir.appendingPathComponent(archiveName))
+        #expect(first.scope == .complete)
+        #expect(first.uploadState == .uploaded)
+        #expect(first.isPlaceholder)
+        #expect(first.byteSize == 0)
+        #expect(first.formattedSize == AppLocalization.string("云端未下载"))
+        #expect(StorageCleanupScanner.scanBackupEntries(cloudBackups: listed).isEmpty)
+
+        #expect(throws: CloudBackupError.cloudFileNotDownloaded) {
+            _ = try CloudBackupService.copyBackupToTemporaryFile(first)
+        }
+
+        // Materialize archive while keeping sidecar as .icloud placeholder: must still require sidecar download.
+        try Data("zip-bytes".utf8).write(to: first.fileURL)
+        #expect(throws: CloudBackupError.cloudFileNotDownloaded) {
+            _ = try CloudBackupService.copyBackupToTemporaryFile(first)
+        }
+    }
+
+    @MainActor @Test func materializedBackupCopyChecksActualBytesAndIntegrity() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cloud-copy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let name = CloudBackupService.makeBackupFileName(date: Date(timeIntervalSince1970: 200), scope: .complete)
+        let source = directory.appendingPathComponent(name)
+        var zip = SimpleZipArchiveBuilder()
+        zip.addFile(path: BackupArchiveService.manifestPath, data: try BackupImportExportTestSupport.manifestData())
+        zip.addFile(path: BackupArchiveService.metadataPath, data: try BackupArchiveValidationTestSupport.makeValidBackupMetadataData())
+        let bytes = zip.build()
+        try bytes.write(to: source)
+        let sidecar = source.appendingPathExtension("sha256")
+        try BackupArchiveSecurity.sha256Hex(of: source).write(to: sidecar, atomically: true, encoding: .utf8)
+        let file = CloudBackupFile(id: name, fileURL: source, fileName: name, byteSize: 0,
+                                   modifiedAt: Date(), uploadState: .uploaded, scope: .complete)
+
+        #expect(throws: CocoaError(.fileWriteOutOfSpace)) {
+            _ = try CloudBackupService.copyBackupToTemporaryFile(file, maximumSourceBytes: bytes.count - 1)
+        }
+        let copy = try CloudBackupService.copyBackupToTemporaryFile(file, maximumSourceBytes: bytes.count)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        #expect(try Data(contentsOf: copy) == bytes)
+
+        let temporary = directory.appendingPathComponent("temporary", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
+        #expect(throws: CancellationError.self) {
+            _ = try CloudBackupService.copyBackupToTemporaryFile(file, temporaryDirectory: temporary) {
+                throw CancellationError()
+            }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temporary.path).isEmpty)
+
+        // Normal sidecars may include a trailing newline, within the small byte budget.
+        let digest = try BackupArchiveSecurity.sha256Hex(of: source)
+        try (digest + String(repeating: "\n", count: 256)).write(to: sidecar, atomically: true, encoding: .utf8)
+        #expect(throws: CloudBackupError.invalidBackupFile) {
+            _ = try CloudBackupService.copyBackupToTemporaryFile(file, temporaryDirectory: temporary)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temporary.path).isEmpty)
+
+        try String(repeating: "0", count: 64).write(to: sidecar, atomically: true, encoding: .utf8)
+        #expect(throws: CloudBackupError.invalidBackupFile) {
+            _ = try CloudBackupService.copyBackupToTemporaryFile(file, maximumSourceBytes: bytes.count)
+        }
     }
 
     @Test func missingOrUnreadablePendingFileDoesNotPermitRepeatedAutomaticArchives() {

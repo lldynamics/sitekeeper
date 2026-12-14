@@ -8,9 +8,13 @@ struct CloudBackupFile: Identifiable, Equatable {
     let modifiedAt: Date
     var uploadState: CloudBackupUploadState = .pending
     var scope: CloudBackupScope?
+    var isPlaceholder: Bool = false
 
     var formattedSize: String {
-        QuickNoteAttachmentStorage.formattedFileSize(byteSize)
+        if isPlaceholder {
+            return AppLocalization.string("云端未下载")
+        }
+        return QuickNoteAttachmentStorage.formattedFileSize(byteSize)
     }
 
     var formattedModifiedAt: String {
@@ -44,23 +48,14 @@ enum CloudBackupService {
     private static let backupFilePrefix = "sitekeeper-cloud-backup"
     private static let backupFileExtension = "zip"
     private static let digestFileExtension = "sha256"
+    private static let maximumDigestBytes = 256
 
     private static func recordIssue(
-        _ event: String,
-        fileURL: URL? = nil,
-        details: [String: String] = [:],
-        error: Error? = nil
+        _ event: String, fileURL: URL? = nil, details: [String: String] = [:], error: Error? = nil
     ) {
         var payload = details
-        if let fileURL {
-            payload["file"] = fileURL.lastPathComponent
-        }
-        StorageIssueLog.recordEvent(
-            event,
-            category: .cloudBackup,
-            details: payload,
-            error: error
-        )
+        if let fileURL { payload["file"] = fileURL.lastPathComponent }
+        StorageIssueLog.recordEvent(event, category: .cloudBackup, details: payload, error: error)
     }
 
     static func containerRootURL() -> URL? {
@@ -79,10 +74,11 @@ enum CloudBackupService {
     /// Scope is also recorded in the ZIP manifest. Reading the generated name
     /// lets other devices list and retain cloud placeholders without downloading them.
     static func scope(forBackupFileName name: String) -> CloudBackupScope? {
+        guard let resolvedName = resolvedBackupItemName(forEntryName: name) else { return nil }
         let prefix = backupFilePrefix + "-"
         let suffix = "." + backupFileExtension
-        guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { return nil }
-        let stem = name.dropFirst(prefix.count).dropLast(suffix.count)
+        guard resolvedName.hasPrefix(prefix), resolvedName.hasSuffix(suffix) else { return nil }
+        let stem = resolvedName.dropFirst(prefix.count).dropLast(suffix.count)
         let uuidLength = 36
         guard UUID(uuidString: String(stem.suffix(uuidLength))) != nil,
               stem.dropLast(uuidLength).last == "-" else { return nil }
@@ -92,59 +88,63 @@ enum CloudBackupService {
         return CloudBackupScope(rawValue: String(components[2]))
     }
 
-    static func listBackups() throws -> [CloudBackupFile] {
-        let directory = try backupsDirectoryURL(createIfNeeded: true)
-        return try coordinatedRead(at: directory) { coordinatedDirectory in
-            let urls = try FileManager.default.contentsOfDirectory(
-                at: coordinatedDirectory,
-                includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            )
+    static func resolvedBackupItemName(forEntryName entryName: String) -> String? {
+        let icloudSuffix = ".icloud"
+        if entryName.hasPrefix("."), entryName.count > icloudSuffix.count + 1,
+           entryName.lowercased().hasSuffix(icloudSuffix) {
+            let restored = String(entryName.dropFirst().dropLast(icloudSuffix.count))
+            return restored.isEmpty ? nil : restored
+        }
+        return entryName.hasPrefix(".") ? nil : entryName
+    }
 
-            return urls
-                .filter { $0.pathExtension.lowercased() == backupFileExtension }
-                .compactMap(cloudBackupFile(from:))
-                .sorted { lhs, rhs in
-                    if lhs.modifiedAt == rhs.modifiedAt {
-                        return lhs.fileName > rhs.fileName
-                    }
-                    return lhs.modifiedAt > rhs.modifiedAt
-                }
+    static func listBackups(in directoryOverride: URL? = nil) throws -> [CloudBackupFile] {
+        let directory = try directoryOverride ?? backupsDirectoryURL(createIfNeeded: true)
+        return try coordinatedRead(at: directory) { coordinatedDirectory in
+            let keys: [URLResourceKey] = [
+                .contentModificationDateKey, .fileSizeKey, .isRegularFileKey,
+                .ubiquitousItemIsUploadedKey, .ubiquitousItemUploadingErrorKey
+            ]
+            let urls = try FileManager.default.contentsOfDirectory(at: coordinatedDirectory, includingPropertiesForKeys: keys, options: [])
+            var entries: [String: (entryURL: URL, isPlaceholder: Bool)] = [:]
+            for entryURL in urls {
+                let entryName = entryURL.lastPathComponent
+                guard let logicalName = resolvedBackupItemName(forEntryName: entryName),
+                      (logicalName as NSString).pathExtension.lowercased() == backupFileExtension else { continue }
+                let isPlaceholder = entryName != logicalName
+                if let existing = entries[logicalName], !existing.isPlaceholder, isPlaceholder { continue }
+                entries[logicalName] = (entryURL, isPlaceholder)
+            }
+            return entries.compactMap { logicalName, entry in
+                cloudBackupFile(
+                    logicalURL: coordinatedDirectory.appendingPathComponent(logicalName),
+                    entryURL: entry.entryURL,
+                    isPlaceholder: entry.isPlaceholder
+                )
+            }
+            .sorted { $0.modifiedAt == $1.modifiedAt ? $0.fileName > $1.fileName : $0.modifiedAt > $1.modifiedAt }
         }
     }
 
     static func saveArchiveToCloud(archiveFileURL: URL) throws -> CloudBackupFile {
         let manifest: BackupArchiveManifest
-        do {
-            manifest = try BackupArchiveService.validateArchive(at: archiveFileURL)
-        } catch {
-            recordIssue("cloud_backup.source_validation_failed", fileURL: archiveFileURL, error: error)
-            throw CloudBackupError.invalidBackupFile
-        }
         let digest: String
         do {
+            manifest = try BackupArchiveService.validateArchive(at: archiveFileURL)
             digest = try BackupArchiveSecurity.sha256Hex(of: archiveFileURL)
         } catch {
-            recordIssue("cloud_backup.source_digest_failed", fileURL: archiveFileURL, error: error)
+            recordIssue("cloud_backup.source_validation_failed", fileURL: archiveFileURL, error: error)
             throw CloudBackupError.invalidBackupFile
         }
         let directory = try backupsDirectoryURL(createIfNeeded: true)
         let targetURL = directory.appendingPathComponent(makeBackupFileName(scope: manifest.scope))
         let digestURL = integritySidecarURL(for: targetURL)
         return try coordinatedWritePair(
-            firstURL: targetURL,
-            firstOptions: .forReplacing,
-            secondURL: digestURL,
-            secondOptions: .forReplacing
+            firstURL: targetURL, firstOptions: .forReplacing, secondURL: digestURL, secondOptions: .forReplacing
         ) { coordinatedTargetURL, coordinatedDigestURL in
             try FileOps.replaceByCopyWithRollback(
-                from: archiveFileURL,
-                to: coordinatedTargetURL,
-                context: .init(
-                    event: "cloud_backup.save_archive",
-                    category: .cloudBackup,
-                    source: "CloudBackupService.saveArchiveToCloud"
-                )
+                from: archiveFileURL, to: coordinatedTargetURL,
+                context: .init(event: "cloud_backup.save_archive", category: .cloudBackup, source: "CloudBackupService.saveArchiveToCloud")
             )
             do {
                 guard try BackupArchiveSecurity.sha256Hex(of: coordinatedTargetURL) == digest else {
@@ -159,49 +159,66 @@ enum CloudBackupService {
                 recordIssue("cloud_backup.upload_validation_failed", fileURL: coordinatedTargetURL, error: error)
                 throw CloudBackupError.invalidBackupFile
             }
-            guard let file = cloudBackupFile(from: coordinatedTargetURL) else {
+            guard let file = cloudBackupFile(logicalURL: coordinatedTargetURL, entryURL: coordinatedTargetURL, isPlaceholder: false) else {
                 throw CloudBackupError.invalidBackupFile
             }
             return file
         }
     }
 
-    static func copyBackupToTemporaryFile(_ file: CloudBackupFile) throws -> URL {
-        try ensureCloudFileIsReady(file.fileURL)
-        let targetURL = FileManager.default.temporaryDirectory
+    static func copyBackupToTemporaryFile(
+        _ file: CloudBackupFile, maximumSourceBytes: Int = BackupArchiveLimits.maximumSourceBytes,
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        checkCancellation: () throws -> Void = { try Task.checkCancellation() }
+    ) throws -> URL {
+        let budget = min(maximumSourceBytes, try FileOps.availableImportBytes(in: temporaryDirectory))
+        guard file.byteSize <= budget else {
+            throw SimpleZipArchiveReader.ZipReadError.limitExceeded(file.fileURL.lastPathComponent)
+        }
+        try ensureBackupAndSidecarReady(for: file.fileURL)
+        let targetURL = temporaryDirectory
             .appendingPathComponent("icloud-backup-import-\(UUID().uuidString).zip")
-        let expectedDigest: String? = try coordinatedRead(at: file.fileURL) { coordinatedSourceURL in
+        var handedOff = false
+        defer { if !handedOff { try? FileManager.default.removeItem(at: targetURL) } }
+        try coordinatedRead(at: file.fileURL) { coordinatedSourceURL in
             guard FileManager.default.fileExists(atPath: coordinatedSourceURL.path) else {
                 throw CloudBackupError.backupNotFound
             }
-            try FileOps.replaceByCopyWithRollback(
-                from: coordinatedSourceURL,
-                to: targetURL,
-                context: .init(
-                    event: "cloud_backup.copy_to_temporary",
-                    category: .cloudBackup,
-                    source: "CloudBackupService.copyBackupToTemporaryFile"
-                )
-            )
-            return try readIntegrityDigest(for: coordinatedSourceURL)
+            try FileOps.copyImportedFile(from: coordinatedSourceURL, to: targetURL, maximumBytes: budget)
         }
         do {
+            try checkCancellation()
+            let sidecarURL = integritySidecarURL(for: file.fileURL)
+            let expectedDigest: String?
+            if FileManager.default.fileExists(atPath: sidecarURL.path)
+                || FileManager.default.fileExists(atPath: placeholderURL(for: sidecarURL).path) {
+                expectedDigest = try coordinatedRead(at: sidecarURL) { coordinatedSidecarURL in
+                    try readIntegrityDigest(at: coordinatedSidecarURL, logicalSidecarURL: sidecarURL)
+                }
+            } else {
+                expectedDigest = nil
+            }
+            guard expectedDigest != nil || file.scope == nil else { throw CloudBackupError.invalidBackupFile }
             try BackupArchiveSecurity.validateRemoteCopy(at: targetURL, expectedSHA256: expectedDigest)
             BackupArchiveSecurity.applyDataProtection(to: targetURL)
+            try checkCancellation()
+            handedOff = true
             return targetURL
+        } catch let error as CloudBackupError {
+            throw error
+        } catch let error as CancellationError {
+            throw error
         } catch {
-            try? FileManager.default.removeItem(at: targetURL)
+            try Task.checkCancellation()
             recordIssue("cloud_backup.restore_validation_failed", fileURL: file.fileURL, error: error)
             throw CloudBackupError.invalidBackupFile
         }
     }
 
     private static func backupsDirectoryURL(createIfNeeded: Bool) throws -> URL {
-        guard let root = containerRootURL() else {
-            throw CloudBackupError.iCloudUnavailable
-        }
-        let documents = root.appendingPathComponent("Documents", isDirectory: true)
-        let directory = documents.appendingPathComponent(backupsDirectoryName, isDirectory: true)
+        guard let root = containerRootURL() else { throw CloudBackupError.iCloudUnavailable }
+        let directory = root.appendingPathComponent("Documents", isDirectory: true)
+            .appendingPathComponent(backupsDirectoryName, isDirectory: true)
         if createIfNeeded {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
@@ -211,15 +228,21 @@ enum CloudBackupService {
     /// Refresh completion first; a local copy alone is not proof of cloud availability.
     static func refreshUploadStatusAndPrune(keepMostRecent retainedCount: Int) throws -> [CloudBackupFile] {
         let backups = try listBackups()
-        if let confirmed = CloudBackupRetentionPolicy.latestConfirmedDate(backups) {
-            if confirmed > (CloudBackupSettingsStore.loadLastSuccessDate() ?? .distantPast) {
-                CloudBackupSettingsStore.saveLastSuccessDate(confirmed)
-            }
+        if let confirmed = CloudBackupRetentionPolicy.latestConfirmedDate(backups),
+           confirmed > (CloudBackupSettingsStore.loadLastSuccessDate() ?? .distantPast) {
+            CloudBackupSettingsStore.saveLastSuccessDate(confirmed)
         }
         let pendingName = CloudBackupSettingsStore.loadPendingFileName()
-        if !pendingName.isEmpty, backups.contains(where: { $0.fileName == pendingName && $0.uploadState == .uploaded }) {
-            CloudBackupSettingsStore.savePendingFileName("")
-            CloudBackupSettingsStore.saveAutoLastStatus(CloudBackupUploadState.uploaded.statusMessage)
+        if !pendingName.isEmpty {
+            if let matchingPending = backups.first(where: { $0.fileName == pendingName }) {
+                if matchingPending.uploadState == .uploaded {
+                    CloudBackupSettingsStore.savePendingFileName("")
+                    CloudBackupSettingsStore.saveAutoLastStatus(CloudBackupUploadState.uploaded.statusMessage)
+                }
+            } else {
+                // Pending file no longer exists in the cloud folder (pruned/deleted remotely); clear stale block.
+                CloudBackupSettingsStore.savePendingFileName("")
+            }
         }
         let removable = CloudBackupRetentionPolicy.removableBackups(backups, keeping: retainedCount)
         for file in removable {
@@ -230,22 +253,8 @@ enum CloudBackupService {
                     secondURL: integritySidecarURL(for: file.fileURL),
                     secondOptions: .forDeleting
                 ) { coordinatedArchiveURL, coordinatedSidecarURL in
-                    _ = try FileOps.removeIfExists(
-                        at: coordinatedArchiveURL,
-                        context: .init(
-                            event: "cloud_backup.retention_prune",
-                            category: .cloudBackup,
-                            source: "CloudBackupService.pruneOldBackups"
-                        )
-                    )
-                    _ = try FileOps.removeIfExists(
-                        at: coordinatedSidecarURL,
-                        context: .init(
-                            event: "cloud_backup.retention_prune_digest",
-                            category: .cloudBackup,
-                            source: "CloudBackupService.pruneOldBackups"
-                        )
-                    )
+                    try removeCloudItemAndPlaceholder(at: coordinatedArchiveURL, event: "cloud_backup.retention_prune")
+                    try removeCloudItemAndPlaceholder(at: coordinatedSidecarURL, event: "cloud_backup.retention_prune_digest")
                 }
             } catch {
                 recordIssue(
@@ -257,6 +266,26 @@ enum CloudBackupService {
             }
         }
         return removable.isEmpty ? backups : try listBackups()
+    }
+
+    private static func removeCloudItemAndPlaceholder(at url: URL, event: String) throws {
+        let placeholder = placeholderURL(for: url)
+        let hasLogical = FileManager.default.fileExists(atPath: url.path)
+        let hasPlaceholder = FileManager.default.fileExists(atPath: placeholder.path)
+        guard hasLogical || hasPlaceholder else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {
+            // In local non-iCloud directories only the .icloud stub exists; fallback below cleans it up.
+        }
+        _ = try FileOps.removeIfExists(
+            at: url,
+            context: .init(event: event, category: .cloudBackup, source: "CloudBackupService.pruneOldBackups")
+        )
+        _ = try FileOps.removeIfExists(
+            at: placeholder,
+            context: .init(event: event, category: .cloudBackup, source: "CloudBackupService.pruneOldBackups")
+        )
     }
 
     private static func coordinatedRead<T>(at url: URL, _ body: (URL) throws -> T) throws -> T {
@@ -293,37 +322,52 @@ enum CloudBackupService {
         throw coordinatorError ?? CloudBackupError.iCloudUnavailable
     }
 
-    private static func cloudBackupFile(from url: URL) -> CloudBackupFile? {
+    private static func cloudBackupFile(logicalURL: URL, entryURL: URL, isPlaceholder: Bool) -> CloudBackupFile? {
         let values: URLResourceValues
         do {
-            values = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey])
+            values = try entryURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey])
         } catch {
-            recordIssue("cloud_backup.metadata_read_failed", fileURL: url, error: error)
+            recordIssue("cloud_backup.metadata_read_failed", fileURL: entryURL, error: error)
             return nil
         }
-        guard values.isRegularFile != false else {
-            return nil
-        }
+        guard values.isRegularFile != false else { return nil }
+        let logicalName = logicalURL.lastPathComponent
         return CloudBackupFile(
-            id: url.lastPathComponent,
-            fileURL: url,
-            fileName: url.lastPathComponent,
-            byteSize: values.fileSize ?? QuickNoteAttachmentStorage.fileSize(at: url),
+            id: logicalName,
+            fileURL: logicalURL,
+            fileName: logicalName,
+            byteSize: isPlaceholder ? 0 : (values.fileSize ?? QuickNoteAttachmentStorage.fileSize(at: entryURL)),
             modifiedAt: values.contentModificationDate ?? Date.distantPast,
-            uploadState: uploadState(for: url),
-            scope: scope(forBackupFileName: url.lastPathComponent)
+            uploadState: uploadState(for: logicalURL, archiveEntryURL: entryURL, archiveIsPlaceholder: isPlaceholder),
+            scope: scope(forBackupFileName: logicalName),
+            isPlaceholder: isPlaceholder
         )
     }
 
-    private static func uploadState(for archiveURL: URL) -> CloudBackupUploadState {
-        .evaluate(archive: uploadObservation(for: archiveURL), digest: uploadObservation(for: integritySidecarURL(for: archiveURL)))
+    private static func uploadState(for archiveURL: URL, archiveEntryURL: URL, archiveIsPlaceholder: Bool) -> CloudBackupUploadState {
+        let sidecar = integritySidecarURL(for: archiveURL)
+        return .evaluate(
+            archive: uploadObservation(for: archiveEntryURL, isPlaceholder: archiveIsPlaceholder),
+            digest: resolveUploadObservation(forLogicalURL: sidecar)
+        )
     }
 
-    private static func uploadObservation(for url: URL) -> CloudBackupUploadObservation {
+    private static func resolveUploadObservation(forLogicalURL url: URL) -> CloudBackupUploadObservation {
+        if FileManager.default.fileExists(atPath: url.path) {
+            return uploadObservation(for: url, isPlaceholder: false)
+        }
+        let placeholder = placeholderURL(for: url)
+        if FileManager.default.fileExists(atPath: placeholder.path) {
+            return uploadObservation(for: placeholder, isPlaceholder: true)
+        }
+        return CloudBackupUploadObservation(isUploaded: nil)
+    }
+
+    private static func uploadObservation(for url: URL, isPlaceholder: Bool) -> CloudBackupUploadObservation {
         do {
             let values = try url.resourceValues(forKeys: [.ubiquitousItemIsUploadedKey, .ubiquitousItemUploadingErrorKey])
             return CloudBackupUploadObservation(
-                isUploaded: values.ubiquitousItemIsUploaded,
+                isUploaded: values.ubiquitousItemIsUploaded ?? (isPlaceholder ? true : nil),
                 errorMessage: values.ubiquitousItemUploadingError?.localizedDescription
             )
         } catch {
@@ -336,29 +380,64 @@ enum CloudBackupService {
         archiveURL.appendingPathExtension(digestFileExtension)
     }
 
-    private static func readIntegrityDigest(for archiveURL: URL) throws -> String? {
-        let sidecarURL = integritySidecarURL(for: archiveURL)
-        guard FileManager.default.fileExists(atPath: sidecarURL.path) else { return nil }
-        let value = try String(contentsOf: sidecarURL, encoding: .utf8)
+    private static func placeholderURL(for logicalURL: URL) -> URL {
+        logicalURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(logicalURL.lastPathComponent).icloud")
+    }
+
+    private static func readIntegrityDigest(at coordinatedSidecarURL: URL, logicalSidecarURL: URL) throws -> String? {
+        guard FileManager.default.fileExists(atPath: coordinatedSidecarURL.path) else {
+            if FileManager.default.fileExists(atPath: placeholderURL(for: logicalSidecarURL).path) {
+                throw CloudBackupError.cloudFileNotDownloaded
+            }
+            return nil
+        }
+        let handle = try FileHandle(forReadingFrom: coordinatedSidecarURL)
+        defer { try? handle.close() }
+        var bytes = Data()
+        while bytes.count <= maximumDigestBytes {
+            try Task.checkCancellation()
+            guard let read = try handle.read(upToCount: maximumDigestBytes + 1 - bytes.count), !read.isEmpty else { break }
+            bytes.append(read)
+        }
+        guard bytes.count <= maximumDigestBytes, let value = String(data: bytes, encoding: .utf8) else {
+            throw BackupArchiveSecurityError.invalidDigest
+        }
         return try BackupArchiveSecurity.normalizedDigest(value)
     }
 
-    private static func ensureCloudFileIsReady(_ url: URL) throws {
-        let values: URLResourceValues?
-        do {
-            values = try url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
-        } catch {
-            recordIssue("cloud_backup.download_status_read_failed", fileURL: url, error: error)
-            values = nil
+    private static func ensureBackupAndSidecarReady(for archiveURL: URL) throws {
+        let archiveReady = startDownloadIfNeeded(for: archiveURL)
+        let sidecarURL = integritySidecarURL(for: archiveURL)
+        let sidecarPlaceholder = placeholderURL(for: sidecarURL)
+        let sidecarReady: Bool
+        if FileManager.default.fileExists(atPath: sidecarURL.path)
+            || FileManager.default.fileExists(atPath: sidecarPlaceholder.path) {
+            sidecarReady = startDownloadIfNeeded(for: sidecarURL)
+        } else {
+            sidecarReady = true
         }
-        if let status = values?.ubiquitousItemDownloadingStatus,
-           status != .current {
+        guard archiveReady && sidecarReady else {
+            throw CloudBackupError.cloudFileNotDownloaded
+        }
+    }
+
+    private static func startDownloadIfNeeded(for url: URL) -> Bool {
+        let placeholder = placeholderURL(for: url)
+        let hasLocalFile = FileManager.default.fileExists(atPath: url.path)
+        let hasPlaceholder = FileManager.default.fileExists(atPath: placeholder.path)
+        let statusURL = hasLocalFile ? url : (hasPlaceholder ? placeholder : url)
+        let values = try? statusURL.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+        let needsDownload = (!hasLocalFile && hasPlaceholder)
+            || (values?.ubiquitousItemDownloadingStatus.map { $0 != .current } ?? false)
+        if needsDownload {
             do {
                 try FileManager.default.startDownloadingUbiquitousItem(at: url)
             } catch {
                 recordIssue("cloud_backup.download_start_failed", fileURL: url, error: error)
             }
-            throw CloudBackupError.cloudFileNotDownloaded
+            return false
         }
+        return true
     }
 }

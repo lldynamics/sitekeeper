@@ -1,0 +1,334 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 中心与导航 -->
+    <string name="calculators_title">工程计算器</string>
+    <string name="calculators_subtitle">11 项离线可用的电气配电、土建算量与现场测量工具</string>
+    <string name="calculators_hub_count_badge">%1$d 项工具</string>
+    <string name="calculators_back_to_hub">全部计算器</string>
+    <string name="calculators_open_tool">打开</string>
+    <string name="calculators_reset">重置</string>
+    <string name="calculators_enter_values">输入参数即可实时计算。</string>
+    <string name="calculators_group_all">全部 (11)</string>
+    <string name="calculators_group_electrical">电气计算 (5)</string>
+    <string name="calculators_group_civil">土建装修 (4)</string>
+    <string name="calculators_group_survey">测量与换算 (2)</string>
+    <string name="calculators_group_label_electrical">电气计算</string>
+    <string name="calculators_group_label_civil">土建装修</string>
+    <string name="calculators_group_label_survey">测量换算</string>
+    <string name="calculators_status_pass">符合规范</string>
+    <string name="calculators_status_fail">超出限值</string>
+
+    <!-- 11 项计算器标题与简介 -->
+    <string name="calculators_tool_current_breaker_title">电流与空开</string>
+    <string name="calculators_tool_current_breaker_desc">计算设备负荷电流、推荐断路器规格与载流量线径。</string>
+    <string name="calculators_tool_voltage_drop_title">线路压降</string>
+    <string name="calculators_tool_voltage_drop_desc">估算线路压降与压降百分比，校核最小推荐线径。</string>
+    <string name="calculators_tool_conduit_fill_title">穿管填充率</string>
+    <string name="calculators_tool_conduit_fill_desc">校核 40% 穿线率限值并推荐最小标准线管内径。</string>
+    <string name="calculators_tool_tray_fill_title">桥架填充率</string>
+    <string name="calculators_tool_tray_fill_desc">支持多组电缆叠加计算填充率，推荐合适桥架规格。</string>
+    <string name="calculators_tool_three_phase_title">三相负荷平衡</string>
+    <string name="calculators_tool_three_phase_desc">自动分配回路至 A/B/C 三相并校核三相不平衡度。</string>
+    <string name="calculators_tool_concrete_title">混凝土方量</string>
+    <string name="calculators_tool_concrete_desc">估算 C20/C25/C30 混凝土方量及水泥、砂、石用量。</string>
+    <string name="calculators_tool_rebar_title">钢筋理论重量</string>
+    <string name="calculators_tool_rebar_desc">按直径、长度和根数计算米重、总重、吨位与造价。</string>
+    <string name="calculators_tool_tile_title">瓷砖用量估算</string>
+    <string name="calculators_tool_tile_desc">估算所需瓷砖块数、整箱数、损耗面积及瓷砖胶用量。</string>
+    <string name="calculators_tool_wall_area_title">墙面涂刷面积</string>
+    <string name="calculators_tool_wall_area_desc">汇总周长与毛面积，扣除门窗洞口得涂刷净面积。</string>
+    <string name="calculators_tool_slope_height_title">坡度与高差</string>
+    <string name="calculators_tool_slope_height_desc">支持坡度（%、‰、1:n）与垂直高差的双向现场换算。</string>
+    <string name="calculators_tool_unit_converter_title">单位换算</string>
+    <string name="calculators_tool_unit_converter_desc">长度、面积、体积、重量及功率工程常用单位快速换算。</string>
+
+    <!-- 校验错误本地化 -->
+    <string name="calculators_error_invalid_number">%1$s 必须是有效数字。</string>
+    <string name="calculators_error_not_finite">%1$s 数值异常，请检查输入。</string>
+    <string name="calculators_error_non_negative">%1$s 不能小于 0。</string>
+    <string name="calculators_error_greater_than_zero">%1$s 必须大于 0。</string>
+    <string name="calculators_error_out_of_range">%1$s 超出范围（%2$s – %3$s）。</string>
+    <string name="calculators_error_count_out_of_range">%1$s 必须为 %2$d – %3$d 之间的整数。</string>
+
+    <string name="calculators_field_generic">参数</string>
+    <string name="calculators_field_convert_value">换算数值</string>
+    <string name="calculators_field_from_factor">原单位系数</string>
+    <string name="calculators_field_to_factor">目标单位系数</string>
+    <string name="calculators_field_power">设备功率</string>
+    <string name="calculators_field_voltage">回路电压</string>
+    <string name="calculators_field_power_factor">功率因数</string>
+    <string name="calculators_field_calculation">计算结果</string>
+    <string name="calculators_field_current">负荷电流</string>
+    <string name="calculators_field_length">长度</string>
+    <string name="calculators_field_width">宽度</string>
+    <string name="calculators_field_wire_section">导线截面积</string>
+    <string name="calculators_field_resistivity">电阻率</string>
+    <string name="calculators_field_conduit_diameter">线管内径</string>
+    <string name="calculators_field_wire_diameter">导线外径</string>
+    <string name="calculators_field_wire_count">导线根数</string>
+    <string name="calculators_field_wire_area">单根导线截面积</string>
+    <string name="calculators_field_fill_rate">填充率</string>
+    <string name="calculators_field_cable_diameter">电缆外径</string>
+    <string name="calculators_field_cable_count">电缆根数</string>
+    <string name="calculators_field_cable_area">电缆总面积</string>
+    <string name="calculators_field_tray_width">桥架宽度</string>
+    <string name="calculators_field_tray_height">桥架高度</string>
+    <string name="calculators_field_max_drop">允许最大压降</string>
+    <string name="calculators_field_circuit_load">回路负荷</string>
+    <string name="calculators_field_thickness_cm">浇筑厚度 (cm)</string>
+    <string name="calculators_field_waste_percent">损耗率 (%)</string>
+    <string name="calculators_field_rebar_diameter">钢筋直径</string>
+    <string name="calculators_field_bar_count">钢筋根数</string>
+    <string name="calculators_field_unit_price">单价</string>
+    <string name="calculators_field_room_length">区域长度</string>
+    <string name="calculators_field_room_width">区域宽度</string>
+    <string name="calculators_field_tile_length">瓷砖长度</string>
+    <string name="calculators_field_tile_width">瓷砖宽度</string>
+    <string name="calculators_field_pieces_per_box">每箱片数</string>
+    <string name="calculators_field_wall_length">墙体长度</string>
+    <string name="calculators_field_wall_height">墙体高度</string>
+    <string name="calculators_field_door_deduction">门洞扣减</string>
+    <string name="calculators_field_window_deduction">窗洞扣减</string>
+    <string name="calculators_field_total_deduction">总扣减面积</string>
+    <string name="calculators_field_slope_ratio">坡比 (n)</string>
+    <string name="calculators_field_slope">坡度</string>
+    <string name="calculators_field_height_diff">垂直高差</string>
+    <string name="calculators_field_horizontal_distance">水平距离</string>
+
+    <!-- 1. 电流与空开 -->
+    <string name="calculators_cb_header">负荷电流与开关线径选型</string>
+    <string name="calculators_cb_single_phase">单相回路</string>
+    <string name="calculators_cb_three_phase">三相回路</string>
+    <string name="calculators_cb_copper">铜芯线</string>
+    <string name="calculators_cb_aluminum">铝芯线</string>
+    <string name="calculators_cb_power_kw">设备功率 (kW)</string>
+    <string name="calculators_cb_voltage_v">回路电压 (V)</string>
+    <string name="calculators_cb_power_factor">功率因数 (cos φ)</string>
+    <string name="calculators_cb_power_factor_hint">有效范围：(0, 1]，常用 0.80 – 0.95</string>
+    <string name="calculators_cb_pf_presets">常用功率因数</string>
+    <string name="calculators_cb_result_current">计算负荷电流</string>
+    <string name="calculators_cb_result_breaker">推荐断路器 (1.25×)</string>
+    <string name="calculators_cb_result_wire">推荐导线截面 (1.15×)</string>
+    <string name="calculators_cb_exceeds_table">超出常规标准规格表</string>
+
+    <!-- 2. 线路压降 -->
+    <string name="calculators_vd_header">线路压降与线径校核</string>
+    <string name="calculators_vd_one_way">单程长度</string>
+    <string name="calculators_vd_loop_length">回路总长 (2×)</string>
+    <string name="calculators_vd_current_a">负荷电流 (A)</string>
+    <string name="calculators_vd_length_m">敷设长度 (m)</string>
+    <string name="calculators_vd_section_mm2">导线截面 (mm²)</string>
+    <string name="calculators_vd_section_presets">常用标准线径 (mm²)</string>
+    <string name="calculators_vd_voltage_v">系统电压 (V)</string>
+    <string name="calculators_vd_max_drop_percent">允许最大压降 (%)</string>
+    <string name="calculators_vd_limit_3">照明 (3%)</string>
+    <string name="calculators_vd_limit_5">动力 (5%)</string>
+    <string name="calculators_vd_result_drop">线路压降</string>
+    <string name="calculators_vd_result_end_voltage">末端电压</string>
+    <string name="calculators_vd_result_resistance">线路电阻</string>
+    <string name="calculators_vd_result_ampacity">所选线径安全载流量</string>
+    <string name="calculators_vd_result_recommended_section">推荐最小线径</string>
+    <string name="calculators_vd_custom_section">非标截面</string>
+    <string name="calculators_vd_ampacity_exceeded">超出载流量</string>
+    <string name="calculators_vd_drop_value">%1$s V (%2$s%%)</string>
+
+    <!-- 3. 穿管填充率 -->
+    <string name="calculators_cf_header">线管穿线填充率校核</string>
+    <string name="calculators_cf_mode_diameter">按导线外径 (mm)</string>
+    <string name="calculators_cf_mode_area">按导线截面积 (mm²)</string>
+    <string name="calculators_cf_conduit_id_mm">线管内径 (mm)</string>
+    <string name="calculators_cf_conduit_presets">常用线管内径 (mm)</string>
+    <string name="calculators_cf_wire_od_mm">导线外径 (mm)</string>
+    <string name="calculators_cf_wire_area_mm2">单根导线面积 (mm²)</string>
+    <string name="calculators_cf_wire_count">穿线根数</string>
+    <string name="calculators_cf_limit_hint">规范限值：管内导线总截面积不超过线管内截面的 40%</string>
+    <string name="calculators_cf_result_fill_rate">穿管填充率</string>
+    <string name="calculators_cf_result_wire_area">导线总截面积</string>
+    <string name="calculators_cf_result_conduit_area">线管内截面积</string>
+    <string name="calculators_cf_result_recommended_id">推荐最小线管内径</string>
+    <string name="calculators_cf_exceeds_table">超出 Ø63 mm 标准规格</string>
+
+    <!-- 4. 桥架填充率 -->
+    <string name="calculators_tf_header">电缆桥架填充率校核</string>
+    <string name="calculators_tf_tray_presets">标准桥架规格 (宽 × 高 mm)</string>
+    <string name="calculators_tf_width_mm">桥架宽度 (mm)</string>
+    <string name="calculators_tf_height_mm">桥架高度 (mm)</string>
+    <string name="calculators_tf_cable_groups">电缆规格分组</string>
+    <string name="calculators_tf_add_group">添加一组</string>
+    <string name="calculators_tf_remove_group">删除分组</string>
+    <string name="calculators_tf_group_label">第 %1$d 组</string>
+    <string name="calculators_tf_cable_od_mm">电缆外径 (mm)</string>
+    <string name="calculators_tf_cable_count">根数</string>
+    <string name="calculators_tf_group_area">小计截面积：%1$s mm²</string>
+    <string name="calculators_tf_result_fill_rate">桥架填充率</string>
+    <string name="calculators_tf_result_cable_area">电缆总截面积</string>
+    <string name="calculators_tf_result_tray_area">桥架截面积</string>
+    <string name="calculators_tf_result_recommended_tray">推荐最小桥架规格</string>
+    <string name="calculators_tf_exceeds_table">超出 800 × 200 mm 标准规格</string>
+
+    <!-- 5. 三相负荷平衡 -->
+    <string name="calculators_tp_header">三相负载均衡分配</string>
+    <string name="calculators_tp_circuits_label">支路负荷列表</string>
+    <string name="calculators_tp_add_circuit">添加回路</string>
+    <string name="calculators_tp_remove_circuit">删除回路</string>
+    <string name="calculators_tp_circuit_name">回路名称</string>
+    <string name="calculators_tp_circuit_default">回路 %1$d</string>
+    <string name="calculators_tp_circuit_power_kw">功率 (kW)</string>
+    <string name="calculators_tp_phase_a">A 相</string>
+    <string name="calculators_tp_phase_b">B 相</string>
+    <string name="calculators_tp_phase_c">C 相</string>
+    <string name="calculators_tp_result_imbalance">三相不平衡度</string>
+    <string name="calculators_tp_result_total_load">总计算负荷</string>
+    <string name="calculators_tp_result_phase_a">A 相 (L1) 合计</string>
+    <string name="calculators_tp_result_phase_b">B 相 (L2) 合计</string>
+    <string name="calculators_tp_result_phase_c">C 相 (L3) 合计</string>
+    <string name="calculators_tp_status_balanced">三相平衡 (≤ 15%)</string>
+    <string name="calculators_tp_status_imbalanced">偏相预警 (&gt; 15%)</string>
+    <string name="calculators_tp_threshold_hint">建议将三相负荷不平衡度控制在 15% 以内</string>
+
+    <!-- 6. 混凝土方量 -->
+    <string name="calculators_concrete_header">混凝土方量与配合比估算</string>
+    <string name="calculators_concrete_grade">混凝土强度等级</string>
+    <string name="calculators_concrete_length_m">浇筑长度 (m)</string>
+    <string name="calculators_concrete_width_m">浇筑宽度 (m)</string>
+    <string name="calculators_concrete_thickness_cm">厚度 (cm)</string>
+    <string name="calculators_concrete_waste_percent">损耗率 (%)</string>
+    <string name="calculators_concrete_waste_presets">常用损耗预设 (%)</string>
+    <string name="calculators_concrete_result_total_vol">含损耗总方量</string>
+    <string name="calculators_concrete_result_net_vol">理论净方量</string>
+    <string name="calculators_concrete_result_cement">水泥参考用量</string>
+    <string name="calculators_concrete_cement_value">%1$s kg（%2$s 袋）</string>
+    <string name="calculators_concrete_result_sand">中粗砂参考用量</string>
+    <string name="calculators_concrete_result_gravel">碎石参考用量</string>
+
+    <!-- 7. 钢筋理论重量 -->
+    <string name="calculators_rebar_header">钢筋理论重量与吨位估算</string>
+    <string name="calculators_rebar_diameter_mm">钢筋直径 (mm)</string>
+    <string name="calculators_rebar_diameter_presets">常用规格直径 (mm)</string>
+    <string name="calculators_rebar_length_m">单根长度 (m)</string>
+    <string name="calculators_rebar_length_presets">定尺长度预设 (m)</string>
+    <string name="calculators_rebar_count">钢筋根数</string>
+    <string name="calculators_rebar_unit_price">钢筋单价 元/kg（选填）</string>
+    <string name="calculators_rebar_unit_price_hint">留空则不估算总价</string>
+    <string name="calculators_rebar_result_total_weight">理论总重量</string>
+    <string name="calculators_rebar_result_tonnage">折合吨位</string>
+    <string name="calculators_rebar_result_unit_weight">单米理论重量</string>
+    <string name="calculators_rebar_result_cost">估算材料费</string>
+
+    <!-- 8. 瓷砖用量估算 -->
+    <string name="calculators_tile_header">瓷砖用量与粘结剂估算</string>
+    <string name="calculators_tile_room_length_m">铺贴长度 (m)</string>
+    <string name="calculators_tile_room_width_m">铺贴宽度 (m)</string>
+    <string name="calculators_tile_presets">常用砖规格 (mm)</string>
+    <string name="calculators_tile_length_mm">瓷砖长边 (mm)</string>
+    <string name="calculators_tile_width_mm">瓷砖短边 (mm)</string>
+    <string name="calculators_tile_waste_percent">切割损耗 (%)</string>
+    <string name="calculators_tile_pieces_per_box">每箱片数</string>
+    <string name="calculators_tile_result_pieces">预计需砖片数</string>
+    <string name="calculators_tile_result_boxes">建议订购整箱</string>
+    <string name="calculators_tile_result_floor_area">铺贴净面积</string>
+    <string name="calculators_tile_result_adjusted_area">含损耗面积</string>
+    <string name="calculators_tile_result_adhesive">瓷砖胶参考用量</string>
+    <string name="calculators_tile_unit_pcs">%1$d 块</string>
+    <string name="calculators_tile_unit_boxes">%1$d 箱</string>
+
+    <!-- 9. 墙面涂刷面积 -->
+    <string name="calculators_wall_header">墙面抹灰与涂刷面积</string>
+    <string name="calculators_wall_length_1">第 1 面墙长 (m)</string>
+    <string name="calculators_wall_length_2">第 2 面墙长 (m)</string>
+    <string name="calculators_wall_length_3">第 3 面墙长 (m)</string>
+    <string name="calculators_wall_length_4">第 4 面墙长 (m)</string>
+    <string name="calculators_wall_height_m">层高 / 墙高 (m)</string>
+    <string name="calculators_wall_height_hint">墙高范围 1.8 – 20 m，不计算的墙面可填 0</string>
+    <string name="calculators_wall_door_deduction">门洞扣减 (m²)</string>
+    <string name="calculators_wall_window_deduction">窗洞扣减 (m²)</string>
+    <string name="calculators_wall_result_net_area">墙面净面积</string>
+    <string name="calculators_wall_result_perimeter">墙面总周长</string>
+    <string name="calculators_wall_result_gross_area">墙面毛面积</string>
+    <string name="calculators_wall_result_deduction">洞口扣减合计</string>
+
+    <!-- 10. 坡度与高差 -->
+    <string name="calculators_slope_header">坡度与高差双向换算</string>
+    <string name="calculators_slope_mode_to_height">已知坡度 → 算高差</string>
+    <string name="calculators_slope_mode_to_slope">已知高差 → 算坡度</string>
+    <string name="calculators_slope_distance">水平距离</string>
+    <string name="calculators_slope_distance_unit">距离单位</string>
+    <string name="calculators_slope_slope_value">坡度数值</string>
+    <string name="calculators_slope_slope_unit">坡度单位</string>
+    <string name="calculators_slope_ratio_hint">输入 1:n 中的 n（例如 50 表示 1:50）</string>
+    <string name="calculators_slope_height_value">垂直高差</string>
+    <string name="calculators_slope_height_unit">高差单位</string>
+    <string name="calculators_slope_result_distance">水平距离</string>
+    <string name="calculators_slope_result_height">垂直高差</string>
+    <string name="calculators_slope_result_percent">百分比坡度 (%)</string>
+    <string name="calculators_slope_result_per_mille">千分比坡度 (‰)</string>
+    <string name="calculators_slope_result_ratio">坡度比例 (1:n)</string>
+
+    <!-- 11. 单位换算 -->
+    <string name="calculators_uc_header">工程常用单位换算</string>
+    <string name="calculators_category_length">长度</string>
+    <string name="calculators_category_area">面积</string>
+    <string name="calculators_category_volume">体积</string>
+    <string name="calculators_category_mass">重量</string>
+    <string name="calculators_category_power">功率</string>
+    <string name="calculators_unit_mm">毫米</string>
+    <string name="calculators_unit_cm">厘米</string>
+    <string name="calculators_unit_m">米</string>
+    <string name="calculators_unit_km">千米</string>
+    <string name="calculators_unit_in">英寸</string>
+    <string name="calculators_unit_ft">英尺</string>
+    <string name="calculators_unit_mm2">平方毫米</string>
+    <string name="calculators_unit_cm2">平方厘米</string>
+    <string name="calculators_unit_m2">平方米</string>
+    <string name="calculators_unit_ft2">平方英尺</string>
+    <string name="calculators_unit_liter">升</string>
+    <string name="calculators_unit_m3">立方米</string>
+    <string name="calculators_unit_ft3">立方英尺</string>
+    <string name="calculators_unit_g">克</string>
+    <string name="calculators_unit_kg">千克</string>
+    <string name="calculators_unit_ton">吨</string>
+    <string name="calculators_unit_lb">磅</string>
+    <string name="calculators_unit_w">瓦</string>
+    <string name="calculators_unit_kw">千瓦</string>
+    <string name="calculators_unit_mw">兆瓦</string>
+    <string name="calculators_unit_hp">马力</string>
+    <string name="calculators_uc_input_label">输入数值 (%1$s)</string>
+    <string name="calculators_uc_from_unit">原单位</string>
+    <string name="calculators_uc_to_unit">目标单位</string>
+    <string name="calculators_uc_swap">互换单位</string>
+    <string name="calculators_uc_result_label">换算结果</string>
+
+    <!-- 计算历史记录 -->
+    <string name="calculators_history_action">历史记录</string>
+    <string name="calculators_history_title">计算历史记录</string>
+    <string name="calculators_history_empty_title">暂无计算历史</string>
+    <string name="calculators_history_empty_message">在任意计算器结果卡片点击“保存到历史”，即可留存现场算量记录。</string>
+    <string name="calculators_save_to_history">保存到历史</string>
+    <string name="calculators_history_saved_snackbar">已将“%1$s”结果保存到历史</string>
+    <string name="calculators_history_saved_inline">已保存</string>
+    <string name="calculators_history_delete_item">删除该条记录</string>
+    <string name="calculators_history_clear_all">全部清空</string>
+    <string name="calculators_history_clear_confirm_title">清空全部历史记录？</string>
+    <string name="calculators_history_clear_confirm_message">确定清空全部 %1$d 条计算记录吗？清空后无法恢复。</string>
+    <string name="calculators_history_close">关闭</string>
+    <string name="calculators_cancel">取消</string>
+    <string name="calculators_history_save_failed">保存计算历史失败，请重试。</string>
+    <string name="calculators_history_label_single_phase">单相</string>
+    <string name="calculators_history_label_three_phase">三相</string>
+    <string name="calculators_history_label_copper">铜芯</string>
+    <string name="calculators_history_label_aluminum">铝芯</string>
+    <string name="calculators_history_label_breaker">空开</string>
+    <string name="calculators_history_label_recommended">推荐</string>
+    <string name="calculators_history_label_circuits">路</string>
+    <string name="calculators_history_label_balanced">平衡</string>
+    <string name="calculators_history_label_unbalanced">偏相</string>
+    <string name="calculators_history_label_cement">水泥</string>
+    <string name="calculators_history_label_bags">袋</string>
+    <string name="calculators_history_label_cost">参考造价</string>
+    <string name="calculators_history_label_pieces">块</string>
+    <string name="calculators_history_label_boxes">箱</string>
+    <string name="calculators_history_label_adhesive">瓷砖胶</string>
+    <string name="calculators_history_label_perimeter">周长</string>
+    <string name="calculators_history_label_net">净面积</string>
+    <string name="calculators_history_label_gross">毛面积</string>
+</resources>

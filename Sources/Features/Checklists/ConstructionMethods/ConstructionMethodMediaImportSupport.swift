@@ -97,8 +97,7 @@ enum ConstructionMethodMediaImportSupport {
                 continue
             }
 
-            guard let data = try? await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data) else {
+            guard let image = await ImageDownsampleService.pickerImage(item) else {
                 await reportError(AppLocalization.string("有一项图片导入失败。"))
                 continue
             }

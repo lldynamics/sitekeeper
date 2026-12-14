@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sitekeeper</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_projects">Projects</string>
+    <string name="nav_calculators">Calculators</string>
+    <string name="nav_quicknote">Quick Notes</string>
+    <string name="nav_profile">Profile</string>
+    <string name="restore_recovery_required">Backup recovery needs attention. Editing is paused until recovery succeeds.</string>
+    <string name="restore_recovery_retry">Retry recovery</string>
+    <string name="restore_preparing">Preparing the backup. You can cancel before restoration starts.</string>
+</resources>

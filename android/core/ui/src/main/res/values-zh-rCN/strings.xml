@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="core_ui_status_active">进行中</string>
+    <string name="core_ui_status_paused">暂停</string>
+    <string name="core_ui_status_completed">已完成</string>
+    <string name="core_ui_status_settled">已结算</string>
+    <string name="core_ui_status_archived">已归档</string>
+    <string name="core_ui_preview_missing_file">本地附件文件在当前设备上不存在或已丢失。</string>
+    <string name="core_ui_preview_external_hint">该文件格式需调用设备已安装的外部专业应用打开。</string>
+    <string name="core_ui_preview_render_failed">无法在应用内预览此文件，可尝试使用外部应用打开。</string>
+    <string name="core_ui_preview_page_indicator">第 %1$d / %2$d 页</string>
+    <string name="core_ui_preview_prev_page">上一页</string>
+    <string name="core_ui_preview_next_page">下一页</string>
+    <string name="core_ui_preview_open_external">外部应用打开</string>
+    <string name="core_ui_preview_close">关闭</string>
+</resources>

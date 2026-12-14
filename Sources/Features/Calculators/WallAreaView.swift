@@ -81,7 +81,7 @@ struct WallAreaView: View {
         }
         guard rawWalls.allSatisfy({ rawValue in
             rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || wallLengthRule.validate(rawValue).isValid
-        }), !walls.isEmpty else {
+        }), walls.contains(where: { $0 > 0 }) else {
             presentError(CalculatorCopy.wallLengthRequired)
             return
         }
@@ -95,20 +95,25 @@ struct WallAreaView: View {
         }
         let perimeter = walls.reduce(0, +)
         let gross = perimeter * h
-        let net = max(gross - d - w, 0)
+        let deduction = d + w
+        guard deduction <= gross else {
+            presentError(calculatorLoc("扣除门窗面积不能大于墙面毛面积。"))
+            return
+        }
+        let net = max(gross - deduction, 0)
         resultModel = .singleSection(
             headline: calculatorLocFormat("净面积 %@", CalculatorFormatting.squareMeters(net)),
             formula: CalculatorResultCopy.wallAreaFormula(),
             items: [
                 CalculationResult.item(CalculatorResultLabel.perimeter, CalculatorFormatting.meters(perimeter, digits: 2)),
                 CalculationResult.item(CalculatorResultLabel.grossArea, CalculatorFormatting.squareMeters(gross)),
-                CalculationResult.item(CalculatorResultLabel.deductionArea, CalculatorFormatting.squareMeters(d + w)),
+                CalculationResult.item(CalculatorResultLabel.deductionArea, CalculatorFormatting.squareMeters(deduction)),
                 CalculationResult.item(CalculatorResultLabel.netArea, CalculatorFormatting.squareMeters(net), status: .pass),
             ]
         )
         resultModel?.historyDraft = .init(
             tool: CalculatorCopy.wallTool,
-            input: CalculatorHistoryCopy.wallHeightInput(height),
+            input: CalculatorHistoryCopy.wallAreaInput(perimeter: perimeter, height: height, deduction: deduction),
             result: CalculatorHistoryCopy.areaResult(
                 prefix: CalculatorResultLabel.netArea,
                 value: net

@@ -15,6 +15,13 @@ extension DataHealthView {
     }
 
     func repairDataHealthIssue(_ issue: DataHealthIssue, repair: DataHealthIssueRepair) {
+        do {
+            try store.requireMaintenanceAllowed()
+        } catch {
+            AppHaptics.warning()
+            operationNotice = .info(error.localizedDescription)
+            return
+        }
         OperationAuditLog.record(
             action: .repair,
             outcome: .started,
@@ -29,11 +36,11 @@ extension DataHealthView {
                 action: .repair,
                 outcome: .cancelled,
                 summary: issue.title,
-                detail: l("该项已不存在或无需修复"),
+                detail: loc("该项已不存在或无需修复"),
                 source: "DataHealthView.issueAction"
             )
             AppHaptics.warning()
-            operationNotice = .info(l("该项已不存在或无需修复"))
+            operationNotice = .info(loc("该项已不存在或无需修复"))
             store.runDataHealthScanNow(reason: .manual)
             return
         }
@@ -48,14 +55,36 @@ extension DataHealthView {
             source: "DataHealthView.issueAction"
         )
         AppHaptics.success()
-        operationNotice = .info(l("已修复该项"))
+        operationNotice = .info(loc("已修复该项"))
     }
 
     func moveOrphanFileToTrash(_ file: DataHealthOrphanFile, issue: DataHealthIssue) {
-        let cleanup = orphanFileCleanup(for: file)
-        guard let cleanup else {
+        do {
+            try store.requireMaintenanceAllowed()
+        } catch {
             AppHaptics.warning()
-            operationNotice = .info(l("该文件已不存在或无法处理"))
+            operationNotice = .info(error.localizedDescription)
+            return
+        }
+        let liveSnapshot = DataHealthScanner.scan(
+            input: DataHealthScanInput(store: store),
+            reason: .manual,
+            includeSupplementalMetrics: false
+        ).fileSnapshot
+        let isStillOrphan: Bool
+        switch file.kind {
+        case .photo:
+            isStillOrphan = liveSnapshot.orphanPhotoFileNames.contains(file.fileName)
+        case .drawing:
+            isStillOrphan = liveSnapshot.orphanDrawingFileNames.contains(file.fileName)
+        case .projectDocument:
+            isStillOrphan = liveSnapshot.orphanDocumentFileNames.contains(file.fileName)
+        case .quickNoteAttachment:
+            isStillOrphan = liveSnapshot.orphanQuickNoteAttachmentFileNames.contains(file.fileName)
+        }
+        guard isStillOrphan else {
+            AppHaptics.warning()
+            operationNotice = .info(loc("该文件已不存在或无法处理"))
             store.runDataHealthScanNow(reason: .manual)
             return
         }
@@ -63,21 +92,34 @@ extension DataHealthView {
         OperationAuditLog.record(
             action: .cleanup,
             outcome: .started,
-            summary: l("移入回收站"),
+            summary: loc("移入回收站"),
             detail: file.fileName,
             source: "DataHealthView.issueAction"
         )
-        cleanup.perform()
-        store.runDataHealthScanNow(reason: .manual)
-        OperationAuditLog.record(
-            action: .cleanup,
-            outcome: .succeeded,
-            summary: issue.title,
-            detail: file.fileName,
-            source: "DataHealthView.issueAction"
-        )
-        AppHaptics.success()
-        operationNotice = .info(l("已移入回收站，可在存储清理中恢复"))
+        do {
+            try deleteSingleOrphanFileOrThrow(file)
+            store.runDataHealthScanNow(reason: .manual)
+            OperationAuditLog.record(
+                action: .cleanup,
+                outcome: .succeeded,
+                summary: issue.title,
+                detail: file.fileName,
+                source: "DataHealthView.issueAction"
+            )
+            AppHaptics.success()
+            operationNotice = .info(loc("已移入回收站，可在存储清理中恢复"))
+        } catch {
+            store.runDataHealthScanNow(reason: .manual)
+            OperationAuditLog.record(
+                action: .cleanup,
+                outcome: .failed,
+                summary: issue.title,
+                detail: "\(file.fileName): \(error.localizedDescription)",
+                source: "DataHealthView.issueAction"
+            )
+            AppHaptics.error()
+            operationNotice = .info(error.localizedDescription)
+        }
     }
 
     func createDataHealthRepairTodo(for issue: DataHealthIssue) {
@@ -87,12 +129,12 @@ extension DataHealthView {
         }
         guard !hasDuplicate else {
             AppHaptics.warning()
-            operationNotice = .info(l("该问题的专项待办已存在"))
+            operationNotice = .info(loc("该问题的专项待办已存在"))
             return
         }
 
         let todo = SiteTodo(
-            title: String(format: l("处理：%@"), issue.title),
+            title: String(format: loc("处理：%@"), issue.title),
             dueDate: .day(CalendarDay(date: Date())),
             priority: .high,
             issueType: .general,
@@ -105,19 +147,19 @@ extension DataHealthView {
         store.insertSiteTodoAtTop(todo)
         store.scheduleSave()
         AppHaptics.success()
-        operationNotice = .info(l("已生成专项待办"))
+        operationNotice = .info(loc("已生成专项待办"))
     }
 
-    private func orphanFileCleanup(for file: DataHealthOrphanFile) -> DataStoreDeferredFileCleanup? {
+    private func deleteSingleOrphanFileOrThrow(_ file: DataHealthOrphanFile) throws {
         switch file.kind {
         case .photo:
-            return DataStoreDeferredFileCleanup.photoFiles([file.fileName], summary: "dataHealth.orphanPhoto.single")
+            try DataStoreDeferredFileCleanup.deletePhotoFilesOrThrow([file.fileName], summary: "dataHealth.orphanPhoto.single")
         case .drawing:
-            return DataStoreDeferredFileCleanup.drawingFiles([file.fileName], summary: "dataHealth.orphanDrawing.single")
+            try DataStoreDeferredFileCleanup.deleteDrawingFilesOrThrow([file.fileName], summary: "dataHealth.orphanDrawing.single")
         case .projectDocument:
-            return DataStoreDeferredFileCleanup.projectDocumentFiles([file.fileName], summary: "dataHealth.orphanProjectDocument.single")
+            try DataStoreDeferredFileCleanup.deleteProjectDocumentFilesOrThrow([file.fileName], summary: "dataHealth.orphanProjectDocument.single")
         case .quickNoteAttachment:
-            return DataStoreDeferredFileCleanup.quickNoteAttachmentFiles([file.fileName], summary: "dataHealth.orphanQuickNoteAttachment.single")
+            try DataStoreDeferredFileCleanup.deleteQuickNoteAttachmentFilesOrThrow([file.fileName], summary: "dataHealth.orphanQuickNoteAttachment.single")
         }
     }
 

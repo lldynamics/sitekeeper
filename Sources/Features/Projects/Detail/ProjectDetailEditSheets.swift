@@ -247,6 +247,7 @@ struct ProgressEditSheet: View {
 
     private var canSave: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (startDate.isEmpty || dueDate.isEmpty || startDate <= dueDate)
     }
 
     private func saveAndDismiss() {

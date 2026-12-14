@@ -43,10 +43,17 @@ struct MaterialLibraryDefaultTargetBar: View {
 
                 HStack(alignment: .top, spacing: AppSpacing.tight) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(draft.title.isEmpty ? "未命名材料单" : draft.title)
+                        Text(draft.title.isEmpty ? AppLocalization.string("未命名材料单") : draft.title)
                             .font(.subheadline.weight(.medium))
                             .lineLimit(1)
-                        Text("项目归属：\(projectName(draft.projectId) ?? "无归属") · 当前 \(draft.items.count) 项\(recentlyAddedSummary(draft))")
+                        Text(
+                            String(
+                                format: AppLocalization.string("项目归属：%@ · 当前 %lld 项%@"),
+                                projectName(draft.projectId) ?? AppLocalization.string("无归属"),
+                                Int64(draft.items.count),
+                                recentlyAddedSummary(draft)
+                            )
+                        )
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -185,15 +192,15 @@ struct MaterialLibraryMaterialRowContent: View {
         var parts = [name]
         let trimmedSpec = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedSpec.isEmpty {
-            parts.append("规格 \(trimmedSpec)")
+            parts.append(String(format: AppLocalization.string("规格 %@"), trimmedSpec))
         }
-        parts.append("单位 \(unit)")
+        parts.append(String(format: AppLocalization.string("单位 %@"), unit))
         if let price, !price.isEmpty {
-            parts.append("参考价 \(price) 元每 \(unit)")
+            parts.append(String(format: AppLocalization.string("参考价 %@ 元每 %@"), "\(price)", unit))
         } else {
-            parts.append("未标价")
+            parts.append(AppLocalization.string("未标价"))
         }
-        return parts.joined(separator: "，")
+        return parts.joined(separator: AppLocalization.string("，"))
     }
 }
 
@@ -205,7 +212,11 @@ struct MaterialLibraryBatchAppendActionBar: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Text(selectedCount == 0 ? "多选模式：勾选后可批量加入材料单" : "已选择 \(selectedCount) 项材料")
+                Text(
+                    selectedCount == 0
+                        ? AppLocalization.string("多选模式：勾选后可批量加入材料单")
+                        : String(format: AppLocalization.string("已选择 %lld 项材料"), Int64(selectedCount))
+                )
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Spacer()

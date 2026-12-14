@@ -64,8 +64,8 @@ struct DashboardSummaryTests {
         let summary = DashboardSummaryBuilder.build(fixedDayInput(copying: DashboardSummaryInput(projectStore: projects, financeStore: finance), at: "2026-10-28T04:00:00Z"))
         #expect(summary.activeProjects.map(\.id) == [active.id, paused.id])
         #expect(summary.todayLogs.map(\.id) == [logs[0].id, logs[1].id, logs[3].id])
-        #expect(summary.todayTodos.map(\.id) == [todos[0].id, todos[3].id])
-        #expect(summary.openTodos.count == 2)
+        #expect(summary.todayTodos.map(\.id) == [todos[0].id, todos[1].id, todos[3].id])
+        #expect(summary.openTodos.count == 3)
         #expect(summary.overdueTasks.count == 1)
         #expect(summary.overdueTodos.isEmpty)
         #expect(summary.projectsWithoutTodayLogCount == 0)
@@ -105,11 +105,11 @@ struct DashboardSummaryTests {
 
         let input = fixedDayInput(copying: DashboardSummaryInput(projectStore: projects, financeStore: finance), at: "2026-10-28T04:00:00Z")
         let summary = DashboardSummaryBuilder.build(input)
-        #expect(summary.overdueItems.count == 8)
+        #expect(summary.overdueItems.count == 9)
         #expect(summary.overdueItems.count == summary.overdueTodos.count + summary.overdueTasks.count)
-        #expect(summary.overdueItems.map(\.title) == ["待办 20", "任务 21", "任务 23", "待办 23", "任务 24", "待办 25", "任务 26", "待办 27"])
-        #expect(Set(summary.overdueItems.map(\.id)).count == 8)
-        #expect(Array(summary.overdueItems.prefix(6)).map(\.title).last == "待办 25")
+        #expect(summary.overdueItems.map(\.title) == ["无项目", "待办 20", "任务 21", "任务 23", "待办 23", "任务 24", "待办 25", "任务 26", "待办 27"])
+        #expect(Set(summary.overdueItems.map(\.id)).count == 9)
+        #expect(Array(summary.overdueItems.prefix(6)).map(\.title).last == "任务 24")
     }
 
     @Test func overdueSortingUsesTheProjectTimezoneForMixedDateTypes() {
@@ -123,16 +123,23 @@ struct DashboardSummaryTests {
         #expect(items.map(\.title) == ["date only", "local morning"])
     }
 
-    @Test func warehouseAndReceiptsKeepExistingLinkAndDraftSemantics() {
+    @Test func warehouseAndReceiptCountsUseValidLinksAndExcludeDrafts() {
         let projects = ProjectStore()
         let finance = FinanceStore()
         let project = Project(name: "在建", location: "")
         let completed = Project(name: "完工", location: "", status: .completed)
         projects.setProjects([project, completed])
         let expense = ProjectFinancialRecord(projectId: project.id, amount: 2, dueDate: BusinessDateValue(legacyText: "2026-10-28"))
-        let linked = ProjectFinancialRecord(projectId: project.id, amount: 3, linkedDocumentIds: [UUID()])
+        let receipt = ProjectDocument(projectId: project.id, title: "票据", fileName: "receipt.pdf")
+        let linked = ProjectFinancialRecord(projectId: project.id, amount: 3, linkedDocumentIds: [receipt.id])
+        let settled = ProjectFinancialRecord(
+            projectId: project.id, amount: 6, linkedDocumentIds: [UUID()],
+            dueDate: BusinessDateValue(legacyText: "2026-10-28"), reminderStatus: .done
+        )
         let draft = ProjectFinancialRecord(projectId: project.id, amount: 4, status: .draft, dueDate: BusinessDateValue(legacyText: "2026-10-28"))
-        projects.setProjectFinancialRecords([expense, linked, draft, ProjectFinancialRecord(projectId: completed.id, amount: 5)])
+        let archived = ProjectFinancialRecord(projectId: project.id, amount: 7, status: .archived, dueDate: BusinessDateValue(legacyText: "2026-10-28"))
+        projects.setProjectDocuments([receipt])
+        projects.setProjectFinancialRecords([expense, linked, settled, draft, archived, ProjectFinancialRecord(projectId: completed.id, amount: 5)])
         let movements = [
             ProjectWarehouseMovement(projectId: project.id, date: BusinessDateValue(legacyText: "2026-10-28"), materialName: "电线", unit: "m", quantity: 2, createdAt: BusinessDateValue(legacyText: "2026-10-28 08:00")),
             ProjectWarehouseMovement(projectId: project.id, date: BusinessDateValue(legacyText: "2026-10-27"), movementType: .outbound, materialName: "电线", unit: "m", quantity: 3, createdAt: BusinessDateValue(legacyText: "2026-10-28 09:00")),
@@ -140,7 +147,7 @@ struct DashboardSummaryTests {
         ]
         projects.setProjectWarehouseMovements(movements)
         let summary = DashboardSummaryBuilder.build(fixedDayInput(copying: DashboardSummaryInput(projectStore: projects, financeStore: finance), at: "2026-10-28T04:00:00Z"))
-        #expect(summary.unattachedReceiptCount == [expense, linked, draft].filter { $0.requiresAttachment && $0.linkedDocumentIds.isEmpty }.count)
+        #expect(summary.unattachedReceiptCount == 2)
         #expect(summary.unsettledFinancialCount == 1)
         #expect(summary.warehouseTodayMovementCount == 1)
         #expect(summary.warehouseNegativeCount == 1)

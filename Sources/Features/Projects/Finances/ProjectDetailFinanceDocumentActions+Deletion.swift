@@ -13,7 +13,14 @@ extension ProjectDetailFinanceDocumentActions {
         let targets = store.projectDocuments.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return nil }
 
-        let removableFileNames = targets.map(\.fileName)
+        let survivingFileNames = Set(
+            store.projectDocuments
+                .filter { !ids.contains($0.id) }
+                .map(\.fileName)
+        )
+        let removableFileNames = Array(
+            Set(targets.map(\.fileName)).subtracting(survivingFileNames)
+        ).sorted()
         let deferredFileCleanup: DataStoreDeferredFileCleanup?
         switch documentCleanupMode {
         case .deferred:
@@ -75,7 +82,18 @@ extension ProjectDetailFinanceDocumentActions {
                 return document.id
             }
         )
-        let targetDocumentIds = linkedDocumentIds.union(linkedByRecordFieldIds)
+        let survivingFinancialLinks = Set(
+            store.projectFinancialRecords
+                .filter { !ids.contains($0.id) }
+                .flatMap(\.linkedDocumentIds)
+        )
+        let warehouseLinks = Set(store.projectWarehouseMovements.flatMap(\.linkedDocumentIds))
+        let changeOrderLinks = Set(store.projects.flatMap(\.changeOrders).flatMap(\.documentIDs))
+        let targetDocumentIds = linkedDocumentIds
+            .union(linkedByRecordFieldIds)
+            .subtracting(survivingFinancialLinks)
+            .subtracting(warehouseLinks)
+            .subtracting(changeOrderLinks)
 
         let removableFileNames = removeOrUnlinkFinancialDocuments(
             targetDocumentIds: targetDocumentIds, deleteLinkedDocuments: deleteLinkedDocuments,
@@ -107,9 +125,18 @@ extension ProjectDetailFinanceDocumentActions {
         var removableFileNames: [String] = []
         if deleteLinkedDocuments {
             if !targetDocumentIds.isEmpty {
-                removableFileNames = store.projectDocuments
-                    .filter { targetDocumentIds.contains($0.id) }
-                    .map(\.fileName)
+                let survivingFileNames = Set(
+                    store.projectDocuments
+                        .filter { !targetDocumentIds.contains($0.id) }
+                        .map(\.fileName)
+                )
+                removableFileNames = Array(
+                    Set(
+                        store.projectDocuments
+                            .filter { targetDocumentIds.contains($0.id) }
+                            .map(\.fileName)
+                    ).subtracting(survivingFileNames)
+                ).sorted()
 
                 let deferredFileCleanup: DataStoreDeferredFileCleanup?
                 switch documentCleanupMode {
@@ -151,8 +178,7 @@ extension ProjectDetailFinanceDocumentActions {
     }
 
     static func linkedDocuments(for record: ProjectFinancialRecord, documents: [ProjectDocument]) -> [ProjectDocument] {
-        guard !record.linkedDocumentIds.isEmpty else { return [] }
         let idSet = Set(record.linkedDocumentIds)
-        return documents.filter { idSet.contains($0.id) }
+        return documents.filter { $0.projectId == record.projectId && ($0.linkedFinancialRecordId == record.id || idSet.contains($0.id)) }
     }
 }

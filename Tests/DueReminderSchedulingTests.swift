@@ -73,6 +73,25 @@ struct DueReminderSchedulingTests {
         #expect(!summary.body.contains("2"))
     }
 
+    @Test func archivedAndCompletedProjectsDoNotScheduleNotifications() {
+        let active = Project(name: "Active", location: "", status: .active)
+        let archived = Project(name: "Archived", location: "", status: .archived)
+        let completed = Project(name: "Completed", location: "", status: .completed)
+        let todos = [
+            SiteTodo(title: "Unassigned", dueDate: BusinessDateValue(legacyText: "2026-10-16"), projectId: nil),
+            SiteTodo(title: "Active Todo", dueDate: BusinessDateValue(legacyText: "2026-10-16"), projectId: active.id),
+            SiteTodo(title: "Archived Todo", dueDate: BusinessDateValue(legacyText: "2026-10-16"), projectId: archived.id),
+            SiteTodo(title: "Completed Todo", dueDate: BusinessDateValue(legacyText: "2026-10-16"), projectId: completed.id)
+        ]
+        let records = [
+            ProjectFinancialRecord(projectId: archived.id, direction: .income, amount: 100, dueDate: BusinessDateValue(legacyText: "2026-10-16"), reminderStatus: .pending)
+        ]
+        let snapshot = DueReminderSnapshot(projects: [active, archived, completed], todos: todos, financialRecords: records)
+        let plans = DueReminderPlanBuilder.makePlans(snapshot: snapshot, now: now, calendar: calendar)
+        #expect(plans.count == 2)
+        #expect(plans.allSatisfy { !$0.body.contains("Archived") && !$0.body.contains("Completed") })
+    }
+
     @Test func refreshPreservesPendingTriggerAndDoesNotRepeatDeliveredSummaryAfterRestart() async throws {
         let fixture = ReminderFixture()
         defer { fixture.cleanUp() }
@@ -130,6 +149,29 @@ struct DueReminderSchedulingTests {
         #expect(Set(fixture.center.requests.keys) == ["other-feature"])
     }
 
+    @Test func revokesDeletedAndLegacyDeliveredReminders() async throws {
+        let fixture = ReminderFixture()
+        defer { fixture.cleanUp() }
+        let todo = SiteTodo(title: "Private job", dueDate: BusinessDateValue(legacyText: "2026-10-16"))
+        let snapshot = DueReminderSnapshot(projects: [], todos: [todo], financialRecords: [])
+        let scheduler = DueReminderNotificationScheduler(center: fixture.center, preferences: fixture.preferences, now: { now }, calendar: calendar)
+        await scheduler.refresh(snapshot: snapshot)
+        let pending = try #require(fixture.center.requests.values.first)
+        #expect(!pending.content.body.contains(todo.title))
+        let legacy = UNMutableNotificationContent()
+        legacy.body = todo.title
+        fixture.center.delivered[pending.identifier] = UNNotificationRequest(identifier: pending.identifier, content: legacy, trigger: nil)
+        fixture.center.delivered["other"] = UNNotificationRequest(identifier: "other", content: legacy, trigger: nil)
+        await scheduler.refresh(snapshot: snapshot)
+        #expect(Set(fixture.center.delivered.keys) == ["other"])
+        fixture.center.delivered[pending.identifier] = pending
+        await scheduler.refresh(snapshot: DueReminderSnapshot(projects: [], todos: [], financialRecords: []))
+        #expect(Set(fixture.center.delivered.keys) == ["other"])
+        fixture.center.delivered[pending.identifier] = pending
+        await scheduler.clearPendingNotifications()
+        #expect(Set(fixture.center.delivered.keys) == ["other"])
+    }
+
     @Test func cancellingUndeliveredSummaryAllowsSameDayRescheduling() async {
         let fixture = ReminderFixture()
         defer { fixture.cleanUp() }
@@ -141,6 +183,24 @@ struct DueReminderSchedulingTests {
         await scheduler.refresh(snapshot: overdueSnapshot(count: 1))
         #expect(fixture.center.requests.count == 1)
         #expect(fixture.center.added.count == 2)
+    }
+
+    @Test func slashFormattedDatesAndCompletedProjectsAreHandledCorrectly() {
+        let completedProject = Project(name: "Done", location: "", status: .completed)
+        let activeProject = Project(name: "Active", location: "", status: .active)
+        let ignoredTodo = SiteTodo(title: "Completed Project Todo", dueDate: BusinessDateValue(legacyText: "2026/10/16"), projectId: completedProject.id)
+        let futureSlash = SiteTodo(title: "Future Slash", dueDate: BusinessDateValue(legacyText: "2026/10/16"), projectId: activeProject.id)
+        let overdueSlash = SiteTodo(title: "Overdue Slash", dueDate: BusinessDateValue(legacyText: "2026/10/14"), projectId: activeProject.id)
+        let snapshot = DueReminderSnapshot(
+            projects: [completedProject, activeProject],
+            todos: [ignoredTodo, futureSlash, overdueSlash],
+            financialRecords: []
+        )
+
+        let plans = DueReminderPlanBuilder.makePlans(snapshot: snapshot, now: now, calendar: calendar, limit: 60)
+        #expect(plans.map(\.kind) == [.todo, .overdueSummary])
+        #expect(plans.contains { $0.identifier.hasSuffix(futureSlash.id.uuidString) })
+        #expect(!plans.contains { $0.identifier.hasSuffix(ignoredTodo.id.uuidString) })
     }
 }
 
@@ -161,6 +221,7 @@ private struct ReminderFixture {
 private final class FakeReminderCenter: DueReminderNotificationDelivering {
     var requests: [String: UNNotificationRequest] = [:]
     var added: [String] = []
+    var delivered: [String: UNNotificationRequest] = [:]
     var failNextAdd = false
     var beforeAdd: (() async -> Void)?
 
@@ -168,6 +229,11 @@ private final class FakeReminderCenter: DueReminderNotificationDelivering {
     func pendingNotificationRequests() async -> [UNNotificationRequest] { Array(requests.values) }
     func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
         for identifier in identifiers { requests.removeValue(forKey: identifier) }
+    }
+
+    func deliveredNotificationRequests() async -> [UNNotificationRequest] { Array(delivered.values) }
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        for identifier in identifiers { delivered.removeValue(forKey: identifier) }
     }
 
     func add(_ request: UNNotificationRequest) async throws {

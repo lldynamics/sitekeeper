@@ -196,5 +196,17 @@ struct DrawingLibraryToolView: View {
         ) {
             openDrawing(drawing)
         }
+        .contextMenu {
+            Button {
+                openDrawing(drawing)
+            } label: {
+                Label(AppLocalization.string("内置看图预览"), systemImage: "eye")
+            }
+            Button {
+                openDrawingExternally(drawing)
+            } label: {
+                Label(AppLocalization.string("用外部专业看图软件打开"), systemImage: "square.and.arrow.up")
+            }
+        }
     }
 }

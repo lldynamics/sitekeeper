@@ -46,6 +46,7 @@ final class DueReminderNotificationScheduler {
 
     func refreshIfEnabled(snapshot: DueReminderSnapshot) async {
         guard preferences.bool(UserPreferenceKeys.dueNotificationsEnabled, default: false) else {
+            await clearPendingNotifications()
             return
         }
         await refresh(snapshot: snapshot)
@@ -90,6 +91,22 @@ final class DueReminderNotificationScheduler {
         }
         recordUndeliveredSummaryCancellation(pending: pending, obsolete: obsolete, instant: instant)
         center.removePendingNotificationRequests(withIdentifiers: obsolete)
+        let delivered = await center.deliveredNotificationRequests()
+        guard currentGeneration == generation else { return }
+        if !delivered.isEmpty {
+            var active = snapshot.map {
+                DueReminderPlanBuilder.individualPlans(snapshot: $0, calendar: calendar)
+            } ?? []
+            active += plans.filter { $0.kind == .overdueSummary }
+            var bodies: [String: String] = [:]
+            for plan in active { bodies[plan.identifier] = plan.body }
+            let stale = delivered.compactMap { request -> String? in
+                guard request.identifier.hasPrefix(DueReminderPlanBuilder.notificationPrefix),
+                      bodies[request.identifier] != request.content.body else { return nil }
+                return request.identifier
+            }
+            center.removeDeliveredNotifications(withIdentifiers: stale)
+        }
         for request in desired {
             guard currentGeneration == generation else { return }
             if let existing = pending.first(where: { $0.identifier == request.identifier }),

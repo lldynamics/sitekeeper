@@ -52,6 +52,7 @@ require_pattern_in_any() {
 
 FORBIDDEN_PRODUCTION_SYMBOLS=(
   LibreDWG
+  CLibreDWG
   CADMetalRenderer
   CADRendererProvider
   SiteKeeperCADKernel
@@ -101,4 +102,9 @@ require_pattern "export option preserves drawing index" "Sources/Shared/Services
 require_pattern "CSV export preserves drawing index" "Sources/Shared/Services/Reporting/ReportBuilder+CSVSections.swift" "project_drawings"
 require_pattern "user export flow exposes drawing index" "Sources/Features/Profile/Exports/ExportView.swift" "includeProjectDrawings"
 
-echo "[drawing-release-boundary] PASS: removed CAD kernel symbols are absent and drawing ledger/export contracts remain present."
+require_file "built-in CAD XCFramework" "Vendor/AcadRustBridge/CAcadRustBridge.xcframework/Info.plist"
+require_pattern "MPL-2.0 CAD parser attribution" "THIRD_PARTY_NOTICES.md" "acadrust"
+require_pattern "CAD preview route" "Sources/Shared/Views/AppFilePreview.swift" "case cad"
+require_pattern "built-in CAD document viewer" "Sources/Shared/Views/CAD/AppCADDocumentView.swift" "struct AppCADDocumentView"
+
+echo "[drawing-release-boundary] PASS: removed GPL CAD kernel symbols are absent and built-in CAD/ledger/export contracts remain present."

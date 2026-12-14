@@ -35,6 +35,7 @@ struct ProjectFinancialRecordAddSheet: View {
     @State var ocrErrorMessage = ""
     @State var showOCRError = false
     @State var ocrTask: Task<Void, Never>?
+    @State var activeOCRToken: UUID?
     @State var duplicateConfirmMessage = ""
     @State var pendingDuplicateRecord: ProjectFinancialRecord?
     @State var showDuplicateConfirm = false
@@ -111,7 +112,7 @@ struct ProjectFinancialRecordAddSheet: View {
                 }
                 ProjectFinancialEntrySections(
                     date: $date, direction: $direction, category: $category, amount: $amount,
-                    counterparty: $counterparty, invoiceNumber: $invoiceNumber, note: $note,
+                    counterparty: $counterparty, invoiceNumber: $invoiceNumber, status: $status, note: $note,
                     hasDueDate: $hasDueDate, dueDate: $dueDate, reminderStatus: $reminderStatus,
                     focused: $isInputFocused
                 )
@@ -199,7 +200,7 @@ struct ProjectFinancialRecordAddSheet: View {
         amount = record.amount.wireText
         counterparty = record.counterparty
         invoiceNumber = record.invoiceNumber
-        status = record.normalizedStatus
+        status = .active
         if !record.dueDate.isEmpty, record.normalizedReminderStatus != .none {
             hasDueDate = true
             dueDate = record.dueDate

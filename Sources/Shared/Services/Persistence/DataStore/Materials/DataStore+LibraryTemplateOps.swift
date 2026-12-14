@@ -41,7 +41,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<ProjectTemplate> {
-        removeLibraryElements(
+        removeElements(
             from: templates,
             ids: ids,
             id: \.id,

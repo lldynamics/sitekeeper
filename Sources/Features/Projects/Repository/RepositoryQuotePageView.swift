@@ -8,8 +8,7 @@ struct RepositoryQuotePageView: View {
     @State private var versionFilter = ""
     @State private var order = RepositoryOrder.newestFirst
     @State private var status: QuoteStatus?
-    @State private var editor: QuoteEditorDestination?
-    @Environment(\.scenePhase) private var scenePhase
+    @State private var editor: RepositoryEditorDestination?
 
     init(session: RepositoryWorkspaceSession, projectID: UUID?) {
         self.session = session
@@ -41,7 +40,7 @@ struct RepositoryQuotePageView: View {
             if let summary = page.quoteSummary { RepositoryQuoteSummarySection(summary: summary) }
             Section {
                 ForEach(page.items, id: \.id) { item in
-                    Button { editor = QuoteEditorDestination(recordID: item.id) } label: {
+                    Button { editor = RepositoryEditorDestination(recordID: item.id) } label: {
                         RepositoryQuoteRow(item: item)
                     }
                     .buttonStyle(.plain)
@@ -54,23 +53,16 @@ struct RepositoryQuotePageView: View {
         .safeAreaInset(edge: .bottom) { RepositoryPageNavigation(page: page) }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索报价名称、版本或备注"))
         .toolbar {
-            Button(AppLocalization.string("新建报价")) { editor = QuoteEditorDestination(recordID: nil) }
+            Button(AppLocalization.string("新建报价")) { editor = RepositoryEditorDestination(recordID: nil) }
                 .accessibilityIdentifier("repository-quote-create")
         }
         .sheet(item: $editor) { destination in
             RepositoryQuoteEditorView(session: session, projectID: projectID, id: destination.recordID)
         }
-        .task(id: query) { await page.reset(to: query) }
-        .onChange(of: session.changeID) { _, _ in Task { await page.reset(to: query) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await page.reset(to: query) } } }
-        .refreshable { await page.reset(to: query) }
-        .onDisappear { page.cancel() }
+        .repositoryPageRefresh(query: query, changeID: session.changeID, cancel: page.cancel) {
+            await page.reset(to: $0)
+        }
     }
-}
-
-private struct QuoteEditorDestination: Identifiable {
-    let id = UUID()
-    let recordID: UUID?
 }
 
 private struct RepositoryQuoteRow: View {

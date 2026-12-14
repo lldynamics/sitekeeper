@@ -15,6 +15,7 @@ extension StorageCleanupCenterView {
         do {
             try StorageCleanupExecutionService.restoreCleanupTrash(batch, store: store)
             refreshCleanupTrash()
+            store.runDataHealthScanNow(reason: .manual)
             cleanupStatusMessage = StorageCleanupAuditService.completeSucceeded(
                 StorageCleanupActionResultBuilder.restoreCleanupTrashSucceeded(batch),
                 source: cleanupAuditSource
@@ -35,6 +36,7 @@ extension StorageCleanupCenterView {
         do {
             try StorageCleanupExecutionService.permanentlyDeleteCleanupTrash(batch)
             refreshCleanupTrash()
+            store.runDataHealthScanNow(reason: .manual)
             cleanupStatusMessage = StorageCleanupAuditService.completeSucceeded(
                 StorageCleanupActionResultBuilder.permanentlyDeleteCleanupTrashSucceeded(batch),
                 source: cleanupAuditSource
@@ -55,6 +57,7 @@ extension StorageCleanupCenterView {
         do {
             try StorageCleanupExecutionService.restoreQuarantinedFile(entry, store: store)
             refreshCleanupTrash()
+            store.runDataHealthScanNow(reason: .manual)
             cleanupStatusMessage = StorageCleanupAuditService.completeSucceeded(
                 StorageCleanupActionResultBuilder.restoreQuarantinedFileSucceeded(entry),
                 source: cleanupAuditSource
@@ -75,6 +78,7 @@ extension StorageCleanupCenterView {
         do {
             try StorageCleanupExecutionService.permanentlyDeleteQuarantinedFile(entry)
             refreshCleanupTrash()
+            store.runDataHealthScanNow(reason: .manual)
             cleanupStatusMessage = StorageCleanupAuditService.completeSucceeded(
                 StorageCleanupActionResultBuilder.permanentlyDeleteQuarantinedFileSucceeded(entry),
                 source: cleanupAuditSource

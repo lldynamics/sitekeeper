@@ -13,6 +13,38 @@ struct ZipArchiveInteropTests {
         #expect(entries.first?.data == Data(repeating: 65, count: 1_048_576))
     }
 
+    @Test(arguments: [false, true])
+    func zip64WithOrdinaryNonSaturatedEndFieldsIsAccepted(hasExtensibleData: Bool) throws {
+        var archive = ZipInteropFixtures.zip64
+        // Some compliant writers emit ZIP64 records for small archives without
+        // replacing the ordinary end record's representable values with sentinels.
+        let end = archive.count - 22
+        let zip64 = end - 76
+        let count = Data(archive[(zip64 + 32)..<(zip64 + 34)])
+        let size = Data(archive[(zip64 + 40)..<(zip64 + 44)])
+        let offset = Data(archive[(zip64 + 48)..<(zip64 + 52)])
+        archive.replaceSubrange((end + 8)..<(end + 10), with: count)
+        archive.replaceSubrange((end + 10)..<(end + 12), with: count)
+        archive.replaceSubrange((end + 12)..<(end + 16), with: size)
+        archive.replaceSubrange((end + 16)..<(end + 20), with: offset)
+        if hasExtensibleData {
+            let extensionRecord: [UInt8] = [0xfe, 0xff, 0, 0, 0, 0]
+            archive[zip64 + 4] = UInt8(44 + extensionRecord.count)
+            archive.insert(contentsOf: extensionRecord, at: zip64 + 56)
+        }
+        let entries = try SimpleZipArchiveReader.read(archive)
+        #expect(entries.map(\.data) == [Data("123456789".utf8)])
+    }
+
+    @Test func payloadRangeIsCheckedWithTheCallerBudgetBeforeIteration() throws {
+        let url = try archiveURL(ZipInteropFixtures.stored)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(try ZipArchiveEnvelope.entryCount(at: url, maximumEntryBytes: 9) == 1)
+        #expect(throws: SimpleZipArchiveReader.ZipReadError.self) {
+            try ZipArchiveEnvelope.entryCount(at: url, maximumEntryBytes: 8)
+        }
+    }
+
     @Test func fixedHistoricalBackupRetainsMetadataAndOriginalAttachment() throws {
         let data = try #require(Data(base64Encoded: ZipInteropFixtures.legacy, options: .ignoreUnknownCharacters))
         let entries = try SimpleZipArchiveReader.read(data)

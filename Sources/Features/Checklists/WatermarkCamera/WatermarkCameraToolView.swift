@@ -88,13 +88,11 @@ struct WatermarkCameraToolView: View {
             }
             draftSection.id("watermark-drafts")
             WatermarkTemplateSection(templateRaw: binding(for: \.templateRaw))
-            TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                WatermarkInfoSection(tag: binding(for: \.tag), photographer: binding(for: \.photographer),
-                    locationText: Binding(get: { settings.locationText }, set: { locationManager.cancelRequest()
-                    settings.setManualLocation($0) }),
-                    locationStatusText: locationStatus(at: timeline.date), isRequesting: locationManager.isRequesting,
-                    requestLocation: locationManager.requestLocation)
-            }
+            WatermarkInfoSection(tag: binding(for: \.tag), photographer: binding(for: \.photographer),
+                locationText: Binding(get: { settings.locationText }, set: { locationManager.cancelRequest()
+                settings.setManualLocation($0) }),
+                locationStatusText: { date in locationStatus(at: date) }, isRequesting: locationManager.isRequesting,
+                requestLocation: locationManager.requestLocation)
             WatermarkEngineeringSection(template: settings.template,
                 workSection: binding(for: \.workSection), floor: binding(for: \.floor), process: binding(for: \.process),
                 issueNumber: binding(for: \.issueNumber), completedQuantity: binding(for: \.completedQuantity), receiptNote: binding(for: \.receiptNote))
@@ -103,6 +101,7 @@ struct WatermarkCameraToolView: View {
                 flashEnabled: binding(for: \.flashEnabled), burstCount: binding(for: \.burstCount), boundedBurstCount: settings.boundedBurstCount)
             WatermarkAutoSaveSection(autoSaveToAlbum: binding(for: \.autoSaveToAlbum), autoOpenLogDraft: binding(for: \.autoOpenLogDraft))
         }
+        .accessibilityIdentifier("watermark-camera-form")
         .onChange(of: captures.selectedPhotoID) { _, _ in
             withAnimation { proxy.scrollTo("watermark-drafts", anchor: .top) }
         }
@@ -329,12 +328,14 @@ struct WatermarkCameraToolView: View {
                 if selectedPhotos.count == 1 {
                     Button(AppLocalization.string("导出照片 JPEG")) { exportSelected(.jpeg) }
                     Button(AppLocalization.string("标注副本")) { annotationPhoto = selectedPhotos.first }
+                        .accessibilityIdentifier("watermark-annotate-copy")
                     Button(AppLocalization.string("关联已有整改")) { rectificationInitialID = nil
                     rectificationPhoto = selectedPhotos.first }
                     Button(AppLocalization.string("新建整改待办")) { prepareTodo() }
                 }
                 Button(AppLocalization.string("删除所选草稿"), role: .destructive) { showClearPhotosConfirm = true }
             } label: { Label(AppLocalization.string("导出与更多操作"), systemImage: "ellipsis.circle") }
+            .accessibilityIdentifier("watermark-photo-actions")
         }
         .buttonStyle(.borderless)
     }

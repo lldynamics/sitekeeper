@@ -15,6 +15,7 @@ enum BackupArchiveSecurity {
 
         var hasher = SHA256()
         while true {
+            try Task.checkCancellation()
             let chunk = try handle.read(upToCount: readChunkSize) ?? Data()
             guard !chunk.isEmpty else { break }
             hasher.update(data: chunk)
@@ -82,6 +83,7 @@ extension BackupArchiveService {
             fileURL: fileURL,
             limits: .backup,
             verifyAllEntries: true,
+            shouldCancel: { Task.isCancelled },
             onEntry: { entry, readData, _ in
                 switch entry.path {
                 case manifestPath:

@@ -426,6 +426,19 @@ struct BackupPersistenceSafetyTests {
         #expect(persisted.projects.first?.name == "取消刷新仍需保存")
     }
 
+    @Test func repeatedCorruptLoadRetriesReuseExistingPreservedCopy() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("same-corrupt-payload".utf8).write(to: directory.appendingPathComponent("sitekeeper.json"))
+        let store = DataStore(storageDirectory: directory)
+        await store.awaitInitialLoad()
+        store.loadAsync()
+        await store.awaitInitialLoad()
+        let copies = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("sitekeeper_corrupt_") }
+        #expect(copies.count == 1)
+    }
+
     private func makeDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("backup-safety-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -107,4 +107,43 @@ struct MaterialDomainLogicTests {
 
         #expect(MaterialSheetLogicHelpers.suggestedUnitPrice(for: item, entries: entries) == nil)
     }
+
+    @Test func sameDayMaterialPriceSpikeDetectsIncreaseAndIgnoresDrop() {
+        let projectID = UUID()
+        let day = BusinessDateValue(legacyText: "2026-10-15")
+        let financeStore = FinanceStore()
+        financeStore.setMaterialItems([
+            MaterialItem(name: "铜线", quantity: NumericInputSupport.quantity("10"), unit: "盘", unitPrice: NumericInputSupport.money("100"), specification: "2.5", arrivalDate: day, projectId: projectID),
+            MaterialItem(name: "铜线", quantity: NumericInputSupport.quantity("10"), unit: "盘", unitPrice: NumericInputSupport.money("150"), specification: "2.5", arrivalDate: day, projectId: projectID),
+            MaterialItem(name: "水管", quantity: NumericInputSupport.quantity("10"), unit: "根", unitPrice: NumericInputSupport.money("150"), specification: "DN25", arrivalDate: day, projectId: projectID),
+            MaterialItem(name: "水管", quantity: NumericInputSupport.quantity("10"), unit: "根", unitPrice: NumericInputSupport.money("100"), specification: "DN25", arrivalDate: day, projectId: projectID)
+        ])
+
+        let spikes = financeStore.materialPriceSpikeDetails(for: projectID)
+        #expect(spikes.count == 1)
+        #expect(spikes.first?.materialName == "铜线")
+    }
+
+    @Test func materialSheetInitialDraftSelectionLoadsFirstActiveDraftItems() {
+        let project = Project(name: "工地A", location: "")
+        let draftItem = MaterialSheetDraftItem(
+            name: "BV2.5",
+            unit: "m",
+            quantity: NumericInputSupport.quantity("100"),
+            unitPrice: NumericInputSupport.money("2.5")
+        )
+        let archived = MaterialSheetDraft(title: "已归档", projectId: project.id, isArchived: true, items: [], updatedAt: BusinessDateValue(legacyText: "2026-10-16"))
+        let older = MaterialSheetDraft(title: "旧草稿", projectId: project.id, isArchived: false, items: [], updatedAt: BusinessDateValue(legacyText: "2026-10-14"))
+        let newer = MaterialSheetDraft(title: "新草稿", projectId: project.id, isArchived: false, items: [draftItem], updatedAt: BusinessDateValue(legacyText: "2026-10-15"))
+
+        let active = MaterialSheetLogicHelpers.activeDrafts(from: [archived, older, newer])
+        let selectedID = MaterialSheetLogicHelpers.resolvedSelectedDraftID(currentSelectedDraftID: nil, activeDraftIDs: active.map(\.id))
+        #expect(selectedID == newer.id)
+
+        let selected = active.first { $0.id == selectedID }!
+        let state = MaterialSheetLogicHelpers.draftEditorState(draft: selected, projects: [project])
+        #expect(state.sheetItems.count == 1)
+        #expect(state.sheetItems.first?.name == "BV2.5")
+        #expect(state.exportProjectName == "工地A")
+    }
 }

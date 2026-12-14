@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import sitekeeper
 
@@ -31,5 +32,40 @@ struct UnitConverterTests {
     @Test func zeroValue() {
         let result = EngineeringCalculations.unitConvert(value: 0, fromFactor: 1, toFactor: 0.3048)
         #expect(result == 0)
+    }
+
+    @Test func tileEstimateAvoidsBinaryFloatingPointOverRounding() throws {
+        let exact1 = try #require(EngineeringCalculations.tileEstimate(
+            roomLengthMeters: Decimal(string: "0.6")!,
+            roomWidthMeters: Decimal(string: "1.8")!,
+            tileLengthMillimeters: Decimal(600),
+            tileWidthMillimeters: Decimal(600),
+            wastePercent: Decimal(0),
+            piecesPerPackage: 4
+        ))
+        #expect(exact1.pieceCount == 3)
+        #expect(exact1.packageCount == 1)
+
+        let exact2 = try #require(EngineeringCalculations.tileEstimate(
+            roomLengthMeters: Decimal(string: "1.2")!,
+            roomWidthMeters: Decimal(5),
+            tileLengthMillimeters: Decimal(300),
+            tileWidthMillimeters: Decimal(300),
+            wastePercent: Decimal(5),
+            piecesPerPackage: 10
+        ))
+        #expect(exact2.pieceCount == 70)
+        #expect(exact2.packageCount == 7)
+
+        let ceilingCase = try #require(EngineeringCalculations.tileEstimate(
+            roomLengthMeters: Decimal(6),
+            roomWidthMeters: Decimal(4),
+            tileLengthMillimeters: Decimal(600),
+            tileWidthMillimeters: Decimal(600),
+            wastePercent: Decimal(8),
+            piecesPerPackage: 4
+        ))
+        #expect(ceilingCase.pieceCount == 72)
+        #expect(ceilingCase.packageCount == 18)
     }
 }

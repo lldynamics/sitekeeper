@@ -35,6 +35,10 @@ struct BackupArchiveManifest: Codable, Equatable, Sendable {
     }
 }
 
+extension CodingUserInfoKey {
+    static let isExternalBackup = CodingUserInfoKey(rawValue: "sitekeeper.external-backup")!
+}
+
 struct BackupSchemaHeader: Decodable {
     let schemaVersion: Int
 }
@@ -161,6 +165,9 @@ struct BackupSnapshot: Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         guard Self.supportedSchemaVersions.contains(schemaVersion) else {
+            if decoder.userInfo[.isExternalBackup] as? Bool == true {
+                throw BackupArchiveError.unsupportedSchemaVersion(schemaVersion)
+            }
             throw DecodingError.dataCorruptedError(
                 forKey: .schemaVersion,
                 in: container,

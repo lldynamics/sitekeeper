@@ -85,7 +85,9 @@ extension CalculatorResultCard {
     }
 
     private var canUseProjectWorkflow: Bool {
-        selectedProject != nil && !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        selectedProject != nil
+            && result.primaryStatus != .fail
+            && !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @ViewBuilder

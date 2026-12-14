@@ -58,16 +58,21 @@ extension BackupArchiveService {
         progress: ((Int64, Int64, String) -> Void)?
     ) throws {
         do {
+            var limits = BackupArchiveLimits.backup
+            limits.maximumTotalBytes = min(limits.maximumTotalBytes, UInt64(try FileOps.availableImportBytes(in: stage.stageRoot)))
             try SimpleZipArchiveReader.scan(
                 fileURL: fileURL,
-                limits: .backup,
+                limits: limits,
                 shouldCancel: { shouldCancel?() == true || Task.isCancelled },
                 onProgress: { completed, total, path in
                     progress?(completed, total, path)
                 },
                 onEntry: { entry, readData, writeEntryToFile in
                     if shouldCancel?() == true || Task.isCancelled { throw BackupArchiveError.cancelled }
-                    try stage.accept(path: entry.path, readData: readData, writeEntryToFile: writeEntryToFile)
+                    try stage.accept(path: entry.path, readData: readData) { destination in
+                        try FileOps.requireImportSpace(for: entry.dataSize, in: destination.deletingLastPathComponent())
+                        try writeEntryToFile(destination)
+                    }
                 }
             )
         } catch SimpleZipArchiveReader.ZipReadError.cancelled {

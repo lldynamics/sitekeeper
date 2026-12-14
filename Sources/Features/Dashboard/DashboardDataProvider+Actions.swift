@@ -232,13 +232,7 @@ extension DashboardView {
     }
 
     func unattachedReceiptCount(for project: Project) -> Int {
-        let documents = projectStore.projectDocuments(for: project.id)
-        return projectStore.projectFinancialRecords(for: project.id).filter { record in
-            guard record.requiresAttachment else { return false }
-            let linkedByRecord = !record.linkedDocumentIds.isEmpty
-            let linkedByDocument = documents.contains { $0.linkedFinancialRecordId == record.id }
-            return !(linkedByRecord || linkedByDocument)
-        }.count
+        projectStore.projectActivitySummary(for: project.id).unattachedReceiptCount
     }
 
     func materialPriceSpikeCount(for project: Project) -> Int {

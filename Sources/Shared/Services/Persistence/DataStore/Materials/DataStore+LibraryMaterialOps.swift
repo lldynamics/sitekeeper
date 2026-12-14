@@ -100,7 +100,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<UserMaterial> {
-        removeLibraryElements(
+        removeElements(
             from: userMaterials,
             ids: ids,
             id: \.id,
@@ -118,7 +118,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<MaterialPriceEntry> {
-        removeLibraryElements(
+        removeElements(
             from: materialPriceEntries,
             ids: ids,
             id: \.id,

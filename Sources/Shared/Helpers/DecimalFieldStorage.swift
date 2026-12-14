@@ -50,7 +50,8 @@ enum DecimalFieldStorage: Hashable, Sendable, Codable, Comparable {
         } else if let text = try? container.decode(String.self) {
             self.init(text: text)
         } else {
-            self = .value(try container.decode(Decimal.self))
+            let decoded = try container.decode(Decimal.self)
+            self = decoded.isNaN ? .unresolved("NaN") : .value(decoded)
         }
     }
 

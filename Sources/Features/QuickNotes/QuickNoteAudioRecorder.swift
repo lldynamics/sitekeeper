@@ -16,6 +16,8 @@ final class QuickNoteAudioRecorder {
     private var recorder: (any QuickNoteAudioRecording)?
     @ObservationIgnored
     private var recordingFileName: String?
+    @ObservationIgnored
+    private var interruptionObserver: NSObjectProtocol?
     private static let recordingSettings: [String: Any] = [
         AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
         AVSampleRateKey: 44_100,
@@ -46,6 +48,8 @@ final class QuickNoteAudioRecorder {
             throw QuickNoteAudioRecorderError.permissionDenied
         }
 
+        QuickNoteAudioPlaybackCoordinator.shared.stopAllPlayback()
+
         do {
             try session.configureForRecording()
         } catch {
@@ -72,28 +76,36 @@ final class QuickNoteAudioRecorder {
         } catch {
             cleanupFailedRecording(fileName: fileName)
             session.deactivateAfterRecording()
-            throw QuickNoteAudioRecorderError.startFailed("录音文件创建失败：\(error.localizedDescription)")
+            throw QuickNoteAudioRecorderError.startFailed(
+                String(format: AppLocalization.string("录音文件创建失败：%@"), error.localizedDescription)
+            )
         }
 
         audioRecorder.isMeteringEnabled = true
         guard audioRecorder.prepareToRecord() else {
             cleanupFailedRecording(fileName: fileName)
             session.deactivateAfterRecording()
-            throw QuickNoteAudioRecorderError.startFailed("无法准备录音文件。")
+            throw QuickNoteAudioRecorderError.startFailed(AppLocalization.string("无法准备录音文件。"))
         }
 
         guard audioRecorder.record() else {
             cleanupFailedRecording(fileName: fileName)
             session.deactivateAfterRecording()
-            throw QuickNoteAudioRecorderError.startFailed("系统没有开始录音，请检查麦克风是否被占用。")
+            throw QuickNoteAudioRecorderError.startFailed(AppLocalization.string("系统没有开始录音，请检查麦克风是否被占用。"))
         }
 
         recorder = audioRecorder
         recordingFileName = fileName
         isRecording = true
+        QuickNoteAudioPlaybackCoordinator.shared.registerActiveRecorder { [weak self] in
+            self?.cancelRecording()
+        }
+        installInterruptionObserver()
     }
 
     func cancelRecording() {
+        removeInterruptionObserver()
+        QuickNoteAudioPlaybackCoordinator.shared.clearActiveRecorder()
         guard let recorder else {
             isRecording = false
             recordingFileName = nil
@@ -113,6 +125,8 @@ final class QuickNoteAudioRecorder {
     }
 
     private func stopRecording() -> QuickNoteAttachment? {
+        removeInterruptionObserver()
+        QuickNoteAudioPlaybackCoordinator.shared.clearActiveRecorder()
         guard let recorder, let recordingFileName else { return nil }
         let duration = recorder.currentTime
         recorder.stop()
@@ -121,6 +135,31 @@ final class QuickNoteAudioRecorder {
         isRecording = false
         session.deactivateAfterRecording()
         return QuickNoteAttachment(kind: .audio, fileName: recordingFileName, durationSeconds: duration)
+    }
+
+    private func installInterruptionObserver() {
+        removeInterruptionObserver()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let typeValue = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            guard let typeValue,
+                  AVAudioSession.InterruptionType(rawValue: typeValue) == .began else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                self?.cancelRecording()
+            }
+        }
+    }
+
+    private func removeInterruptionObserver() {
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
+        }
     }
 
     private func cleanupFailedRecording(fileName: String) {
@@ -225,15 +264,17 @@ enum QuickNoteAudioRecorderError: LocalizedError {
     var userMessage: String {
         switch self {
         case .permissionDenied:
-            return "请在系统设置中允许麦克风权限。"
+            return AppLocalization.string("请在系统设置中允许麦克风权限。")
         case .inputUnavailable:
-            return "当前设备没有可用麦克风。请检查模拟器或设备的音频输入。"
+            return AppLocalization.string("当前设备没有可用麦克风。请检查模拟器或设备的音频输入。")
         case .sessionConfigurationFailed(let detail):
-            return "录音会话启动失败：\(detail)"
+            return String(format: AppLocalization.string("录音会话启动失败：%@"), detail)
         case .storageUnavailable:
-            return "录音文件夹创建失败，请检查本机存储空间。"
+            return AppLocalization.string("录音文件夹创建失败，请检查本机存储空间。")
         case .startFailed(let detail):
             return detail
         }
     }
+
+    var errorDescription: String? { userMessage }
 }

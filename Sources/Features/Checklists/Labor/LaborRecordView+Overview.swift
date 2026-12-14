@@ -266,7 +266,12 @@ extension LaborRecordView {
                                 )
                             }
                         }
-                        LabeledContent(AppLocalization.string("出工天数")) {
+                        Picker(AppLocalization.string("计量单位"), selection: $newWorkloadUnit) {
+                            ForEach([LaborWorkloadUnit.workday, .hour], id: \.self) { unit in
+                                Text(unit.displayName).tag(unit)
+                            }
+                        }
+                        LabeledContent(newWorkloadUnit == .hour ? AppLocalization.string("工时") : AppLocalization.string("出工天数")) {
                             VStack(alignment: .trailing, spacing: 2) {
                                 HStack(spacing: 4) {
                                     TextField("0", text: $newDays.numericInput(.days))
@@ -274,7 +279,7 @@ extension LaborRecordView {
                                         .accessibilityIdentifier("labor-duration-input")
                                         .focused(focusedField, equals: .hours)
                                         .frame(minWidth: 72, alignment: .trailing)
-                                    Text(AppLocalization.string("天")).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(newWorkloadUnit.displayName).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 NumericInputValidationHint(
                                     validation: InputValidator.validate(
@@ -293,7 +298,7 @@ extension LaborRecordView {
                                         .accessibilityIdentifier("labor-rate-input")
                                         .focused(focusedField, equals: .unitRate)
                                         .frame(minWidth: 88, alignment: .trailing)
-                                    Text(AppLocalization.string("元/天")).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(newWorkloadUnit == .hour ? AppLocalization.string("工价（每工时）") : AppLocalization.string("元/天")).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 NumericInputValidationHint(
                                     validation: InputValidator.validate(

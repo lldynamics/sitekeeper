@@ -90,6 +90,7 @@ struct BackupView: View {
 
     var backupEstimateSignature: Int {
         var hasher = Hasher()
+        hasher.combine(store.dataVersion)
         hasher.combine(store.materialItems.count)
         hasher.combine(store.quoteItems.count)
         hasher.combine(store.laborRecords.count)

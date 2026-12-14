@@ -68,11 +68,13 @@ struct WatermarkDraftGallery: View {
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 100)
             }
             Toggle(AppLocalization.string("多选照片"), isOn: $multiSelect)
+                .accessibilityIdentifier("watermark-multi-select")
             if multiSelect {
                 HStack {
                     Text(String(format: AppLocalization.string("已选 %lld / %lld 张"), selectedIDs.count, visible.count)).font(.subheadline)
                     Spacer()
                     Button(AppLocalization.string("全选")) { selectedIDs = Set(visible.map(\.id)) }
+                        .accessibilityIdentifier("watermark-select-all")
                     Button(AppLocalization.string("取消选择")) { selectedIDs = [] }
                 }.buttonStyle(.borderless)
             } else {

@@ -5,6 +5,6 @@ enum CloudBackupBatteryPolicy {
         guard ProcessInfo.processInfo.isLowPowerModeEnabled else {
             return .allow
         }
-        return .skip(statusMessage: "自动备份已跳过：当前为低电量模式。")
+        return .skip(statusMessage: AppLocalization.string("自动备份已跳过：当前为低电量模式。"))
     }
 }

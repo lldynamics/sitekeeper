@@ -43,7 +43,7 @@ cmp "$TASK_DIR/han-auto.txt" "$TASK_DIR/han-grep.txt"
 
 # Exercise the actual guards in a disposable source copy, including negative cases.
 mkdir -p "$TASK_DIR/repo"
-for path in Sources Widget Tests docs scripts project.yml sitekeeper.xcodeproj; do
+for path in Sources Widget Tests docs scripts Vendor project.yml sitekeeper.xcodeproj THIRD_PARTY_NOTICES.md; do
   cp -R "$ROOT_DIR/$path" "$TASK_DIR/repo/"
 done
 GUARDS=(datastore_write_policy dynamic_type_policy file_deletion_policy swiftui_identity_policy unchecked_sendable_policy userdefaults_policy backup_contract_boundary drawing_release_boundary)

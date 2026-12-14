@@ -239,10 +239,13 @@ extension ReportBuilder {
     }
 
     static func safeZipName(_ raw: String, fallback: String = "untitled") -> String {
-        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
+        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|").union(.controlCharacters)
         let cleaned = raw.components(separatedBy: invalid).joined(separator: "_")
         let compact = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        return compact.isEmpty ? fallback : compact
+        if compact.isEmpty || compact == "." || compact == ".." {
+            return fallback
+        }
+        return compact
     }
 
     static func tsv(_ values: [String]) -> String {

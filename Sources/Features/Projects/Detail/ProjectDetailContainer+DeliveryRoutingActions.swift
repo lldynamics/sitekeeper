@@ -165,10 +165,7 @@ extension ProjectDetailContainer {
 
     func unsettledFinancialAmount(snapshot: ProjectDetailSnapshot) -> MoneyValue {
         snapshot.relatedFinancialRecords
-            .filter { record in
-                record.normalizedStatus == .active
-                    && !record.dueDate.isEmpty
-            }
+            .filter(\.isUnsettledFinancial)
             .reduce(MoneyValue.zero) { $0 + $1.amount }
     }
 
@@ -180,15 +177,12 @@ extension ProjectDetailContainer {
     }
 
     private func firstMissingReceiptRecord(snapshot: ProjectDetailSnapshot) -> ProjectFinancialRecord? {
-        snapshot.relatedFinancialRecords
-            .sorted { lhs, rhs in
+        ProjectFinancialMetrics.missingReceiptRecords(snapshot.relatedFinancialRecords, documents: snapshot.relatedDocuments)
+            .min { lhs, rhs in
                 if lhs.date == rhs.date {
                     return lhs.id.uuidString < rhs.id.uuidString
                 }
                 return lhs.date > rhs.date
-            }
-            .first { record in
-                record.requiresAttachment && linkedDocuments(for: record).isEmpty
             }
     }
 

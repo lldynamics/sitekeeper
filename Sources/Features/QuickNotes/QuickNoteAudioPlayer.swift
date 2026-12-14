@@ -6,13 +6,82 @@ enum QuickNoteAudioPlayerStyle {
     case inline
 }
 
+@MainActor
+final class QuickNoteAudioPlaybackCoordinator {
+    static let shared = QuickNoteAudioPlaybackCoordinator()
+
+    private var activePlayerID: UUID?
+    private var stopActiveHandler: (@MainActor () -> Void)?
+    private var stopActiveRecorderHandler: (@MainActor () -> Void)?
+    private var isSessionActive = false
+
+    private init() {}
+
+    func registerActiveRecorder(onStop: @escaping @MainActor () -> Void) {
+        stopActiveRecorderHandler = onStop
+    }
+
+    func clearActiveRecorder() {
+        stopActiveRecorderHandler = nil
+    }
+
+    func stopAllPlayback() {
+        guard let activePlayerID else { return }
+        let previousStop = stopActiveHandler
+        self.activePlayerID = nil
+        self.stopActiveHandler = nil
+        previousStop?()
+        if isSessionActive {
+            isSessionActive = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        _ = activePlayerID
+    }
+
+    @discardableResult
+    func beginPlayback(id: UUID, onStop: @escaping @MainActor () -> Void) -> Bool {
+        if let stopRecorder = stopActiveRecorderHandler {
+            stopActiveRecorderHandler = nil
+            stopRecorder()
+        }
+        if let activePlayerID, activePlayerID != id {
+            let previousStop = stopActiveHandler
+            self.activePlayerID = nil
+            self.stopActiveHandler = nil
+            previousStop?()
+        }
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
+            isSessionActive = true
+        } catch {
+            isSessionActive = false
+        }
+        activePlayerID = id
+        stopActiveHandler = onStop
+        return isSessionActive
+    }
+
+    func endPlayback(id: UUID) {
+        guard activePlayerID == id else { return }
+        activePlayerID = nil
+        stopActiveHandler = nil
+        guard isSessionActive else { return }
+        isSessionActive = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
+
 struct QuickNoteAudioPlayer: View {
     let url: URL
     var style: QuickNoteAudioPlayerStyle = .full
+    @State private var playerID = UUID()
     @State private var player: AVAudioPlayer?
     @State private var isPlaying = false
     @State private var currentTime: Double = 0
     @State private var duration: Double = 0
+    @State private var loadErrorMessage: String?
     @State private var timer: Timer?
 
     var body: some View {
@@ -25,6 +94,10 @@ struct QuickNoteAudioPlayer: View {
             }
         }
         .onAppear(perform: preparePlayer)
+        .onChange(of: url) { _, _ in
+            stopPlayback()
+            preparePlayer()
+        }
         .onDisappear(perform: stopPlayback)
     }
 
@@ -54,35 +127,47 @@ struct QuickNoteAudioPlayer: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.appProminent())
+            if let loadErrorMessage {
+                Text(loadErrorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
     private var inlinePlayer: some View {
-        HStack(spacing: 10) {
-            Button { togglePlay() } label: {
-                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(Color.appWarning, in: Circle())
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Button { togglePlay() } label: {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Color.appWarning, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    isPlaying
+                    ? AppLocalization.string("quick_note_attachment_pause_playback_button")
+                    : AppLocalization.string("quick_note_attachment_play_audio_button")
+                )
+
+                Slider(value: Binding(
+                    get: { currentTime },
+                    set: { seek(to: $0) }
+                ), in: 0...max(duration, 1))
+                .tint(.appWarning)
+
+                Text("\(formatTime(currentTime))/\(formatTime(duration))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 82, alignment: .trailing)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-                isPlaying
-                ? AppLocalization.string("quick_note_attachment_pause_playback_button")
-                : AppLocalization.string("quick_note_attachment_play_audio_button")
-            )
-
-            Slider(value: Binding(
-                get: { currentTime },
-                set: { seek(to: $0) }
-            ), in: 0...max(duration, 1))
-            .tint(.appWarning)
-
-            Text("\(formatTime(currentTime))/\(formatTime(duration))")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 82, alignment: .trailing)
+            if let loadErrorMessage {
+                Text(loadErrorMessage)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -92,10 +177,12 @@ struct QuickNoteAudioPlayer: View {
             let audioPlayer = try AVAudioPlayer(contentsOf: url)
             audioPlayer.prepareToPlay()
             player = audioPlayer
+            loadErrorMessage = nil
             duration = Self.safeTime(audioPlayer.duration)
             currentTime = min(Self.safeTime(audioPlayer.currentTime), duration)
         } catch {
             player = nil
+            loadErrorMessage = AppLocalization.string("无法加载该语音附件。")
         }
     }
 
@@ -106,11 +193,25 @@ struct QuickNoteAudioPlayer: View {
             player.pause()
             isPlaying = false
             stopTimer()
+            QuickNoteAudioPlaybackCoordinator.shared.endPlayback(id: playerID)
             return
         }
-        player.play()
+        QuickNoteAudioPlaybackCoordinator.shared.beginPlayback(id: playerID) {
+            pauseFromCoordinator()
+        }
+        guard player.play() else {
+            isPlaying = false
+            QuickNoteAudioPlaybackCoordinator.shared.endPlayback(id: playerID)
+            return
+        }
         isPlaying = true
         startTimer()
+    }
+
+    private func pauseFromCoordinator() {
+        player?.pause()
+        isPlaying = false
+        stopTimer()
     }
 
     private func seek(to value: Double) {
@@ -129,6 +230,7 @@ struct QuickNoteAudioPlayer: View {
                     isPlaying = false
                     currentTime = min(Self.safeTime(player.currentTime), duration)
                     stopTimer()
+                    QuickNoteAudioPlaybackCoordinator.shared.endPlayback(id: playerID)
                     if player.currentTime >= player.duration {
                         player.currentTime = 0
                         currentTime = 0
@@ -147,7 +249,11 @@ struct QuickNoteAudioPlayer: View {
         player?.stop()
         player = nil
         isPlaying = false
+        currentTime = 0
+        duration = 0
+        loadErrorMessage = nil
         stopTimer()
+        QuickNoteAudioPlaybackCoordinator.shared.endPlayback(id: playerID)
     }
 
     private func formatTime(_ seconds: Double) -> String {

@@ -2,15 +2,82 @@ import Foundation
 import UIKit
 import ImageIO
 import UniformTypeIdentifiers
+import CoreTransferable
+import PhotosUI
+import SwiftUI
 
 enum ImageDownsampleService {
+    private static let maximumSourceBytes: UInt64 = 64 * 1024 * 1024
+    private static let maximumSourcePixels: Int64 = 64_000_000
+
+    private struct PickerImage: Transferable {
+        let image: UIImage
+
+        static var transferRepresentation: some TransferRepresentation {
+            FileRepresentation(importedContentType: .image) { received in
+                guard let image = ImageDownsampleService.downsampledImage(at: received.file, maxPixelSize: 2_400) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                return PickerImage(image: image)
+            }
+        }
+    }
+
+    static func pickerImage(_ item: PhotosPickerItem) async -> UIImage? {
+        guard !Task.isCancelled,
+              let transfer = try? await item.loadTransferable(type: PickerImage.self),
+              !Task.isCancelled else { return nil }
+        return transfer.image
+    }
+
+    private static func sourceByteCountIsAllowed(_ url: URL) -> Bool {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        guard let size = try? file.seekToEnd() else { return false }
+        return (1...maximumSourceBytes).contains(size)
+    }
+
+    static func downsampledJPEGData(
+        at url: URL,
+        maxPixelSize: CGFloat,
+        compressionQuality: CGFloat
+    ) -> Data? {
+        let sourceOptions: CFDictionary = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard sourceByteCountIsAllowed(url),
+              let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
+            return nil
+        }
+        return downsampledJPEGData(
+            source: source,
+            maxPixelSize: maxPixelSize,
+            compressionQuality: compressionQuality
+        )
+    }
+
     static func downsampledJPEGData(
         _ data: Data,
         maxPixelSize: CGFloat,
         compressionQuality: CGFloat
     ) -> Data? {
+        let sourceOptions: CFDictionary = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard UInt64(data.count) <= maximumSourceBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
+            return nil
+        }
+        return downsampledJPEGData(
+            source: source,
+            maxPixelSize: maxPixelSize,
+            compressionQuality: compressionQuality
+        )
+    }
+
+    private static func downsampledJPEGData(
+        source: CGImageSource,
+        maxPixelSize: CGFloat,
+        compressionQuality: CGFloat
+    ) -> Data? {
         guard let image = downsampledCGImage(
-            data,
+            source: source,
             maxPixelSize: maxPixelSize,
             shouldCacheImmediately: false
         ) else {
@@ -80,7 +147,8 @@ enum ImageDownsampleService {
     static func downsampledImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
         guard maxPixelSize > 0 else { return nil }
         let sourceOptions: CFDictionary = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
+        guard sourceByteCountIsAllowed(url),
+              let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
             return nil
         }
         guard let image = downsampledCGImage(
@@ -125,7 +193,8 @@ enum ImageDownsampleService {
         shouldCacheImmediately: Bool
     ) -> CGImage? {
         let sourceOptions: CFDictionary = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
+        guard UInt64(data.count) <= maximumSourceBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
             return nil
         }
         return downsampledCGImage(
@@ -140,7 +209,11 @@ enum ImageDownsampleService {
         maxPixelSize: CGFloat,
         shouldCacheImmediately: Bool
     ) -> CGImage? {
-        guard maxPixelSize > 0 else { return nil }
+        guard maxPixelSize.isFinite, maxPixelSize >= 1,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value,
+              width > 0, height > 0, width <= maximumSourcePixels / height else { return nil }
         let thumbnailOptions: CFDictionary = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

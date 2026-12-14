@@ -202,13 +202,19 @@ final class FinanceStore {
 
         for (materialKey, groupItems) in keyedGroups {
             let detailKey = materialPriceSpikeDetailKey(projectId: projectId, materialKey: materialKey)
-            let records = groupItems.sorted { lhs, rhs in
-                compareMaterialPurchaseDate(lhs.arrivalDate, rhs.arrivalDate) == .orderedDescending
+            let datedRecords = groupItems.enumerated().compactMap { offset, item -> (offset: Int, date: Date, item: MaterialItem)? in
+                guard let date = Formatters.parseDateOrDateTime(item.arrivalDate) else { return nil }
+                return (offset: offset, date: date, item: item)
+            }.sorted { lhs, rhs in
+                if lhs.date != rhs.date {
+                    return lhs.date > rhs.date
+                }
+                return lhs.offset > rhs.offset
             }
-            guard records.count >= 2 else { continue }
+            guard datedRecords.count >= 2 else { continue }
 
-            let latestRecord = records[0]
-            let previousRecord = records[1]
+            let latestRecord = datedRecords[0].item
+            let previousRecord = datedRecords[1].item
             let latest = latestRecord.unitPrice
             let previous = previousRecord.unitPrice
             guard previous > 0 else { continue }
@@ -286,12 +292,11 @@ final class FinanceStore {
     }
 
     private static func materialPriceKey(for item: MaterialItem) -> String {
-        [
-            item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            item.specification.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            item.unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        ]
-            .joined(separator: "|")
+        MaterialIdentity.key(
+            name: item.name,
+            specification: item.specification,
+            unit: item.unit
+        )
     }
 
     private static func compareMaterialPurchaseDate(_ lhs: BusinessDateValue, _ rhs: BusinessDateValue) -> ComparisonResult {

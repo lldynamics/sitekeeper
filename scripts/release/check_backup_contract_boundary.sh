@@ -79,6 +79,7 @@ require_pattern "Drawing availability default test" "Tests/DrawingFileAvailabili
 require_pattern "ReportBuilder drawing status export test" "Tests/ReportBuilderTests.swift" "file_availability_status_key"
 
 require_pattern "Android backup contract sync rule" "docs/android-port-roadmap.md" 'When `BackupSnapshot.currentSchemaVersion`, manifest rules, or backup paths change'
+require_pattern "Android backup metadata path" "docs/android-port-roadmap.md" 'data/backup.json'
 require_pattern "Android drawing metadata collection" "docs/android-port-roadmap.md" '| `projectDrawings` | `ProjectDrawing` | Room table + file storage |'
 require_pattern "Android drawing file collection" "docs/android-port-roadmap.md" '| `drawingFiles` | `DrawingBackupFile` | backup package only |'
 require_pattern "Android ProjectDrawing availability field" "docs/android-port-roadmap.md" '`fileAvailabilityStatus`'

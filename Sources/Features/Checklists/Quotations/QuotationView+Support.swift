@@ -69,6 +69,10 @@ extension QuotationView {
         if formUnit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             messages.append(AppLocalization.string("请填写报价单位"))
         }
+        if !InputValidator.validate(formDiscount, kind: .discountRate, requirement: .requiredNonNegative).isValid
+            || !discountRateIsWithinBounds(formDiscount) {
+            messages.append(AppLocalization.string("折扣率需在 0 到 100 之间"))
+        }
         return messages
     }
 

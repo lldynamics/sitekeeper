@@ -44,6 +44,9 @@ enum CalculatorResultCopy {
     }
 
     static func ampacityCheck(ampacity: Double, loadCurrent: Double) -> String {
+        guard ampacity > 0 else {
+            return calculatorLoc("非预设截面，请按电缆手册核对载流量。")
+        }
         let ampacityText = CalculatorFormatting.amperes(ampacity, digits: 0)
         if loadCurrent <= ampacity {
             return calculatorLocFormat("载流量 %@，满足校核。", ampacityText)
@@ -51,8 +54,10 @@ enum CalculatorResultCopy {
         return calculatorLocFormat("载流量 %@，当前电流已偏大。", ampacityText)
     }
 
-    static func voltageDropFormula() -> String {
-        calculatorLoc("ΔU = I × (ρ × 有效长度 ÷ 截面积)；压降率 = (ΔU ÷ 额定电压) × 100%。")
+    static func voltageDropFormula(isThreePhase: Bool = false) -> String {
+        isThreePhase
+            ? calculatorLoc("ΔU = √3 × I × (ρ × 单程长度 ÷ 截面积)；压降率 = (ΔU ÷ 额定电压) × 100%。")
+            : calculatorLoc("ΔU = I × (ρ × 有效长度 ÷ 截面积)；压降率 = (ΔU ÷ 额定电压) × 100%。")
     }
 
     static func voltageDropHeadline(percent: Double) -> String {
@@ -403,17 +408,23 @@ enum CalculatorHistoryCopy {
         length: String,
         width: String,
         thickness: String,
+        waste: String,
         grade: String
     ) -> String {
-        calculatorLocFormat("%@×%@ m, %@ cm, %@", length, width, thickness, grade)
+        calculatorLocFormat("%@×%@ m, %@ cm, 损耗 %@%%, %@", length, width, thickness, waste, grade)
     }
 
     static func volumeResult(prefix: String, value: Double) -> String {
         calculatorLocFormat("%@ %@", prefix, CalculatorFormatting.cubicMeters(value))
     }
 
-    static func wallHeightInput(_ height: String) -> String {
-        calculatorLocFormat("层高 %@", CalculatorFormatting.valueWithUnitString(height, unit: "m"))
+    static func wallAreaInput(perimeter: Double, height: String, deduction: Double) -> String {
+        calculatorLocFormat(
+            "周长 %@, 层高 %@, 扣除 %@",
+            CalculatorFormatting.meters(perimeter, digits: 2),
+            CalculatorFormatting.valueWithUnitString(height, unit: "m"),
+            CalculatorFormatting.squareMeters(deduction)
+        )
     }
 
     static func areaResult(prefix: String, value: Double) -> String {

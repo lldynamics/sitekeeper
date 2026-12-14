@@ -79,7 +79,15 @@ struct RootPadNavigationShell: View {
     }
 
     private var moduleSelection: Binding<Tab?> {
-        Binding(get: { selectedTab }, set: { if let tab = $0 { selectedTab = tab } })
+        Binding(
+            get: { selectedTab },
+            set: {
+                if let tab = $0 {
+                    selectedTab = tab
+                    compactColumn = tab == .records ? .content : .detail
+                }
+            }
+        )
     }
 
     @ViewBuilder

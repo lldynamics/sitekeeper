@@ -5,7 +5,6 @@ struct RepositoryStockPageView: View {
     let projectID: UUID
     @State private var page: RepositoryStockPageModel
     @State private var searchText = ""
-    @Environment(\.scenePhase) private var scenePhase
 
     init(session: RepositoryWorkspaceSession, projectID: UUID) {
         self.session = session
@@ -39,11 +38,9 @@ struct RepositoryStockPageView: View {
         .navigationTitle(AppLocalization.string("副本库存汇总"))
         .safeAreaInset(edge: .bottom) { navigation }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索库存材料、规格或单位"))
-        .task(id: query) { await page.reset(to: query) }
-        .onChange(of: session.changeID) { _, _ in Task { await page.reset(to: query) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await page.reset(to: query) } } }
-        .refreshable { await page.reset(to: query) }
-        .onDisappear { page.cancel() }
+        .repositoryPageRefresh(query: query, changeID: session.changeID, cancel: page.cancel) {
+            await page.reset(to: $0)
+        }
     }
 
     private var navigation: some View {

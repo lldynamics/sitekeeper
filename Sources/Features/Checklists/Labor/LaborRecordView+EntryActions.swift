@@ -183,7 +183,7 @@ extension LaborRecordView {
             date: .day(CalendarDay(date: newDate)),
             workers: NumericInputSupport.quantity(NumericInputSupport.normalizedStorageText(newWorkers, kind: .quantity)),
             hours: NumericInputSupport.quantity(NumericInputSupport.normalizedStorageText(newDays, kind: .days)),
-            workloadUnit: .workday,
+            workloadUnit: newWorkloadUnit,
             unitRate: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newUnitRate, kind: .laborRate)),
             workType: newWorkType,
             teamName: newTeamName,
@@ -200,6 +200,7 @@ extension LaborRecordView {
         operationNotice = .info(AppLocalization.string("已新增人工记录"))
         newWorkers = ""
         newDays = ""
+        newWorkloadUnit = .workday
         newUnitRate = ""
         newWorkType = ""
         newTeamName = ""

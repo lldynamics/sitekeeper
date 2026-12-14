@@ -216,7 +216,7 @@ private struct LinearCuttingVisualizerBar: View {
 
     private var utilizationPercentage: Double {
         guard plan.stockLength > 0 else { return 0 }
-        let used = plan.stockLength - bar.remaining
+        let used = bar.pieceLengths.reduce(Int64.zero, +)
         return min(100, max(0, Double(used) / Double(plan.stockLength) * 100))
     }
 
@@ -250,43 +250,46 @@ private struct LinearCuttingVisualizerBar: View {
 
             // 比例条状排料示意
             GeometryReader { geometry in
-                let totalWidth = geometry.size.width
-                HStack(spacing: 1.5) {
-                    ForEach(visualPieces) { item in
-                        let piece = item.piece
-                        let ratio = plan.stockLength > 0 ? CGFloat(piece) / CGFloat(plan.stockLength) : 0
-                        let blockWidth = max(24, totalWidth * ratio - 2)
-                        let pieceColor = colorFor(length: piece)
+                let totalWidth = max(geometry.size.width, 1)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 1.5) {
+                        ForEach(visualPieces) { item in
+                            let piece = item.piece
+                            let ratio = plan.stockLength > 0 ? CGFloat(piece) / CGFloat(plan.stockLength) : 0
+                            let blockWidth = max(24, totalWidth * ratio - 2)
+                            let pieceColor = colorFor(length: piece)
 
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(pieceColor.opacity(0.85))
-                            Text(plan.unit.formatted(piece))
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                                .padding(.horizontal, 2)
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(pieceColor.opacity(0.85))
+                                Text(plan.unit.formatted(piece))
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .padding(.horizontal, 2)
+                            }
+                            .frame(width: blockWidth, height: 26)
                         }
-                        .frame(width: blockWidth, height: 26)
-                    }
 
-                    // 余料部分
-                    if bar.remaining > 0 {
-                        let remainRatio = plan.stockLength > 0 ? CGFloat(bar.remaining) / CGFloat(plan.stockLength) : 0
-                        let remainWidth = max(20, totalWidth * remainRatio)
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color(uiColor: .tertiarySystemFill))
-                            Text(String(format: calculatorLoc("余%@"), plan.unit.formatted(bar.remaining)))
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.6)
-                                .padding(.horizontal, 2)
+                        // 余料部分
+                        if bar.remaining > 0 {
+                            let remainRatio = plan.stockLength > 0 ? CGFloat(bar.remaining) / CGFloat(plan.stockLength) : 0
+                            let remainWidth = max(20, totalWidth * remainRatio)
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color(uiColor: .tertiarySystemFill))
+                                Text(String(format: calculatorLoc("余%@"), plan.unit.formatted(bar.remaining)))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.6)
+                                    .padding(.horizontal, 2)
+                            }
+                            .frame(minWidth: remainWidth, maxHeight: 26)
                         }
-                        .frame(minWidth: remainWidth, maxHeight: 26)
                     }
+                    .frame(minWidth: totalWidth, alignment: .leading)
                 }
             }
             .frame(height: 26)

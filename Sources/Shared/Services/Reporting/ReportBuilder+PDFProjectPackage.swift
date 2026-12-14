@@ -226,6 +226,11 @@ extension ReportBuilder {
             ]
             checklistY = drawPDFTableHeader(columns: checklistColumns, startX: margin, y: checklistY + 8, height: 24)
             for item in documentChecklist.items {
+                if checklistY > page.height - 64 {
+                    context.beginPage()
+                    checklistY = 48
+                    checklistY = drawPDFTableHeader(columns: checklistColumns, startX: margin, y: checklistY, height: 24)
+                }
                 checklistY = drawPDFTableRow(
                     values: [
                         item.category.displayName,
@@ -288,9 +293,17 @@ extension ReportBuilder {
                 contactY = drawPDFText(loc("暂无联系人"), at: CGPoint(x: margin, y: contactY + 8), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 12))
             } else {
                 for contact in contacts.prefix(18) {
+                    if contactY > page.height - 54 {
+                        context.beginPage()
+                        contactY = 48
+                    }
                     let line = "\(contact.name)  \(contact.roleDisplayName)  \(contact.company)  \(contact.phone)"
                     contactY = drawPDFText(line, at: CGPoint(x: margin, y: contactY + 6), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 11))
                 }
+            }
+            if contactY > page.height - 96 {
+                context.beginPage()
+                contactY = 48
             }
             contactY = drawPDFText(loc("随手记"), at: CGPoint(x: margin, y: contactY + 20), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
             if quickNotes.isEmpty {

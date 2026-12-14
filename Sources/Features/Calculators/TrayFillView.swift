@@ -3,7 +3,7 @@ import SwiftUI
 struct TrayFillView: View {
     @State private var trayW = "200"
     @State private var trayH = "100"
-    @State private var cablesDraft = ""
+    @AppStorage(UserPreferenceKeys.trayFillCableDraft) private var cablesDraft = ""
     @State private var cables: [CableEntry] = [CableEntry(odia: 12, count: 5), CableEntry(odia: 18, count: 3)]
     @State private var showAdd = false
     @State private var newDia = ""
@@ -101,6 +101,11 @@ struct TrayFillView: View {
                    d > 0, c > 0 {
                     cables.append(CableEntry(odia: d, count: c))
                     persistCableDraft()
+                    if resultModel?.primaryStatus == .fail {
+                        resultModel = nil
+                    }
+                } else {
+                    presentError(calculatorLoc("请输入大于 0 的电缆外径和整数根数。"))
                 }
                 newDia = ""
                 newCount = ""
@@ -113,6 +118,10 @@ struct TrayFillView: View {
         guard let w = trayWidthValidation.doubleValue,
               let h = trayHeightValidation.doubleValue else {
             resultModel = nil
+            return
+        }
+        guard !cables.isEmpty else {
+            presentError(calculatorLoc("请至少添加一种电缆规格。"))
             return
         }
         let trayArea = w * h
@@ -128,8 +137,14 @@ struct TrayFillView: View {
                 return
             }
         }
+        let maxCableDiameter = cables.map(\.odia).max() ?? 0
         let fillRate: Double
-        switch EngineeringCalculations.trayFillRateValidated(width: w, height: h, cableArea: cableArea) {
+        switch EngineeringCalculations.trayFillRateValidated(
+            width: w,
+            height: h,
+            cableArea: cableArea,
+            maxCableDiameter: maxCableDiameter
+        ) {
         case .success(let rate):
             fillRate = rate
         case .failure(let error):
@@ -137,7 +152,10 @@ struct TrayFillView: View {
             return
         }
         let rate = fillRate * 100
-        let recommended = EngineeringCalculations.recommendedTraySize(cableArea: cableArea)
+        let recommended = EngineeringCalculations.recommendedTraySize(
+            cableArea: cableArea,
+            maxCableDiameter: maxCableDiameter
+        )
         let pass = rate <= 40
         resultModel = .singleSection(
             headline: CalculatorResultCopy.trayFillHeadline(rate: rate),
@@ -202,7 +220,6 @@ struct TrayFillView: View {
         }
         do {
             let decoded = try JSONDecoder().decode([CableEntry].self, from: data)
-            guard !decoded.isEmpty else { return }
             cables = decoded
         } catch {
             StorageIssueLog.recordEvent(

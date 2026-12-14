@@ -52,7 +52,7 @@ extension MaterialLibraryLogicHelpers {
         guard let targetDraftID,
               let draftIndex = mutableDrafts.firstIndex(where: { $0.id == targetDraftID }) else {
             return .failure(
-                message: "未找到可用材料单，请切换到“新建材料单”后重试",
+                message: AppLocalization.string("未找到可用材料单，请切换到“新建材料单”后重试"),
                 nextPendingTargetMode: .create,
                 nextPendingDraftID: nil
             )

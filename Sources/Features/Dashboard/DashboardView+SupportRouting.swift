@@ -92,7 +92,8 @@ extension DashboardView {
                 date: item.date,
                 subtitle: DashboardSubtitleBuilder.labor(
                     workers: "\(item.workers)",
-                    hours: "\(item.hours)"
+                    hours: "\(item.hours)",
+                    unitSuffix: item.workloadUnit.displayName
                 )
             )
         }

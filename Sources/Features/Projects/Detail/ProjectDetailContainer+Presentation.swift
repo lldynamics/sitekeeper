@@ -118,23 +118,74 @@ extension ProjectDetailContainer {
             },
             onSaveDrawing: saveDrawing(_:),
             onDeleteDrawing: deleteDrawing(_:),
-            onPreviewDrawing: previewDrawing(_:),
+            onPreviewDrawing: { target in
+                let hadEditing = assetState.editingDrawing != nil
+                let hadTimeline = assetState.timelineContext != nil
+                assetState.editingDrawing = nil
+                assetState.timelineContext = nil
+                if hadEditing || hadTimeline {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        previewDrawing(target)
+                    }
+                } else {
+                    previewDrawing(target)
+                }
+            },
             onSaveDocument: saveDocumentEdit(_:),
             onDeleteDocument: deleteDocument(_:),
-            onPreviewDocument: previewDocument(_:),
+            onPreviewDocument: { target in
+                let hadEditing = assetState.editingDocument != nil
+                assetState.editingDocument = nil
+                if hadEditing {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        previewDocument(target)
+                    }
+                } else {
+                    previewDocument(target)
+                }
+            },
             onSaveContact: saveContact(_:),
             onDeleteContact: deleteContact(_:),
             onSaveFinancialRecord: saveFinancialRecord,
             onDeleteFinancialRecord: requestDeleteFinancialRecord(_:),
             onScanFinancialRecord: { target in
-                assetState.scanTarget = scanTarget(for: target)
+                let hadEditing = financeState.editingFinancialRecord != nil
+                financeState.editingFinancialRecord = nil
+                if hadEditing {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        assetState.scanTarget = scanTarget(for: target)
+                    }
+                } else {
+                    assetState.scanTarget = scanTarget(for: target)
+                }
             },
             onManageAttachments: { target in
-                financeState.attachmentManagingRecord = target
+                let hadEditing = financeState.editingFinancialRecord != nil
+                financeState.editingFinancialRecord = nil
+                if hadEditing {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        financeState.attachmentManagingRecord = target
+                    }
+                } else {
+                    financeState.attachmentManagingRecord = target
+                }
             },
             onSetDrawingCurrentVersion: setDrawingAsCurrentVersion(_:),
             onEditDrawingFromTimeline: { drawing in
-                assetState.editingDrawing = drawing
+                let hadTimeline = assetState.timelineContext != nil
+                assetState.timelineContext = nil
+                if hadTimeline {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        assetState.editingDrawing = drawing
+                    }
+                } else {
+                    assetState.editingDrawing = drawing
+                }
             }
         )
     }

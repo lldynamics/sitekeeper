@@ -377,7 +377,7 @@ enum ProjectDocumentDeliveryInspectionExport {
             func draw(
                 _ text: String,
                 font: UIFont,
-                color: UIColor = .label,
+                color: UIColor = .black,
                 indent: CGFloat = 0,
                 spacingAfter: CGFloat = 6
             ) {
@@ -418,7 +418,7 @@ enum ProjectDocumentDeliveryInspectionExport {
                     Int64(issueCount)
                 ),
                 font: .systemFont(ofSize: 10),
-                color: .secondaryLabel,
+                color: .darkGray,
                 spacingAfter: 14
             )
 
@@ -426,14 +426,14 @@ enum ProjectDocumentDeliveryInspectionExport {
                 draw(
                     inspection.project.name,
                     font: .boldSystemFont(ofSize: 14),
-                    color: inspection.isReadyForDelivery ? .systemGreen : .label,
+                    color: inspection.isReadyForDelivery ? .systemGreen : .black,
                     spacingAfter: 4
                 )
                 for row in rows(for: inspection) {
                     let line = "\(row.issueTitle) · \(row.itemTitle) · \(row.status)"
                     draw(line, font: .systemFont(ofSize: 11), indent: 12, spacingAfter: 3)
                     if !row.detail.isEmpty {
-                        draw(row.detail, font: .systemFont(ofSize: 9), color: .secondaryLabel, indent: 24, spacingAfter: 5)
+                        draw(row.detail, font: .systemFont(ofSize: 9), color: .darkGray, indent: 24, spacingAfter: 5)
                     }
                 }
                 y += 8

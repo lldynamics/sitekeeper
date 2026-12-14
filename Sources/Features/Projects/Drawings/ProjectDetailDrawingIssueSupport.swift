@@ -66,6 +66,11 @@ struct DrawingLinkedDocumentLabel: View {
 
 struct DrawingIssueTodoLabel: View {
     let todo: SiteTodo
+    var onLocateInCAD: ((CADIssuePin) -> Void)?
+
+    private var cadPin: CADIssuePin? {
+        CADIssuePinCodec.makePins(from: [todo]).first
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -101,6 +106,16 @@ struct DrawingIssueTodoLabel: View {
                 .font(.caption2)
                 .foregroundStyle(Color.appDoc)
             }
+            if let cadPin, let onLocateInCAD {
+                Button {
+                    onLocateInCAD(cadPin)
+                } label: {
+                    Label(AppLocalization.string("cad_locate_on_drawing"), systemImage: "scope")
+                        .font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
         }
         .padding(.vertical, 2)
     }
@@ -126,6 +141,7 @@ struct ProjectDrawingIssueSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     let drawing: ProjectDrawing
+    var existingIssuePins: [CADIssuePin] = []
     let onCreate: (SiteTodo) async throws -> Void
 
     @State private var descriptionText = ""
@@ -151,9 +167,22 @@ struct ProjectDrawingIssueSheet: View {
     var body: some View {
         NavigationStack {
             AppReviewWorkspace(primaryTitle: AppLocalization.string("图纸"), secondaryTitle: AppLocalization.string("记录问题"), initialPane: .secondary) {
-                DrawingIssueReferencePane(drawing: drawing) { page in
-                    layerOrPage = String(format: AppLocalization.string("第 %lld 页"), Int64(page))
-                }
+                DrawingIssueReferencePane(
+                    drawing: drawing,
+                    issuePins: existingIssuePins,
+                    onReferencePage: { page in
+                        layerOrPage = String(format: AppLocalization.string("第 %lld 页"), Int64(page))
+                    },
+                    onPickCADLocation: { picked in
+                        issueLocation = picked.formattedLocationText
+                        if !picked.formattedLayerOrPageText.isEmpty {
+                            layerOrPage = picked.formattedLayerOrPageText
+                        }
+                    },
+                    onReferenceMeasurement: { result in
+                        measurementResult = result
+                    }
+                )
             } secondary: {
                 issueForm
             }

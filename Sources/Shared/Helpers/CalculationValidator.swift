@@ -9,23 +9,36 @@ enum CalculationError: LocalizedError, Equatable {
     case countOutOfRange(field: String, min: Int, max: Int)
 
     var userMessage: String {
+        let localizedName = AppLocalization.string(fieldName)
         switch self {
-        case .invalidNumber(let field):
-            return "\(field) 不是有效数字"
-        case .notFinite(let field):
-            return "\(field) 数值异常，请检查输入"
-        case .mustBeNonNegative(let field):
-            return "\(field) 不能小于 0"
-        case .mustBeGreaterThanZero(let field):
-            return "\(field) 必须大于 0"
-        case .outOfRange(let field, let min, let max):
-            return "\(field) 超出范围（\(Self.display(min)) - \(Self.display(max))）"
-        case .countOutOfRange(let field, let min, let max):
-            return "\(field) 超出范围（\(min) - \(max)）"
+        case .invalidNumber:
+            return String(format: AppLocalization.string("%@ 不是有效数字"), localizedName)
+        case .notFinite:
+            return String(format: AppLocalization.string("%@ 数值异常，请检查输入"), localizedName)
+        case .mustBeNonNegative:
+            return String(format: AppLocalization.string("%@ 不能小于 0"), localizedName)
+        case .mustBeGreaterThanZero:
+            return String(format: AppLocalization.string("%@ 必须大于 0"), localizedName)
+        case .outOfRange(_, let min, let max):
+            return String(format: AppLocalization.string("%@ 超出范围（%@ - %@）"), localizedName, Self.display(min), Self.display(max))
+        case .countOutOfRange(_, let min, let max):
+            return String(format: AppLocalization.string("%@ 超出范围（%@ - %@）"), localizedName, String(min), String(max))
         }
     }
 
     var errorDescription: String? { userMessage }
+
+    private var fieldName: String {
+        switch self {
+        case .invalidNumber(let field),
+             .notFinite(let field),
+             .mustBeNonNegative(let field),
+             .mustBeGreaterThanZero(let field),
+             .outOfRange(let field, _, _),
+             .countOutOfRange(let field, _, _):
+            return field
+        }
+    }
 
     private static func display(_ value: Double) -> String {
         if value.truncatingRemainder(dividingBy: 1) == 0 {
@@ -78,3 +91,9 @@ enum CalculationValidator {
         return .success(value)
     }
 }
+
+#if !canImport(UIKit)
+private enum AppLocalization {
+    static func string(_ key: String) -> String { key }
+}
+#endif

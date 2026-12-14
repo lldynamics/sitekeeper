@@ -4,13 +4,32 @@ import WidgetKit
 #endif
 
 extension DataStore {
+    private static let lastWidgetSemanticKey = "sitekeeper.widget.lastSemanticPayload"
+
     func publishWidgetData() {
         guard loadState == .ready else { return }
         guard let defaults = UserDefaults(suiteName: WidgetSharedDefaults.suiteName) else { return }
         let widgetData = makeWidgetExportData()
+        let semanticSnapshot = WidgetExportData(
+            projects: widgetData.projects,
+            activeProjectCount: widgetData.activeProjectCount,
+            pendingTodos: widgetData.pendingTodos,
+            materialStockCount: widgetData.materialStockCount,
+            lowStockCount: widgetData.lowStockCount,
+            missingReceiptCount: widgetData.missingReceiptCount,
+            priceSpikeCount: widgetData.priceSpikeCount,
+            backupOverdueCount: widgetData.backupOverdueCount,
+            backupLastSuccessAt: widgetData.backupLastSuccessAt,
+            backupReminderDays: widgetData.backupReminderDays,
+            lastUpdatedAt: 0
+        )
         let data: Data
+        let semanticData: Data?
         do {
             data = try JSONEncoder().encode(widgetData)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            semanticData = try? encoder.encode(semanticSnapshot)
         } catch {
             Self.recordIssue(
                 "datastore.widget_payload_encode_failed",
@@ -19,9 +38,15 @@ extension DataStore {
             )
             return
         }
+        let previousSemanticData = defaults.data(forKey: Self.lastWidgetSemanticKey)
         defaults.set(data, forKey: WidgetSharedDefaults.dataKey)
         defaults.set(widgetData.lastUpdatedAt, forKey: WidgetSharedDefaults.updatedAtKey)
-        reloadWidgetTimelines()
+        if semanticData == nil || semanticData != previousSemanticData {
+            if let semanticData {
+                defaults.set(semanticData, forKey: Self.lastWidgetSemanticKey)
+            }
+            reloadWidgetTimelines()
+        }
     }
 
     private func makeWidgetExportData() -> WidgetExportData {
@@ -39,11 +64,21 @@ extension DataStore {
         let activeFinancialRecords = projectFinancialRecords.filter {
             activeProjectIDs.contains($0.projectId) && $0.normalizedStatus == .active
         }
-        let financialIDsLinkedFromDocuments = Set(projectDocuments.compactMap(\.linkedFinancialRecordId))
+        let documentProjectIDs = Dictionary(
+            projectDocuments.map { ($0.id, $0.projectId) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let financialLinksByProject = Dictionary(
+            grouping: projectDocuments.compactMap { document -> (UUID, UUID)? in
+                guard let linkedID = document.linkedFinancialRecordId else { return nil }
+                return (document.projectId, linkedID)
+            },
+            by: \.0
+        ).mapValues { Set($0.map(\.1)) }
         let missingReceiptCount = activeFinancialRecords.filter { record in
             guard record.requiresAttachment else { return false }
-            let linkedByRecord = !record.linkedDocumentIds.isEmpty
-            let linkedByDocument = financialIDsLinkedFromDocuments.contains(record.id)
+            let linkedByRecord = record.linkedDocumentIds.contains { documentProjectIDs[$0] == record.projectId }
+            let linkedByDocument = financialLinksByProject[record.projectId]?.contains(record.id) ?? false
             return !(linkedByRecord || linkedByDocument)
         }.count
         let priceSpikeCount = activeProjects.reduce(0) { count, project in
@@ -62,8 +97,10 @@ extension DataStore {
                     isActive: true
                 )
             },
-            todos: siteTodos.map { WidgetBuilderTodoInput(projectId: $0.projectId, isDone: $0.isDone, dueDate: $0.dueDate.storageText) },
-            tasks: progressTasks.map { WidgetBuilderTaskInput(projectId: $0.projectId, completion: $0.completion) },
+            todos: siteTodos
+                .filter { $0.projectId.map(activeProjectIDs.contains) ?? true }
+                .map { WidgetBuilderTodoInput(projectId: $0.projectId, isDone: $0.isDone, dueDate: $0.dueDate.storageText) },
+            tasks: progressTasks.map { WidgetBuilderTaskInput(projectId: $0.projectId, completion: $0.clampedCompletion) },
             stockLines: stockLines.map { WidgetBuilderStockInput(quantity: $0.quantity.decimal) },
             missingReceiptCount: missingReceiptCount,
             priceSpikeCount: priceSpikeCount,
@@ -74,6 +111,7 @@ extension DataStore {
     }
 
     private func widgetBackupOverdueCount(latestBackupDate: Date?, reminderDays: Int) -> Int {
+        guard reminderDays > 0 else { return 0 }
         guard let latestBackupDate else { return 1 }
         let calendar = Calendar.current
         let start = calendar.startOfDay(for: latestBackupDate)

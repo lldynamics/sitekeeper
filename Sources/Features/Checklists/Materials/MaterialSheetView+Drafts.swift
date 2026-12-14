@@ -149,6 +149,7 @@ extension MaterialSheetView {
     func ensureDraftSelection() {
         if activeMaterialSheetDrafts.isEmpty {
             selectedDraftID = nil
+            loadedDraftID = nil
             isApplyingDraftState = true
             sheetItems = []
             exportProjectName = ""
@@ -163,9 +164,13 @@ extension MaterialSheetView {
             currentSelectedDraftID: selectedDraftID,
             activeDraftIDs: activeMaterialSheetDraftIDs
         )
+        if loadedDraftID != selectedDraftID {
+            loadSelectedDraftIntoEditor()
+        }
     }
 
     func loadSelectedDraftIntoEditor() {
+        loadedDraftID = selectedDraftID
         guard let selectedDraft else { return }
         let editorState = MaterialSheetLogicHelpers.draftEditorState(
             draft: selectedDraft,

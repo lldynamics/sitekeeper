@@ -245,14 +245,9 @@ struct ProjectFinancialAttachmentSheet: View {
     }
 
     private func importPhotoLibraryItem(_ item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self) else {
-            await MainActor.run {
-                selectedPhotoItem = nil
-            }
-            return
-        }
+        let image = await ImageDownsampleService.pickerImage(item)
         await MainActor.run {
-            if let image = UIImage(data: data) {
+            if let image {
                 onImportImage(image, AppLocalization.string("来源: 相册"))
             }
             selectedPhotoItem = nil
@@ -352,7 +347,7 @@ private struct ProjectDocumentPDFThumbnail: View {
 
     private func loadThumbnail() async {
         thumbnail = nil
-        guard let data = await ProjectDocumentStorage.dataAsync(for: document.fileName) else { return }
+        guard let url = try? ProjectDocumentStorage.validatedFileURL(for: document.fileName) else { return }
         let fileType = document.fileType.lowercased()
         let loaded: UIImage?
         do {
@@ -365,10 +360,10 @@ private struct ProjectDocumentPDFThumbnail: View {
                     details: ["file_name": document.fileName]
                 )
             ) {
-                if fileType != "pdf", let image = UIImage(data: data) {
-                    return image
+                if fileType != "pdf" {
+                    return ImageDownsampleService.downsampledImage(at: url, maxPixelSize: 216)
                 }
-                guard let pdf = PDFDocument(data: data),
+                guard let pdf = PDFDocument(url: url),
                       let page = pdf.page(at: 0) else { return nil }
                 return page.thumbnail(of: CGSize(width: 88, height: 108), for: .cropBox)
             }

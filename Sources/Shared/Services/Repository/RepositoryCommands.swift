@@ -79,11 +79,23 @@ actor JSONSnapshotRepository: BusinessRepository {
     func page(_ query: RepositoryQuery, after: RepositoryCursor?, limit: Int) throws -> RepositoryPage {
         try RepositoryContract.checkPage(query, cursor: after, limit: limit, revision: currentRevision)
         let rows = (dataset.records[query.collection] ?? []).filter { row in
-            row.matches(query) && (after.map {
-                query.order == .oldestFirst ? (row.sortKey, row.id) > ($0.sortKey, $0.id) : (row.sortKey, row.id) < ($0.sortKey, $0.id)
+            row.matches(query) && (after.map { cursor in
+                if query.order == .oldestFirst {
+                    if row.sortKey != cursor.sortKey { return cursor.sortKey.utf8.lexicographicallyPrecedes(row.sortKey.utf8) }
+                    return cursor.id.utf8.lexicographicallyPrecedes(row.id.utf8)
+                } else {
+                    if row.sortKey != cursor.sortKey { return row.sortKey.utf8.lexicographicallyPrecedes(cursor.sortKey.utf8) }
+                    return row.id.utf8.lexicographicallyPrecedes(cursor.id.utf8)
+                }
             } ?? true)
-        }.sorted {
-            query.order == .oldestFirst ? ($0.sortKey, $0.id) < ($1.sortKey, $1.id) : ($0.sortKey, $0.id) > ($1.sortKey, $1.id)
+        }.sorted { lhs, rhs in
+            if query.order == .oldestFirst {
+                if lhs.sortKey != rhs.sortKey { return lhs.sortKey.utf8.lexicographicallyPrecedes(rhs.sortKey.utf8) }
+                return lhs.id.utf8.lexicographicallyPrecedes(rhs.id.utf8)
+            } else {
+                if lhs.sortKey != rhs.sortKey { return rhs.sortKey.utf8.lexicographicallyPrecedes(lhs.sortKey.utf8) }
+                return rhs.id.utf8.lexicographicallyPrecedes(lhs.id.utf8)
+            }
         }
         let selected = Array(rows.prefix(limit))
         let next = rows.count > limit ? selected.last.map {

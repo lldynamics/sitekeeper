@@ -235,8 +235,7 @@ struct BookCounterpartyDetailView: View {
     }
 
     private func isUnsettled(_ record: ProjectFinancialRecord) -> Bool {
-        record.normalizedStatus == .active
-            && !record.dueDate.isEmpty
+        record.isUnsettledFinancial
     }
 
     private func isMissingReceipt(_ record: ProjectFinancialRecord) -> Bool {

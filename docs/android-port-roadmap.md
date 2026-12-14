@@ -1,109 +1,127 @@
 # Android Port Roadmap
 
-This document defines the cross-repository Android route for the current iOS-first Sitekeeper app. The iOS repository remains the source of truth for product behavior and backup contracts; the Android implementation lives in a standalone repository.
+This document defines the in-repository Android architecture and cross-platform alignment plan for Sitekeeper. The iOS codebase (`Sources/`) remains the source of truth for product behavior and backup compatibility; the native Android client and shared cross-platform specifications live in the same repository under `android/` and `contracts/`.
 
 ## Decision
 
-- Build and maintain the native Android client in a standalone Android repository.
-- Use Kotlin, Jetpack Compose, Material 3, Room, DataStore, WorkManager, CameraX, and Android's file picker/storage APIs.
-- Reuse product concepts, workflows, model names, and backup/import formats. Do not attempt SwiftUI source-level reuse.
-- Treat the current iOS backup ZIP contract as the exchange contract: `manifest.json` plus the flat `BackupSnapshot` metadata at `metadata.json`.
-- Keep Android contract fixtures, Kotlin models, and Gradle verification in the standalone Android repository; keep iOS contract changes and compatibility tests in this repository.
-- Keep CAD viewing out of the Android MVP. Store and preview supported files first; evaluate DWG rendering separately.
+- Build and maintain the native Android client **in-repo under `android/`**, sharing canonical contracts and fixtures under **`contracts/`**.
+- Target **Overseas Google Play**:
+  - Application ID: `com.chengjinfang.sitekeeper`
+  - SDK levels: `minSdk = 26`, `targetSdk = 35`
+  - Release artifact: Android App Bundle (`.aab`)
+  - Localization: `zh-Hans` and `en` (matching iOS `AppLanguage` options)
+- Use Kotlin, Jetpack Compose, Material 3, Room, DataStore, WorkManager, CameraX, Android **Photo Picker**, and **Storage Access Framework (SAF)**.
+- Integrate Google Play Services (**FusedLocation** for optional jobsite watermark metadata, **ML Kit** document/receipt scanning, and **Google Drive** cloud backup) in P1/P2 without introducing broad all-files permissions.
+- Reuse product concepts, workflows, model names, calculation rules (`contracts/calculators/engineering-calculations-vectors.json`), enum raw values (`contracts/enums/canonical-raw-values.json`), and backup ZIP contracts (`contracts/backup/backup-contract.md`). Do not attempt SwiftUI source-level reuse.
+- Treat the current iOS backup ZIP contract as the exchange contract: `manifest.json` (`metadataPath == "data/backup.json"`), `data/backup.json` (`BackupSnapshot`), `README.txt`, and attachment directories `files/photos/`, `files/drawings/`, `files/project-documents/`, and `files/quick-note-attachments/`.
+- Keep CAD viewing out of the Android MVP. Store and preview supported files (PDF/images) first, and delegate DWG/DXF to external viewers via `Intent`.
 
 Reference docs:
 - Jetpack Compose: https://developer.android.com/compose
 - Android architecture: https://developer.android.com/topic/architecture
 - Room: https://developer.android.com/training/data-storage/room
 - Android data and file storage: https://developer.android.com/training/data-storage
+- Photo Picker: https://developer.android.com/training/data-storage/shared/photopicker
 - WorkManager: https://developer.android.com/reference/androidx/work/WorkManager.html
 - CameraX: https://developer.android.com/media/camera/camerax
 
-## Current iOS Anchors
+## Current iOS & Shared Contract Anchors
 
-- `project.yml` defines only iOS targets: `sitekeeper-iOS`, widget extension, unit tests, and UI tests.
-- `Sources/App/RootView.swift` defines the main product modules: dashboard, records, checklist, quick note, profile.
-- `Sources/Shared/Services/Backups/BackupSnapshot.swift` is the best cross-platform exchange root.
-- `Sources/Shared/Services/Backups/BackupArchiveService.swift` defines the ZIP package contract and schema gate for import/export.
-- `Sources/Shared/Services/Persistence/DataStore/DataStore.swift` persists `sitekeeper.json` and still migrates the legacy `construction_toolbox.json`.
-- `Sources/Shared/Models/Projects/ProjectModels.swift`, `ProjectDomainTypes.swift`, and `FinanceModels.swift` hold most portable domain models.
-- Native CAD viewing/rendering code has been removed from the shared codebase; DWG/DXF files should remain project attachments opened in external professional viewers.
+- `project.yml` defines iOS targets (`sitekeeper-iOS`, widget extension, unit tests, UI tests); `Package.swift` defines host-side Swift contract validation targets.
+- `Sources/App/RootView.swift` defines the main product modules: dashboard, records, checklist, quick note, profile (plus calculators).
+- `Sources/Shared/Services/Backups/BackupSnapshot.swift` defines schema v3 (and v2 -> v3 date provenance migration).
+- `Sources/Shared/Services/Backups/BackupArchiveService.swift` and `+Validation.swift` / `+Write.swift` / `+Read.swift` define `manifest.json`, `data/backup.json`, `README.txt`, and `files/...` prefixes.
+- `Sources/Shared/Helpers/EngineeringCalculations.swift` and `SlopeHeightCalculation.swift` define the engineering calculator formulas and validation limits.
+- `Sources/Shared/Models/**` defines persisted `CodingKeys`, enum raw values, `BusinessDateValue`, and `DecimalFieldStorage` (`MoneyValue` / `QuantityValue`).
+- `contracts/` holds the canonical backup spec, golden ZIP fixtures (`v3-minimal-empty.zip`, `v3-full-golden.zip`, `v2-legacy-golden.zip`), canonical enum raw values, and calculator golden vectors.
+- Native CAD viewing/rendering code has been removed from the shared codebase; DWG/DXF files remain project attachments opened in external professional viewers.
 
 ## MVP Scope
 
 ### P0: First Android Release
 
-The first release should support the jobsite workflows that matter even without advanced platform extras.
+The first release supports the jobsite workflows that matter offline without platform lock-in:
 
 - Local project list and project detail.
-- Project create, edit, archive, and status tracking.
+- Project create, edit, archive, and status tracking (including `paymentPlans`/`installments` and `changeOrders` awareness).
 - Daily logs, photos metadata, safety/material/tomorrow-plan fields.
-- Site todos with priority, issue type, due date, before/after photo references, and completion state.
+- Site todos with priority, issue type, due date, before/after photo references, completion state, and `SiteTodo.review` closure state.
 - Progress tasks with start date, due date, completion, and note.
 - Contacts linked to one or more projects.
-- Materials, quotes, labor records, and project financial records.
-- Project documents as metadata plus imported local files.
-- Project drawings as metadata plus imported local files; PDF/image preview only in MVP.
+- Materials, quotes, labor records (with `workloadUnit`), and project financial records (with `linkedDocumentIds`, `origin`, and `paymentAllocation`).
+- Project documents as metadata (including `statusHistory` and versioning) plus imported local files.
+- Project drawings as metadata plus imported local files; PDF/image preview only in MVP, external `Intent` launch for DWG/DXF.
 - Quick notes with text and basic attachments.
-- Local backup import/export compatible with the current iOS backup ZIP contract.
-- Settings needed for language, appearance, local backup, and data import.
+- **Engineering calculators** (`core:calc` + `feature:calculators`: unit converter, circuit current & breaker/wire ampacity sizing, voltage drop, conduit fill, cable tray fill, three-phase load balancing, tile estimation, slope/height calculator) with `historyRecords` logging.
+- Local backup import/export compatible with the iOS v2/v3 backup ZIP contract (`manifest.json` + `data/backup.json` + `README.txt` + `files/...`).
+- Settings needed for language (`zh-Hans` / `en`), appearance, local backup, and data import.
 
 ### P1: Field Productivity
 
-- CameraX-based watermark camera.
-- Photo/video import for daily logs, material sheets, warehouse movements, and quick notes.
+- CameraX-based watermark camera (with optional Play Services FusedLocation location tag).
+- Photo/video import via Android Photo Picker and SAF for daily logs, material sheets, warehouse movements, and quick notes.
 - Audio recording and playback for quick notes.
 - Material price database, suppliers, user materials, and construction methods.
 - Warehouse inbound/outbound movements.
-- Document scan/OCR evaluation using ML Kit or a native scanner library.
+- Document scan / receipt OCR using Google ML Kit Document Scanner & Text Recognition.
 - Android tablet/foldable adaptive layouts.
 
-### P2: Advanced/Separate Track
+### P2: Advanced / Separate Track
 
-- Android widgets.
-- Cloud backup and sync policy parity.
-- DWG/DXF rendering and CAD measurement parity.
-- Cross-platform shared domain library with Kotlin Multiplatform.
+- Google Drive appDataFolder / user-selected cloud backup sync with `cloudBackupScope` (`"complete"` / `"partial"`).
+- Android home-screen Glance widgets.
+- DWG/DXF rendering and CAD measurement evaluation.
 - Deep app-to-app shortcuts and Android-specific integrations.
 
 ## Non-Goals For MVP
 
 - No direct SwiftUI conversion.
 - No wrapped `payload` backup format that iOS cannot read.
-- No production DWG rendering promise until the Android CAD engine is selected and validated.
-- No all-files storage permission unless a Play Store policy review proves it is unavoidable.
+- No production DWG rendering promise until an Android CAD engine is selected and validated.
+- No all-files storage permission (`MANAGE_EXTERNAL_STORAGE`) unless a Play Store policy review proves it is unavoidable.
 - No attempt to clone every iPad detail before phone workflows are useful.
 
 ## Android Architecture
 
-Recommended module shape in the standalone Android repository:
+In-repo module shape under `android/`:
 
 ```text
-app/
-core/
-  model/
-  database/
-  datastore/
-  file/
+contracts/
   backup/
-  common-ui/
-feature/
-  dashboard/
-  projects/
-  records/
-  checklist/
-  quicknote/
-  profile/
+    backup-contract.md
+    fixtures/
+  calculators/
+    engineering-calculations-vectors.json
+  enums/
+    canonical-raw-values.json
+android/
+  app/
+  core/
+    model/
+    database/
+    datastore/
+    file/
+    backup/
+    calc/
+    common-ui/
+  feature/
+    dashboard/
+    projects/
+    records/
+    checklist/
+    quicknote/
+    calculators/
+    profile/
 ```
 
 Layering:
 
-- UI: Compose screens and stateless components.
-- Presentation: ViewModels expose immutable UI state and one-shot events.
-- Domain: use cases for import/export, totals, overdue risk, finance metrics, and filtering.
-- Data: Room DAOs, file storage, backup JSON codecs, DataStore preferences.
+- UI: Compose screens and stateless Material 3 components.
+- Presentation: ViewModels expose immutable UI state (`StateFlow`) and one-shot events.
+- Domain / Shared Pure Kotlin: `core:model` (canonical Codable-compatible models & enums) and `core:calc` (pure Kotlin engineering calculation engine verified against `contracts/calculators/engineering-calculations-vectors.json`).
+- Data: Room DAOs, app-specific file storage + SAF/Photo Picker adapters, `core:backup` ZIP/JSON codecs verified against `contracts/backup/fixtures/*.zip`, DataStore preferences.
 
-The Android app should use unidirectional data flow:
+The Android app uses unidirectional data flow:
 
 ```text
 Room/DataStore/FileStorage -> Repository -> UseCase -> ViewModel -> Compose UI
@@ -114,48 +132,48 @@ Compose events -> ViewModel -> UseCase -> Repository
 
 ### Compatibility Rules
 
-- Use the iOS backup ZIP shape: `manifest.json`, `metadata.json`, and referenced attachment directories.
-- Keep `metadata.json` flat, matching `BackupSnapshot`.
-- Match `BackupSnapshot.currentSchemaVersion`; schema 2 remains readable through the recorded date migration; unsupported schemas and packages without `manifest.json` are rejected by iOS.
-- Android must accept missing arrays as empty.
-- Android must ignore unknown keys.
-- Android must preserve UUID strings exactly.
-- Android must preserve enum raw values exactly, including Chinese raw strings such as `进行中`, `高`, `收入`.
-- Android must preserve money and quantity fields as strings, because iOS uses `NonNegativeNumberText`.
-- Dates stay as strings in the current iOS formats: `yyyy-MM-dd` and `yyyy-MM-dd HH:mm`.
-- Attachment fields keep file-name references; actual file bytes are handled by backup package contents.
-- New metadata must be optional top-level fields, never a wrapper that hides the existing keys from iOS.
-- When `BackupSnapshot.currentSchemaVersion`, manifest rules, or backup paths change in this repository, update the standalone Android repository fixtures and contract tests in the same review window.
-
-Proposed additive metadata fields for a later iOS patch:
-
-```json
-{
-  "schemaVersion": 3,
-  "exportedAt": "2026-05-16 10:30",
-  "exportPlatform": "android",
-  "projects": []
-}
-```
-
-Android can write additive unknown fields only after verifying iOS import still succeeds against a ZIP package generated by the standalone Android repository.
+- Use the iOS backup ZIP shape:
+  - `manifest.json`: `schemaVersion`, `appVersion`, `appBuild`, `appName`, `exportedAt`, `metadataPath` (**must equal `"data/backup.json"`**), optional `cloudBackupScope` (`"complete"` / `"partial"`).
+  - `data/backup.json`: flat `BackupSnapshot` metadata JSON (with `photoFiles`, `drawingFiles`, `documentFiles`, `quickNoteAttachmentFiles` encoded as `[]` inside ZIP packages).
+  - `README.txt`: UTF-8 archive summary written on export, ignored on import.
+  - Attachment directories:
+    - `files/photos/`
+    - `files/drawings/`
+    - `files/project-documents/`
+    - `files/quick-note-attachments/`
+- Match `BackupSnapshot.currentSchemaVersion` (`3`); schema `2` remains readable with v2->v3 date provenance capture; unsupported schemas, schema-less JSON, plain `.json` files, and ZIP packages without `manifest.json` or with `metadataPath != "data/backup.json"` are rejected.
+- Android must accept missing optional arrays as empty and reject duplicate `id` values within any collection.
+- Android must ignore unknown keys at top level and record level (including legacy `paymentRecords`).
+- Android must preserve UUID strings case-insensitively on decode and export canonical hyphenated UUID strings.
+- Android must preserve enum raw values exactly (see `contracts/enums/canonical-raw-values.json`), including Chinese raw strings such as `进行中`, `高`, `收入` and ASCII keys such as `unknown`, `hour`, `workday`, `legacyUnspecified`, `confirmed`, `closed`.
+- Android must preserve money and quantity fields as strings (`DecimalFieldStorage` / `MoneyValue` / `QuantityValue`), keeping empty `""` distinct from `"0"` and preserving fractional precision (e.g., `"12500.50"`).
+- Dates stay as strings preserving iOS `BusinessDateValue` formats:
+  - Civil day (date-only): `yyyy-MM-dd` (and tolerate legacy `yyyy/M/d`).
+  - V3 clock instants: ISO-8601 UTC (`yyyy-MM-dd'T'HH:mm:ss.SSSZ` / `yyyy-MM-dd'T'HH:mm:ssZ`).
+  - Snapshot/manifest timestamps: `yyyy-MM-dd HH:mm:ss'Z'` (UTC) or ISO-8601.
+  - Legacy v2 zone-less timestamps: `yyyy-MM-dd HH:mm` / `yyyy-MM-dd HH:mm:ss` (interpreted as UTC).
+- Attachment fields keep single-leaf file names (never `/` or `..` or absolute paths); actual file bytes live under `files/...` inside the ZIP package.
+- New metadata must be optional top-level fields, never a wrapper that hides existing keys from iOS.
+- When `BackupSnapshot.currentSchemaVersion`, manifest rules, or backup paths change in `Sources/`, update `contracts/`, regenerate `contracts/backup/fixtures/`, and verify both `release-gate.yml` and `android-ci.yml` in the same PR.
 
 ### Root Collections
 
 | JSON key | iOS source model | Android storage |
 | --- | --- | --- |
-| `projects` | `Project` | Room table |
-| `dailyLogs` | `DailyLog` | Room table |
-| `siteTodos` | `SiteTodo` | Room table |
+| `legacyDateProvenance` | `LegacyDateProvenance` | Room audit table / JSON blob (emitted when non-empty) |
+| `projects` | `Project` | Room table (`paymentPlans`/`installments` & `changeOrders` child tables or JSON) |
+| `dailyLogs` | `DailyLog` | Room table + photo child entries |
+| `historyRecords` | `HistoryRecord` | Room table |
+| `siteTodos` | `SiteTodo` | Room table (includes `review` & `review.history`) |
 | `progressTasks` | `ProgressTask` | Room table |
 | `projectContacts` | `ProjectContact` | Room table |
 | `projectDrawings` | `ProjectDrawing` | Room table + file storage |
-| `projectDocuments` | `ProjectDocument` | Room table + file storage |
-| `projectFinancialRecords` | `ProjectFinancialRecord` | Room table |
-| `projectWarehouseMovements` | `ProjectWarehouseMovement` | Room table |
+| `projectDocuments` | `ProjectDocument` | Room table + file storage (includes `statusHistory`) |
+| `projectFinancialRecords` | `ProjectFinancialRecord` | Room table (includes `origin` & `paymentAllocation`) |
+| `projectWarehouseMovements` | `ProjectWarehouseMovement` | Room table (includes `origin`) |
 | `materialItems` | `MaterialItem` | Room table |
 | `quoteItems` | `QuoteItem` | Room table |
-| `laborRecords` | `LaborRecord` | Room table |
+| `laborRecords` | `LaborRecord` | Room table (includes `workloadUnit`) |
 | `quickNotes` | `QuickNote` | Room table + attachment table |
 | `templates` | `ProjectTemplate` | Room table |
 | `materialPriceEntries` | `MaterialPriceEntry` | Room table |
@@ -172,13 +190,23 @@ Android can write additive unknown fields only after verifying iOS import still 
 | `documentFiles` | `ProjectDocumentBackupFile` | backup package only |
 | `quickNoteAttachmentFiles` | `QuickNoteAttachmentBackupFile` | backup package only |
 
+### Key Nested & Migration Structures
+
+- `Project.paymentPlans` (`ProjectPaymentPlan`) and `ProjectPaymentPlan.installments` (`ProjectPaymentInstallment`), paired with `ProjectFinancialRecord.paymentAllocation` (`ProjectPaymentAllocation`: `planID`, `installmentID`).
+- `Project.changeOrders` (`ProjectChangeOrder` with `confirmationState`: `draft`, `pendingConfirmation`, `confirmed`, `declined`, and `documentIDs`).
+- `SiteTodo.review` (`SiteTodoReview`: `status` in `rectifying`/`awaitingReview`/`closed`, `reviewer`, `history` of `passed`/`returned` records, `pendingNote`) with closure normalization (`isDone` synchronized to `hasValidClosure`).
+- `ProjectDocument.statusHistory` (`ProjectDocumentStatusHistoryEntry`: `fromStatus`, `toStatus`, `operatorName`, `changedAt`, `reason`) plus `versionNumber`, `versionState`, `replacesDocumentId`, `replacedByDocumentId`.
+- `LaborRecord.workloadUnit` (`LaborWorkloadUnit`: `hour`, `workday`, `legacyUnspecified`; missing key in legacy/v2 backups decodes as `legacyUnspecified`).
+- `ProjectFinancialRecord.linkedDocumentIds` (falls back to legacy singular `linkedDocumentId` when `linkedDocumentIds` is missing) and optional `origin` (`BusinessRecordOrigin`).
+- `ConstructionMethod` legacy `steps`/`qualityStandard`/`safetyNotes` strings map into `procedureSteps`/`qualityChecklist`/`safetyChecklist` arrays on decode and are omitted on v3 encode.
+
 ### ProjectDrawing Contract Fields
 
-`ProjectDrawing` is the cross-platform drawing register record. Android should keep these iOS field names and raw values stable in Room and backup JSON:
+`ProjectDrawing` is the cross-platform drawing register record. Android must keep these iOS field names and raw values stable in Room and backup JSON:
 
 | JSON key | Meaning | Android handling |
 | --- | --- | --- |
-| `fileName` | Logical file reference inside drawing storage / backup package | Preserve exactly; do not store absolute paths in backups |
+| `fileName` | Logical file reference inside drawing storage / backup package | Preserve single leaf name exactly; do not store absolute paths in backups |
 | `fileType` | Drawing original type such as `pdf`, `dwg`, or `dxf` | Preserve lowercase extension semantics |
 | `version` | Version label such as `V1` | Preserve string |
 | `isCurrentVersion` | Current drawing version flag | Preserve boolean |
@@ -186,25 +214,26 @@ Android can write additive unknown fields only after verifying iOS import still 
 | `fileAvailabilityCheckedAt` | Last local availability scan/open check time | Preserve string, allow empty |
 | `externalOpenFailureReason` | Last external viewer failure/cancel reason | Preserve string, allow empty |
 | `externalOpenFailedAt` | Last external viewer failure/cancel time | Preserve string, allow empty |
-| `linkedTodoIDs`, `linkedLogIDs`, `linkedDocumentIDs` | Cross-record links | Preserve UUID strings exactly |
+| `linkedTodoIDs`, `linkedLogIDs`, `linkedDocumentIDs` | Cross-record links | Preserve UUID strings |
 
-The Android repository should update its backup fixture whenever this table changes. DWG/DXF viewer availability is UI behavior; it must not change the backup shape.
+Update `contracts/backup/fixtures/` whenever this table changes. DWG/DXF viewer availability is UI behavior; it must not change the backup shape.
 
 ### Core Entity Priorities
 
 P0 entities:
-- `Project`
+- `Project` (including `paymentPlans`/`installments` and `changeOrders`)
 - `DailyLog`
-- `SiteTodo`
+- `SiteTodo` (including `review`)
 - `ProgressTask`
 - `ProjectContact`
-- `ProjectDocument`
+- `ProjectDocument` (including `statusHistory`)
 - `ProjectDrawing`
-- `ProjectFinancialRecord`
+- `ProjectFinancialRecord` (including `origin` & `paymentAllocation`)
 - `MaterialItem`
 - `QuoteItem`
-- `LaborRecord`
+- `LaborRecord` (including `workloadUnit`)
 - `QuickNote`
+- `HistoryRecord`
 
 P1 entities:
 - `ProjectWarehouseMovement`
@@ -212,15 +241,15 @@ P1 entities:
 - `MaterialSheetDraft`
 - `SupplierProfile`
 - `ConstructionMethod`
-- `UserMaterial`
-- preference arrays and hidden preset keys
+- `UserMaterial` / `deletedUserMaterials`
+- preference arrays (`favoriteMaterialKeys`, `recentMaterialKeys`, `hiddenPresetKeys`)
 
 Removed compatibility:
-- Legacy backups without `schemaVersion`, schema versions other than 2 or 3, plain JSON backups, and ZIP packages without `manifest.json` are rejected.
+- Legacy backups without `schemaVersion`, schema versions other than 2 or 3, plain JSON backups, and ZIP packages without `manifest.json` or with `metadataPath != "data/backup.json"` are rejected.
 
 ### Enum Strategy
 
-Keep raw values stable in the backup contract. Android may expose localized UI labels separately, but the stored/exported value must match iOS raw values.
+Keep raw values stable in the backup contract (authoritative mapping in `contracts/enums/canonical-raw-values.json`). Android exposes localized UI labels via `strings.xml` (`values` / `values-zh-rCN`), while persisted Room columns and exported JSON use exact iOS raw values.
 
 Examples:
 
@@ -232,113 +261,76 @@ Examples:
 | `TodoIssueType` | `安全`, `质量`, `材料`, `进度`, `其他` |
 | `ProjectFinancialDirection` | `收入`, `支出` |
 | `ProjectFinancialStatus` | `正式`, `草稿`, `已归档` |
-| `ProjectDocumentCategory` | `请款资料`, `施工资料`, `发票`, `收据`, `合同`, `验收资料`, `其他资料` |
+| `ProjectDocumentCategory` | `请款资料`, `施工资料`, `施工技术`, `施工物资`, `施工测量`, `施工记录`, `施工试验`, `施工管理`, `过程验收`, `竣工验收`, `发票`, `收据`, `合同`, `验收资料`, `其他资料` |
 | `PhotoTag` | `现场`, `整改前`, `整改后`, `隐蔽工程`, `材料进场`, `完工验收` |
 
 ### File Storage Rules
 
-- Store app-owned imported files in app-specific storage.
-- Use Android's Storage Access Framework for user-selected import/export destinations.
-- Store Room records with file-name references, not absolute paths.
-- Maintain separate directories for photos, drawings, documents, and quick-note attachments.
-- Export should package `manifest.json`, `metadata.json`, and referenced file bytes.
-- Import should copy files into Android app storage and rewrite only local storage locations, not logical `fileName` identifiers.
+- Store app-owned imported files in app-specific internal storage (`context.filesDir`).
+- Use Android Photo Picker and Storage Access Framework (SAF) for user-selected import/export destinations.
+- Store Room records with single-leaf `fileName` references, never absolute paths or content URIs.
+- Maintain separate directories for `photos`, `drawings`, `project-documents`, and `quick-note-attachments`.
+- Export packages `manifest.json`, `data/backup.json`, `README.txt`, and referenced file bytes under `files/...`.
+- Import validates ZIP paths/leaf names, verifies checksums & limits, stages files transactionally, and writes atomic Room + file replacements without altering logical `fileName` identifiers.
 
 ## Migration Milestones
 
-### M0: Contract Freeze
+### M0: Contract Freeze & Shared Infrastructure
 
 Deliverables:
-- Android data contract tests against sample iOS backup ZIP metadata and manifest.
-- Kotlin data classes for P0 root collections.
-- JSON decoder that accepts missing arrays and unknown keys.
-- Compatibility fixture committed in the standalone Android repository tests.
+- `contracts/` directory with `backup-contract.md`, `canonical-raw-values.json`, `engineering-calculations-vectors.json`, and deterministic ZIP fixtures (`v3-minimal-empty.zip`, `v3-full-golden.zip`, `v2-legacy-golden.zip`).
+- `.github/workflows/android-ci.yml` and `release-gate.yml` synced on `contracts/**`.
+- In-repo `android/` Gradle multi-module skeleton (`core:model`, `core:calc`, `core:backup`, `core:database`, `core:file`, `core:datastore`, `core:common-ui`, `feature/*`, `app`).
 
 Done when:
-- A sample iOS backup package can decode in Android tests.
-- Android can re-encode P0 data without losing ids, dates, enum raw strings, or numeric strings.
+- All 3 golden ZIP fixtures validate cleanly against both Swift `BackupSnapshot` and Android `:core:backup:test`.
+- All 17 calculator test categories in `engineering-calculations-vectors.json` pass in `:core:calc:test`.
 
-### M1: Android Skeleton
+### M1: Core Persistence & Calculators
 
 Deliverables:
-- Standalone Android Gradle project.
-- Compose Material 3 theme.
-- Navigation shell matching main modules.
-- Room database and repositories for P0 entities.
-- DataStore settings for language, appearance, and import state.
+- Room database, DAOs, and repositories for P0 entities.
+- DataStore settings for language (`zh-Hans` / `en`), appearance, and preferences.
+- Navigation shell (`Dashboard`, `Projects`/`Records`, `Checklist`, `QuickNote`, `Calculators`, `Profile`).
+- MVP Engineering Calculators (`feature:calculators`) backed by `core:calc` and `historyRecords`.
 
 Done when:
-- App launches on emulator.
-- Project list reads from Room.
-- Unit tests cover backup metadata -> Room import for projects.
+- `./gradlew :core:model:test :core:backup:test :core:calc:test testDebugUnitTest assembleDebug` passes in CI.
+- App launches on emulator, reads/writes Room, and runs calculators accurately.
 
 ### M2: Project Workflow MVP
 
 Deliverables:
 - Project list, filters, create/edit, status changes.
-- Project detail with logs, todos, progress, contacts, finance summary.
-- Basic empty states and form validation.
+- Project detail with logs, todos (including review workflow), progress tasks, contacts, and finance summary (`paymentPlans`, `changeOrders`).
+- Material items, quote items, labor records (`workloadUnit`), documents, and drawings register.
 
 Done when:
-- A user can create a project and add a daily log, todo, progress task, contact, and finance record.
-- Data persists after app restart.
+- A user can create a project and manage daily logs, todos, progress tasks, contacts, documents, drawings, and finance records with restart persistence.
 
-### M3: Backup Interop
+### M3: Backup Interop & Field Media
 
 Deliverables:
-- Import iOS backup ZIP packages.
-- Export Android backup ZIP packages with `manifest.json`, `metadata.json`, and the same flat metadata root shape.
-- Attachment import/export for P0 file categories.
+- SAF import/export of ZIP backup packages (`manifest.json`, `data/backup.json`, `README.txt`, `files/...`) with merge/overwrite modes and progress/cancellation.
+- Photo Picker / SAF media import, PDF/image preview, and external viewer dispatch for DWG/DXF.
 
 Done when:
-- Android imports an iOS backup fixture.
-- Android exports a backup that iOS can import in a local verification run.
+- Android imports `v3-full-golden.zip` and `v2-legacy-golden.zip`, and exports a ZIP archive that iOS `BackupArchiveService` imports cleanly.
 
-### M4: Field Media
+### M4: Play Store Readiness & P1 Productivity
 
 Deliverables:
-- CameraX photo capture.
-- Media import from system picker.
-- Quick-note audio recording/playback.
-- Document/file preview for common Android-supported formats.
-
-Done when:
-- Daily logs and todos can attach photos.
-- Quick notes can attach audio/photo/file.
-- Export includes referenced attachments.
-
-### M5: Store Readiness
-
-Deliverables:
-- Privacy/Data Safety wording.
-- Play Store icon, screenshots, app name, package id.
-- Crash logging decision.
-- Release signing and internal testing track.
-
-Done when:
-- Internal testing build installs cleanly.
-- Data safety answers match actual local/offline behavior.
+- CameraX watermark camera, quick-note audio recording/playback, warehouse/price-list/construction-method modules, and ML Kit OCR evaluation.
+- Google Play Data Safety declarations, store listing (`zh-Hans` + `en`), release signing config (outside VCS), and AAB internal testing track (`com.chengjinfang.sitekeeper`).
 
 ## Risk Register
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| CAD rendering is not portable | Can delay release indefinitely | Keep CAD out of MVP; store files and preview supported formats first |
-| iOS and Android backup formats drift | Import/export breaks | Treat current `BackupSnapshot` schema plus manifest ZIP as contract; add cross-repo compatibility fixtures |
-| Enum raw values are Chinese strings | Future localization can break data | Store raw values exactly; localize only display labels |
-| Numeric strings become numeric types | Precision/empty-field semantics change | Keep money, quantity, hours, and rates as strings in the backup contract |
-| Android scoped storage surprises | File import/export bugs | Use app-specific storage plus SAF; avoid broad storage permission |
-| Room schema over-normalization slows MVP | More migrations before product value | Normalize P0 relations; allow JSON columns for low-query nested lists |
-| Cloud backup before local parity | Debug surface grows too early | Finish local backup interop first |
-
-## Recommended Next Coding Step
-
-Start with M0 and M1, not UI parity:
-
-1. In the standalone Android repository, keep a minimal Compose app and Gradle verification green.
-2. Add Kotlin serialization data classes for `BackupSnapshot` P0 fields.
-3. Add one iOS-generated backup ZIP fixture with `manifest.json` and `metadata.json`.
-4. Add import tests for `projects`, `dailyLogs`, `siteTodos`, `materialItems`, `quoteItems`, `laborRecords`, and `projectFinancialRecords`.
-5. Only then build the project list UI.
-
-This keeps the Android port anchored to real existing data instead of becoming a disconnected prototype.
+| CAD rendering is not portable | Can delay release indefinitely | Keep CAD out of MVP; store files, preview PDF/images, open DWG/DXF externally |
+| iOS and Android backup formats drift | Import/export breaks | Share `contracts/` in-repo; gate PRs with `release-gate.yml` and `android-ci.yml` |
+| Enum raw values are Chinese strings | Localization changes can corrupt data | Persist canonical raw values from `contracts/enums/canonical-raw-values.json`; localize UI labels separately |
+| Numeric strings become numeric types | Precision/empty-field semantics change | Keep money, quantity, hours, and rates as decimal strings in JSON |
+| Android scoped storage surprises | File import/export bugs | Use app-specific storage plus Photo Picker and SAF; avoid broad storage permission |
+| Calculator floating-point or rounding drift | Engineering results mismatch iOS | Verify `core:calc` against Swift-generated `engineering-calculations-vectors.json` |
+| Cloud backup before local parity | Debug surface grows too early | Finish local ZIP backup interop in MVP before P2 Google Drive sync |

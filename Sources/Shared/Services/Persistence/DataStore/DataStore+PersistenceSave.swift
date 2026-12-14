@@ -94,11 +94,17 @@ extension DataStore {
 
     /// Only a user-confirmed backup transaction may replace a store that failed to load.
     func persistAppliedBackup(encodedData: Data? = nil) async throws {
+        cancelScheduledSave()
+        let inFlightPersistTask = persistTask
+        persistTask = nil
+        inFlightPersistTask?.cancel()
+        _ = await inFlightPersistTask?.result
         try Task.checkCancellation()
         let wasFailed = loadState == .failed
         if let encodedData {
             try await persistenceActor.persistPreparedBackup(
-                data: encodedData, preservingExistingFile: wasFailed, dateProvenance: legacyDateProvenance
+                data: encodedData, preservingExistingFile: wasFailed, dateProvenance: legacyDateProvenance,
+                respectRestoreReserve: true
             )
         } else {
             try await persistenceActor.persist(

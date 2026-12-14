@@ -2,6 +2,7 @@ import SwiftUI
 
 enum WidgetDeepLinkDestination: Identifiable, Equatable {
     case todos
+    case projects
     case lowStock
     case missingReceipt
     case backupOverdue
@@ -12,6 +13,8 @@ enum WidgetDeepLinkDestination: Identifiable, Equatable {
         switch self {
         case .todos:
             return "todos"
+        case .projects:
+            return "projects"
         case .lowStock:
             return "low-stock"
         case .missingReceipt:
@@ -34,6 +37,8 @@ enum WidgetDeepLinkDestination: Identifiable, Equatable {
         switch route {
         case "todos":
             self = .todos
+        case "projects":
+            self = .projects
         case "low-stock":
             self = .lowStock
         case "missing-receipt":

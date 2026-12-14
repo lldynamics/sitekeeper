@@ -54,9 +54,18 @@ private enum CloudAutoBackupJob {
             }
             guard let result else { return }
             CloudBackupSettingsStore.saveAutoLastStatus(result.savedFile.uploadState.statusMessage)
+            await MainActor.run {
+                store.publishWidgetData()
+            }
         } catch {
             let failedAt = Date()
-            CloudBackupSettingsStore.saveAutoLastStatus("自动备份失败（\(Formatters.dateTime.string(from: failedAt))）：\(error.localizedDescription)")
+            CloudBackupSettingsStore.saveAutoLastStatus(
+                String(
+                    format: AppLocalization.string("自动备份失败（%@）：%@"),
+                    Formatters.dateTime.string(from: failedAt),
+                    error.localizedDescription
+                )
+            )
         }
     }
     private static func shouldContinue(_ decision: CloudBackupExecutionGateDecision) -> Bool {

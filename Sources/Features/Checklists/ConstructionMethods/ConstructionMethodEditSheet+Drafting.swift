@@ -25,11 +25,13 @@ extension ConstructionMethodEditSheet {
 
     func cancelEditingAndDismiss() {
         draftSaveTask?.cancel()
-        if hasDraftContent {
-            persistDraftImmediately()
-        } else {
-            ConstructionMethodEditDraftStore.clear(methodID: method?.id, scopeID: draftScopeID)
-        }
+        didCancel = true
+        ConstructionMethodEditDraftStore.clear(methodID: method?.id, scopeID: draftScopeID)
+        DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
+            Array(sessionAddedFileNames),
+            summary: "constructionMethodEditor.cancelCleanup"
+        )?.perform()
+        sessionAddedFileNames.removeAll()
         dismiss()
     }
 

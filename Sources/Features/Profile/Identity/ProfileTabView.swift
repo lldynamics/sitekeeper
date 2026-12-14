@@ -406,16 +406,8 @@ struct ProfileTabView: View {
 private extension ProfileTabView {
     @MainActor
     func updateAvatar(from item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self),
-              let image = UIImage(data: data) else {
-            return
-        }
-
-        let thumbnail = await Task.detached(priority: .userInitiated) {
-            image.preparingThumbnail(of: CGSize(width: 320, height: 320)) ?? image
-        }.value
-
-        if let compressed = thumbnail.jpegData(compressionQuality: 0.82) {
+        guard let image = await ImageDownsampleService.pickerImage(item) else { return }
+        if let compressed = ImageDownsampleService.downsampledJPEGData(image, maxPixelSize: 320, compressionQuality: 0.82) {
             userAvatarData = compressed
         }
     }

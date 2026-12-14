@@ -49,10 +49,25 @@ struct ProjectFileSummary {
     }
 
     init(projectId: UUID, projectStore: ProjectStore) {
-        imageCount = ProjectFileCollector.count(for: projectId, category: .images, projectStore: projectStore)
-        drawingCount = ProjectFileCollector.count(for: projectId, category: .drawings, projectStore: projectStore)
-        documentCount = ProjectFileCollector.count(for: projectId, category: .documents, projectStore: projectStore)
-        quickNoteAttachmentCount = ProjectFileCollector.count(for: projectId, category: .quickNoteAttachments, projectStore: projectStore)
+        let files = ProjectFileCollectionSnapshot(projectId: projectId, projectStore: projectStore)
+        var images = files.logs.reduce(0) { $0 + $1.photoAttachments.count }
+        for todo in files.todos {
+            if todo.rectificationBeforePhotoFileName != nil { images += 1 }
+            if todo.rectificationAfterPhotoFileName != nil { images += 1 }
+        }
+        var otherAttachments = 0
+        for note in files.quickNotes {
+            for attachment in note.attachments {
+                switch attachment.attachmentKind {
+                case .photo, .drawing: images += 1
+                default: otherAttachments += 1
+                }
+            }
+        }
+        imageCount = images
+        drawingCount = files.drawings.count
+        documentCount = files.documents.count
+        quickNoteAttachmentCount = otherAttachments
     }
 
     init(projectId: UUID, store: DataStore) {

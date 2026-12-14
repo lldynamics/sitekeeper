@@ -35,8 +35,8 @@ struct ProjectDocumentsView: View {
                 if date < start || date >= end { return false }
             }
             let amount = document.amount
-            if !minAmount.isEmpty && amount < NumericInputSupport.money(minAmount) { return false }
-            if !maxAmount.isEmpty && amount > NumericInputSupport.money(maxAmount) { return false }
+            if !minAmount.isEmpty && (!amount.isValid || amount < NumericInputSupport.money(minAmount)) { return false }
+            if !maxAmount.isEmpty && (!amount.isValid || amount > NumericInputSupport.money(maxAmount)) { return false }
             return true
         }
     }

@@ -31,7 +31,6 @@ extension FileQuarantineStore {
     // Every access uses transactionLock, including draining failed requests on retry.
     final class ExportProtection: @unchecked Sendable {
         var leases: [UUID: Set<String>] = [:]
-        var retainedPaths = Set<String>()
         var requests: [String: DeferredQuarantine] = [:]
     }
 
@@ -39,7 +38,6 @@ extension FileQuarantineStore {
     static func beginBackupExport(protecting fileURLs: Set<URL>) -> UUID {
         transactionLock.lock()
         defer { transactionLock.unlock() }
-        if exportProtection.leases.isEmpty { exportProtection.retainedPaths = [] }
         let leaseID = UUID()
         exportProtection.leases[leaseID] = Set(fileURLs.map { $0.standardizedFileURL.path })
         return leaseID
@@ -49,8 +47,8 @@ extension FileQuarantineStore {
         transactionLock.lock()
         defer { transactionLock.unlock() }
         guard exportProtection.leases.removeValue(forKey: leaseID) != nil else { return }
-        exportProtection.retainedPaths.formUnion(fileURLs.map { $0.standardizedFileURL.path })
-        retryDeferredQuarantines(retainingPaths: exportProtection.retainedPaths)
+        let currentRetained = Set(fileURLs.map { $0.standardizedFileURL.path })
+        retryDeferredQuarantines(retainingPaths: currentRetained)
     }
 
     static func isQuarantineDeferred(for url: URL) -> Bool {

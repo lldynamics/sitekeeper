@@ -102,6 +102,32 @@ struct ProjectActivityIncrementalIndexTests {
         #expect(store.projectActivityIndexByID.isEmpty)
     }
 
+    @Test func financialReminderDoneTransitionUpdatesUnsettledFinancialCountIncrementally() {
+        let store = makeStore()
+        let projectID = UUID()
+        var record = ProjectFinancialRecord(
+            projectId: projectID,
+            direction: .expense,
+            category: .material,
+            amount: 100,
+            dueDate: date("2026-10-29"),
+            reminderStatus: .pending
+        )
+        store.setProjectFinancialRecords([record])
+        #expect(store.projectActivitySummary(for: projectID).unsettledFinancialCount == 1)
+        assertMatchesFullBuild(store)
+
+        record.reminderStatus = .done
+        store.setProjectFinancialRecords([record])
+        #expect(store.projectActivitySummary(for: projectID).unsettledFinancialCount == 0)
+        assertMatchesFullBuild(store)
+
+        record.reminderStatus = .none
+        store.setProjectFinancialRecords([record])
+        #expect(store.projectActivitySummary(for: projectID).unsettledFinancialCount == 1)
+        assertMatchesFullBuild(store)
+    }
+
     @Test func midnightAndTimezoneChangesRefreshUntouchedProjectsEvenInBatch() {
         let clock = ActivityIndexClock()
         let store = ProjectStore(now: { clock.now }, calendar: { clock.calendar })
@@ -179,6 +205,7 @@ struct ProjectActivityIncrementalIndexTests {
                     $0.category = step % 3 == 0 ? .collection : .material
                     $0.status = step % 3 == 0 ? .archived : .active
                     $0.dueDate = date(text)
+                    $0.reminderStatus = step % 4 == 0 ? .done : .pending
                     $0.linkedDocumentIds = step % 3 == 0 ? [UUID()] : []
                 })
             case 6:

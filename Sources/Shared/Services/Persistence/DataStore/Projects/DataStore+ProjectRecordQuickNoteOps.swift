@@ -22,7 +22,7 @@ extension DataStore {
     }
 
     func mergeQuickNotesByID(_ notes: [QuickNote]) {
-        replaceQuickNotes(mergedProjectRecordElementsByID(quickNotes, with: notes))
+        replaceQuickNotes(mergedUniqueByID(quickNotes, with: notes))
     }
 
     @discardableResult
@@ -32,7 +32,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<QuickNote> {
-        removeProjectRecordElements(
+        removeElements(
             from: quickNotes,
             ids: ids,
             id: \.id,

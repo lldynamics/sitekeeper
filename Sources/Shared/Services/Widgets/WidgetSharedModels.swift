@@ -61,6 +61,7 @@ struct WidgetProjectSummary: Codable, Sendable {
 
 struct WidgetExportData: Codable, Sendable {
     let projects: [WidgetProjectSummary]
+    let activeProjectCount: Int
     let pendingTodos: Int
     let materialStockCount: Int
     let lowStockCount: Int
@@ -73,6 +74,7 @@ struct WidgetExportData: Codable, Sendable {
 
     init(
         projects: [WidgetProjectSummary],
+        activeProjectCount: Int? = nil,
         pendingTodos: Int,
         materialStockCount: Int,
         lowStockCount: Int,
@@ -84,6 +86,7 @@ struct WidgetExportData: Codable, Sendable {
         lastUpdatedAt: TimeInterval = Date().timeIntervalSince1970
     ) {
         self.projects = projects
+        self.activeProjectCount = max(activeProjectCount ?? projects.count, projects.count)
         self.pendingTodos = pendingTodos
         self.materialStockCount = materialStockCount
         self.lowStockCount = lowStockCount
@@ -97,6 +100,7 @@ struct WidgetExportData: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case projects
+        case activeProjectCount
         case pendingTodos
         case materialStockCount
         case lowStockCount
@@ -110,7 +114,12 @@ struct WidgetExportData: Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        projects = try container.decodeIfPresent([WidgetProjectSummary].self, forKey: .projects) ?? []
+        let decodedProjects = try container.decodeIfPresent([WidgetProjectSummary].self, forKey: .projects) ?? []
+        projects = decodedProjects
+        activeProjectCount = max(
+            try container.decodeIfPresent(Int.self, forKey: .activeProjectCount) ?? decodedProjects.count,
+            decodedProjects.count
+        )
         pendingTodos = try container.decodeIfPresent(Int.self, forKey: .pendingTodos) ?? 0
         materialStockCount = try container.decodeIfPresent(Int.self, forKey: .materialStockCount) ?? 0
         lowStockCount = try container.decodeIfPresent(Int.self, forKey: .lowStockCount) ?? 0
@@ -141,6 +150,7 @@ struct WidgetExportData: Codable, Sendable {
         }
         return Self(
             projects: projects,
+            activeProjectCount: activeProjectCount,
             pendingTodos: pendingTodos,
             materialStockCount: materialStockCount,
             lowStockCount: lowStockCount,
@@ -232,6 +242,7 @@ enum WidgetDataBuilder {
 
         return WidgetExportData(
             projects: Array(sortedProjects.prefix(5).map { $0.summary }),
+            activeProjectCount: activeProjects.count,
             pendingTodos: pendingTodosCount,
             materialStockCount: availableStockLineCount,
             lowStockCount: negativeStockLineCount,
@@ -262,7 +273,11 @@ enum WidgetDataBuilder {
                 if projectTasks.isEmpty {
                     avgProgress = 0
                 } else {
-                    avgProgress = projectTasks.map(\.completion).reduce(0, +) / Double(projectTasks.count)
+                    let clampedSum = projectTasks.reduce(0.0) { partial, task in
+                        guard task.completion.isFinite else { return partial }
+                        return partial + min(max(task.completion, 0), 1)
+                    }
+                    avgProgress = clampedSum / Double(projectTasks.count)
                 }
                 let pendingProjectTodos = pendingTodosByProjectID[project.id] ?? []
                 let overdueTodos = pendingProjectTodos.filter { todo in

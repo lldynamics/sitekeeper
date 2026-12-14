@@ -29,11 +29,11 @@ struct ProjectWarehouseVideoTransfer: Transferable {
                     source: "ProjectWarehouseVideoTransfer.transferRepresentation"
                 )
             )
-            try FileManager.default.copyItem(at: source, to: tempURL)
+            let copiedBytes = try FileOps.copyImportedFile(from: source, to: tempURL, maximumBytes: maxVideoBytes)
             return ProjectWarehouseVideoTransfer(
                 fileURL: tempURL,
                 originalName: source.lastPathComponent,
-                byteSize: sourceSize
+                byteSize: copiedBytes
             )
         }
     }
@@ -230,7 +230,7 @@ enum ProjectWarehouseAttachmentImporter {
         }
     }
 
-    private static func cleanupTemporaryFileIfNeeded(_ attachment: ProjectWarehouseAttachmentDraft) {
+    static func cleanupTemporaryFileIfNeeded(_ attachment: ProjectWarehouseAttachmentDraft) {
         guard case .fileURL(let url, let cleanupAfterImport) = attachment.payload, cleanupAfterImport else { return }
         do {
             _ = try FileOps.removeIfExists(

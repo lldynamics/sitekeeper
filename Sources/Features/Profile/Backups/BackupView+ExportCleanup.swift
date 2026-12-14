@@ -58,6 +58,7 @@ extension BackupView {
             hasCompletedBackupExportTask = true
             lastExportSucceeded = true
             lastImportSucceeded = false
+            store.publishWidgetData()
             setStatus(AppLocalization.string("UI测试备份已生成并验证"))
         }
         return true

@@ -43,6 +43,25 @@ struct PreferencesObservationTests {
         #expect(service.string("name", default: "Initial") == "Initial")
     }
 
+    @Test func unrelatedDefaultsSuiteNotificationsDoNotInvalidateReaders() throws {
+        let suiteA = "PreferencesObservationTests.A.\(UUID().uuidString)"
+        let suiteB = "PreferencesObservationTests.B.\(UUID().uuidString)"
+        let defaultsA = try #require(UserDefaults(suiteName: suiteA))
+        let defaultsB = try #require(UserDefaults(suiteName: suiteB))
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+        let service = UserPreferencesStore(defaults: defaultsA)
+        let changes = ChangeCounter()
+        withObservationTracking {
+            #expect(service.string("name", default: "Initial") == "Initial")
+        } onChange: { changes.increment() }
+        defaultsB.set("OtherSuiteValue", forKey: "name")
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaultsB)
+        #expect(changes.value == 0)
+    }
+
     private final class ChangeCounter: @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0

@@ -10,6 +10,7 @@ extension BackupView {
             onApplyImport: startApplyingImport,
             onCancel: {
                 showPreview = false
+                guard !isImportingBackup else { return }
                 OperationAuditLog.record(
                     action: .import,
                     outcome: .cancelled,

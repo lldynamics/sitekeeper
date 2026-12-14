@@ -41,56 +41,49 @@ extension ProjectDetailFinanceDocumentActions {
         store: DataStore
     ) -> [String] {
         guard !urls.isEmpty else { return [] }
+        guard urls.count <= ImportLimitPolicy.maximumBatchMembers else {
+            return [AppLocalization.string("文件数量过多")]
+        }
         var failures: [String] = []
+        var remaining = ImportLimitPolicy.maximumBatchBytes
         for url in urls {
             let hasAccess = url.startAccessingSecurityScopedResource()
             defer {
-                if hasAccess {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            let sourceSize = QuickNoteAttachmentStorage.fileSize(at: url)
-            if sourceSize > maxImportedDocumentBytes {
-                failures.append(tooLargeMessage(for: url, size: sourceSize))
-                continue
+                if hasAccess { url.stopAccessingSecurityScopedResource() }
             }
             let ext = url.pathExtension.lowercased()
             let sourceType = documentSourceType(for: ext)
-            let pageCount: Int
             let fileType: String
             let category: ProjectDocumentCategory
-            let fileName: String
-            if sourceType == "pdf" {
-                pageCount = ProjectDetailFinanceDocumentHelper.pdfPageCount(at: url)
+            switch sourceType {
+            case "pdf":
                 fileType = "pdf"
                 category = linkedFinancialRecordId == nil ? .constructionRecord : .invoice
-                do {
-                    fileName = try ProjectDocumentStorage.saveImportedFileOrThrow(from: url, projectId: projectId, fileExtension: fileType)
-                } catch {
-                    failures.append("\(url.lastPathComponent)（保存失败）")
-                    continue
-                }
-            } else if sourceType == "image" {
-                pageCount = 1
+            case "image":
                 fileType = ext.isEmpty ? "jpg" : ext
                 category = linkedFinancialRecordId == nil ? .constructionRecord : .receipt
-                do {
-                    fileName = try ProjectDocumentStorage.saveImportedFileOrThrow(from: url, projectId: projectId, fileExtension: fileType)
-                } catch {
-                    failures.append("\(url.lastPathComponent)（保存失败）")
-                    continue
-                }
-            } else {
-                pageCount = 1
+            default:
                 fileType = ext.isEmpty ? "dat" : ext
                 category = .other
-                do {
-                    fileName = try ProjectDocumentStorage.saveImportedFileOrThrow(from: url, projectId: projectId, fileExtension: fileType)
-                } catch {
-                    failures.append("\(url.lastPathComponent)（保存失败）")
-                    continue
-                }
             }
+            let maxBytes = min(remaining, maxImportedDocumentBytes)
+            guard maxBytes > 0 else {
+                failures.append(AppLocalization.string("本次导入已达到容量上限。"))
+                break
+            }
+            let fileName: String
+            do {
+                let imported = try ProjectDocumentStorage.saveImportedFileOrThrow(
+                    from: url, projectId: projectId, fileExtension: fileType, maximumBytes: maxBytes
+                )
+                fileName = imported.name
+                remaining -= imported.bytes
+            } catch {
+                failures.append("\(url.lastPathComponent)（\(error.localizedDescription)）")
+                continue
+            }
+            let pageCount = fileType == "pdf"
+                ? ProjectDetailFinanceDocumentHelper.pdfPageCount(at: ProjectDocumentStorage.fileURL(for: fileName)) : 1
             let resolvedSettings = (ledgerSettings ?? ProjectDocumentImportLedgerSettings(category: category)).normalized
             appendProjectDocument(
                 fileName: fileName,
@@ -152,8 +145,7 @@ extension ProjectDetailFinanceDocumentActions {
     }
 
     static func image(from item: PhotosPickerItem) async -> ProjectDetailActionResult<UIImage> {
-        guard let data = try? await item.loadTransferable(type: Data.self),
-              let image = UIImage(data: data) else {
+        guard let image = await ImageDownsampleService.pickerImage(item) else {
             return .failure("相册图片读取失败。")
         }
         return .success(image)
@@ -207,7 +199,4 @@ extension ProjectDetailFinanceDocumentActions {
         return "file"
     }
 
-    private static func tooLargeMessage(for url: URL, size: Int) -> String {
-        ImportLimitPolicy.fileTooLargeMessage(fileName: url.lastPathComponent, size: size, limit: maxImportedDocumentBytes)
-    }
 }

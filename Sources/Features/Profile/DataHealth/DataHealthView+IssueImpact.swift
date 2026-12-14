@@ -27,16 +27,16 @@ extension DataHealthView {
 
     var referenceRepairConfirmMessage: String {
         var lines = [
-            l("将修复缺失引用、财务/仓库悬空附件映射、资料悬空关联和可置空的无效项目关联，不会删除任何照片、图纸、票据或随手记原文件。无法自动修复的项目关联会保留在“需手动处理项目关联”列表。")
+            loc("将修复缺失引用、财务/仓库悬空附件映射、资料悬空关联和可置空的无效项目关联，不会删除任何照片、图纸、票据或随手记原文件。无法自动修复的项目关联会保留在“需手动处理项目关联”列表。")
         ]
         let previews = Array(referenceRepairPreviewIssues.prefix(5))
         if !previews.isEmpty {
             lines.append("")
-            lines.append(l("影响记录预览："))
+            lines.append(loc("影响记录预览："))
             lines.append(contentsOf: previews.map { "- \($0.exportText)" })
             let remaining = max(referenceRepairPreviewIssues.count - previews.count, 0)
             if remaining > 0 {
-                lines.append(lf("- 其余 %lld 条可在异常列表中查看", Int64(remaining)))
+                lines.append(locFormat("- 其余 %lld 条可在异常列表中查看", Int64(remaining)))
             }
         }
         return lines.joined(separator: "\n")
@@ -44,16 +44,16 @@ extension DataHealthView {
 
     var orphanCleanupConfirmMessage: String {
         var lines = [
-            l("将删除未被任何记录引用的照片、图纸、票据和随手记附件。请先确认这些原件无需保留。")
+            loc("将删除未被任何记录引用的照片、图纸、票据和随手记附件。请先确认这些原件无需保留。")
         ]
         let previews = Array(orphanCleanupPreviewFiles.prefix(5))
         if !previews.isEmpty {
             lines.append("")
-            lines.append(l("影响文件预览："))
+            lines.append(loc("影响文件预览："))
             lines.append(contentsOf: previews.map { "- \(orphanFileKindTitle($0.kind)) · \($0.fileName)" })
             let remaining = max(orphanCleanupPreviewFiles.count - previews.count, 0)
             if remaining > 0 {
-                lines.append(lf("- 其余 %lld 个孤立文件可在异常列表中查看", Int64(remaining)))
+                lines.append(locFormat("- 其余 %lld 个孤立文件可在异常列表中查看", Int64(remaining)))
             }
         }
         return lines.joined(separator: "\n")
@@ -106,47 +106,49 @@ extension DataHealthView {
     func repairImpactTitle(_ repair: DataHealthIssueRepair) -> String {
         switch repair {
         case .clearDailyLogLegacyPhoto, .removeDailyLogPhoto:
-            return l("日志缺失照片引用将被清理")
+            return loc("日志缺失照片引用将被清理")
         case .clearSiteTodoBeforePhoto, .clearSiteTodoAfterPhoto:
-            return l("待办缺失照片引用将被清理")
+            return loc("待办缺失照片引用将被清理")
         case .removeProjectDocument:
-            return l("缺失资料记录将被移除并回收关联")
+            return loc("缺失资料记录将被移除并回收关联")
         case .removeQuickNoteAttachment:
-            return l("缺失随手记附件引用将被清理")
+            return loc("缺失随手记附件引用将被清理")
+        case .removeConstructionMethodAttachment:
+            return loc("缺失施工工艺附件引用将被清理")
         case .unlinkFinancialDocument:
-            return l("财务悬空附件映射将被解除")
+            return loc("财务悬空附件映射将被解除")
         case .unlinkWarehouseDocument:
-            return l("仓库悬空附件映射将被解除")
+            return loc("仓库悬空附件映射将被解除")
         case .clearDocumentLinkedFinancialRecord:
-            return l("资料悬空账目关联将被清空")
+            return loc("资料悬空账目关联将被清空")
         case .clearMaterialProject, .clearQuoteProject, .clearLaborProject, .clearDailyLogProject, .clearSiteTodoProject, .clearQuickNoteProject:
-            return l("无效项目关联将被清空")
+            return loc("无效项目关联将被清空")
         }
     }
 
     func trashImpactTitle(_ kind: DataHealthOrphanFileKind) -> String {
         switch kind {
         case .photo:
-            return l("孤立照片将移入回收站")
+            return loc("孤立照片将移入回收站")
         case .drawing:
-            return l("孤立图纸将移入回收站")
+            return loc("孤立图纸将移入回收站")
         case .projectDocument:
-            return l("孤立票据文件将移入回收站")
+            return loc("孤立票据文件将移入回收站")
         case .quickNoteAttachment:
-            return l("孤立随手记附件将移入回收站")
+            return loc("孤立随手记附件将移入回收站")
         }
     }
 
     func orphanFileKindTitle(_ kind: DataHealthOrphanFileKind) -> String {
         switch kind {
         case .photo:
-            return l("照片")
+            return loc("照片")
         case .drawing:
-            return l("图纸")
+            return loc("图纸")
         case .projectDocument:
-            return l("票据文件")
+            return loc("票据文件")
         case .quickNoteAttachment:
-            return l("随手记附件")
+            return loc("随手记附件")
         }
     }
 

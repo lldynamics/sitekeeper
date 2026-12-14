@@ -62,6 +62,7 @@ extension BackupView {
                         hasCompletedBackupExportTask = true
                         hasSeenBackupGuide = true
                     }
+                    store.publishWidgetData()
                     finalizeCloudBackupTask()
                 }
             } catch {

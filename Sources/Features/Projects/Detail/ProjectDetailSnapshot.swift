@@ -63,7 +63,7 @@ struct ProjectDetailSnapshot {
     }
 
     var quoteTotal: MoneyValue {
-        relatedQuotes.reduce(MoneyValue.zero) { $0 + ReportBuilder.quoteGrandTotal($1) }
+        ProjectBusinessQuoteMetrics(project: project, quotes: relatedQuotes).amount ?? .zero
     }
 
     var materialCostAuto: MoneyValue {
@@ -104,18 +104,11 @@ struct ProjectDetailSnapshot {
     }
 
     var missingReceiptCount: Int {
-        ProjectFinancialMetrics.missingReceiptRecords(relatedFinancialRecords) { record in
-            let linkedByRecord = !record.linkedDocumentIds.isEmpty
-            let linkedByDocument = relatedDocuments.contains { $0.linkedFinancialRecordId == record.id }
-            return linkedByRecord || linkedByDocument
-        }.count
+        ProjectFinancialMetrics.missingReceiptRecords(relatedFinancialRecords, documents: relatedDocuments).count
     }
 
     var unsettledFinancialCount: Int {
-        relatedFinancialRecords.filter { record in
-            record.normalizedStatus == .active
-                && !record.dueDate.isEmpty
-        }.count
+        relatedFinancialRecords.filter(\.isUnsettledFinancial).count
     }
 
     var hasTodayLog: Bool {

@@ -146,16 +146,63 @@ extension DataStore {
         guard !ids.isEmpty else { return }
 
         var records = projectFinancialRecords
-        for index in records.indices {
+        var didChangeRecords = false
+        for index in records.indices where records[index].linkedDocumentIds.contains(where: ids.contains) {
             records[index].linkedDocumentIds.removeAll { ids.contains($0) }
+            didChangeRecords = true
         }
-        replaceProjectFinancialRecords(records)
+        if didChangeRecords {
+            replaceProjectFinancialRecords(records)
+        }
 
         var movements = projectWarehouseMovements
-        for index in movements.indices {
+        var didChangeMovements = false
+        for index in movements.indices where movements[index].linkedDocumentIds.contains(where: ids.contains) {
             movements[index].linkedDocumentIds.removeAll { ids.contains($0) }
+            didChangeMovements = true
         }
-        replaceProjectWarehouseMovements(movements)
+        if didChangeMovements {
+            replaceProjectWarehouseMovements(movements)
+        }
+
+        var drawings = projectDrawings
+        var didChangeDrawings = false
+        for index in drawings.indices where drawings[index].linkedDocumentIDs.contains(where: ids.contains) {
+            drawings[index].linkedDocumentIDs.removeAll { ids.contains($0) }
+            didChangeDrawings = true
+        }
+        if didChangeDrawings {
+            replaceProjectDrawings(drawings)
+        }
+
+        var documents = projectDocuments
+        var didChangeDocuments = false
+        for index in documents.indices {
+            if let replacesId = documents[index].replacesDocumentId, ids.contains(replacesId) {
+                documents[index].replacesDocumentId = nil
+                didChangeDocuments = true
+            }
+            if let replacedById = documents[index].replacedByDocumentId, ids.contains(replacedById) {
+                documents[index].replacedByDocumentId = nil
+                didChangeDocuments = true
+            }
+        }
+        if didChangeDocuments {
+            replaceProjectDocuments(documents)
+        }
+
+        var updatedProjects = projects
+        var didChangeProjects = false
+        for pIndex in updatedProjects.indices {
+            for oIndex in updatedProjects[pIndex].changeOrders.indices
+                where updatedProjects[pIndex].changeOrders[oIndex].documentIDs.contains(where: ids.contains) {
+                updatedProjects[pIndex].changeOrders[oIndex].documentIDs.removeAll { ids.contains($0) }
+                didChangeProjects = true
+            }
+        }
+        if didChangeProjects {
+            replaceProjects(updatedProjects)
+        }
     }
 
     private static func isStorageCleanupTicketCategory(_ category: ProjectDocumentCategory) -> Bool {

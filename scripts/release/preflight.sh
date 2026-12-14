@@ -63,6 +63,12 @@ collect_junk_files() {
       -path './build' -prune -o \
       -path './.DerivedData*' -prune -o \
       -path './._.DerivedData*' -prune -o \
+      -path './android/.gradle' -prune -o \
+      -path './android/.idea' -prune -o \
+      -path './android/build' -prune -o \
+      -path './android/*/build' -prune -o \
+      -path './android/*/*/build' -prune -o \
+      -path './Native/AcadRustBridge/target' -prune -o \
       -type f \( -name '.DS_Store' -o -name '._*' \) -print
     find .git -type f -name '._*' -print
     git -c core.quotePath=false ls-files --cached -- \
@@ -293,13 +299,13 @@ validate_simulator_id() {
   simulator_bootstatus_ok "$simulator_id"
 }
 
-latest_available_ios_runtime() {
+available_ios_runtimes() {
   if [[ -n "$SIM_RUNTIME" ]]; then
-    echo "$SIM_RUNTIME"
+    printf '%s\n' "$SIM_RUNTIME"
     return 0
   fi
 
-  simctl list runtimes available 2>/dev/null | awk '/^iOS / {runtime=$NF} END {if (runtime) print runtime}'
+  simctl list runtimes available 2>/dev/null | awk '/^iOS / {r[++n]=$NF} END {for (i=n; i>=1; i--) print r[i]}'
 }
 
 candidate_iphone_device_types() {
@@ -323,35 +329,41 @@ candidate_iphone_device_types() {
         echo "$device_type"
       fi
     done
-    simctl list devicetypes 2>/dev/null | awk -F '[()]' '/iPhone/ {print $2}'
+    simctl list devicetypes 2>/dev/null | awk -F '[()]' '/iPhone/ && $2 !~ /Duo/ {print $2}'
   } | awk '!seen[$0]++'
 }
 
 create_temp_simulator() {
-  local runtime
-  runtime="$(latest_available_ios_runtime)"
-  [[ -n "$runtime" ]] || return 1
+  local runtimes=()
+  local runtime_item
+  while IFS= read -r runtime_item; do
+    [[ -n "$runtime_item" ]] && runtimes+=("$runtime_item")
+  done < <(available_ios_runtimes)
+  [[ ${#runtimes[@]} -gt 0 ]] || return 1
 
   local device_type
+  local runtime
   local created_id
   while IFS= read -r device_type; do
     [[ -n "$device_type" ]] || continue
-    local simulator_name="$SIMULATOR_NAME"
-    if ! created_id="$(simctl create "$simulator_name" "$device_type" "$runtime" 2>/dev/null)"; then
-      echo "WARN: Failed to create temporary simulator with $device_type on $runtime." >&2
-      continue
-    fi
+    for runtime in "${runtimes[@]}"; do
+      local simulator_name="$SIMULATOR_NAME"
+      if ! created_id="$(simctl create "$simulator_name" "$device_type" "$runtime" 2>/dev/null)"; then
+        echo "WARN: Failed to create temporary simulator with $device_type on $runtime." >&2
+        continue
+      fi
 
-    TEMP_SIM_ID="$created_id"
-    if validate_simulator_id "$TEMP_SIM_ID"; then
-      echo "==> Created temporary simulator: $TEMP_SIM_ID ($device_type, $runtime)" >&2
-      RESOLVED_SIM_ID="$TEMP_SIM_ID"
-      return 0
-    fi
+      TEMP_SIM_ID="$created_id"
+      if validate_simulator_id "$TEMP_SIM_ID"; then
+        echo "==> Created temporary simulator: $TEMP_SIM_ID ($device_type, $runtime)" >&2
+        RESOLVED_SIM_ID="$TEMP_SIM_ID"
+        return 0
+      fi
 
-    echo "WARN: Temporary simulator failed bootstatus: $TEMP_SIM_ID" >&2
-    cleanup_temp_simulator
-    TEMP_SIM_ID=""
+      echo "WARN: Temporary simulator failed bootstatus: $TEMP_SIM_ID" >&2
+      cleanup_temp_simulator
+      TEMP_SIM_ID=""
+    done
   done < <(candidate_iphone_device_types)
 
   return 1

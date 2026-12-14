@@ -113,7 +113,8 @@ extension DashboardView {
         }
         .buttonStyle(.plain)
         .simultaneousGesture(TapGesture().onEnded {
-            if let projectId = activity.projectId {
+            if let projectId = activity.projectId,
+               projectStore.projects.first(where: { $0.id == projectId })?.status == .active {
                 selectedProjectIdRaw = projectId.uuidString
             }
         })
@@ -121,7 +122,16 @@ extension DashboardView {
 
     func dashboardTimelineDestination(for activity: TimelineActivity) -> DashboardDestination {
         guard let projectId = activity.projectId else {
-            return .projectList()
+            switch activity.type {
+            case .log:
+                return .dailyLog(initialProjectId: nil, focusedLogId: activityRecordID(activity, prefix: "log"))
+            case .todo:
+                return .siteTodo(initialProjectId: nil, focusedTodoId: activityRecordID(activity, prefix: "todo"))
+            case .note:
+                return .quickNote(focusedNoteId: activityRecordID(activity, prefix: "note"))
+            default:
+                return .projectList()
+            }
         }
         switch activity.type {
         case .log:
@@ -244,12 +254,12 @@ private struct DashboardOverdueItemLink: View {
                         .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: AppSpacing.tight)
-                    Text(item.dueDate.storageText)
+                    Text(Formatters.displayDateText(item.dueDate))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.appRisk)
                 }
             } else {
-                IssueRow(title: item.title, value: item.dueDate.storageText, color: .appRisk)
+                IssueRow(title: item.title, value: Formatters.displayDateText(item.dueDate), color: .appRisk)
             }
         }
         .buttonStyle(.plain)

@@ -6,7 +6,7 @@ enum CloudBackupNetworkPolicy {
         guard requiresWiFi else { return .allow }
         let isWiFi = await CloudNetworkPolicyChecker.isUsingWiFi()
         guard isWiFi == true else {
-            return .skip(statusMessage: "自动备份已跳过：当前不是 Wi‑Fi 网络。")
+            return .skip(statusMessage: AppLocalization.string("自动备份已跳过：当前不是 Wi‑Fi 网络。"))
         }
         return .allow
     }

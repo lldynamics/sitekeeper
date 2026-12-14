@@ -2,23 +2,39 @@ import Foundation
 import UIKit
 
 extension PhotoStorage {
-    static func regenerateThumbnails(for fileNames: [String]) {
+    static func regenerateThumbnails(for fileNames: [String], preserveRestoreSpace: Bool = false) {
         for fileName in fileNames {
-            regenerateThumbnail(for: fileName)
+            autoreleasepool {
+                regenerateThumbnail(for: fileName, preserveRestoreSpace: preserveRestoreSpace)
+            }
         }
     }
 
-    static func regenerateThumbnail(for fileName: String) {
-        guard let data = data(for: fileName),
-              let image = UIImage(data: data) else { return }
-        let thumb = resize(image, maxSide: 800)
-        guard let thumbData = thumb.jpegData(compressionQuality: 0.7) else { return }
-        do {
-            try ensureDirectoryExists()
-            try thumbData.write(to: validatedThumbnailFileURL(for: fileName), options: .atomic)
-            PhotoCache.shared.invalidate(fileName: fileName)
-        } catch {
-            logIssue("thumbnail_generate_failed", fileName: fileName, error: error)
+    static func regenerateThumbnail(for fileName: String, preserveRestoreSpace: Bool = false) {
+        autoreleasepool {
+            do {
+                try ensureDirectoryExists()
+                let target = try validatedThumbnailFileURL(for: fileName)
+                if preserveRestoreSpace {
+                    PhotoCache.shared.invalidate(fileName: fileName)
+                    _ = try FileOps.removeIfExists(at: target, context: .init(
+                        event: "backup.restore.invalidate_stale_thumbnail", category: .zipArchive,
+                        source: "PhotoStorage.regenerateThumbnail"
+                    ))
+                    try FileOps.requireImportSpace(for: 0, in: target.deletingLastPathComponent())
+                }
+                let source = try validatedFileURL(for: fileName)
+                guard let thumbData = ImageDownsampleService.downsampledJPEGData(
+                    at: source, maxPixelSize: 800, compressionQuality: 0.7
+                ) else { return }
+                if preserveRestoreSpace {
+                    try FileOps.requireImportSpace(for: thumbData.count, in: target.deletingLastPathComponent())
+                }
+                try thumbData.write(to: target, options: .atomic)
+                PhotoCache.shared.invalidate(fileName: fileName)
+            } catch {
+                logIssue("thumbnail_generate_failed", fileName: fileName, error: error)
+            }
         }
     }
 

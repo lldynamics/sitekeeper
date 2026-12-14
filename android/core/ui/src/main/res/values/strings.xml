@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="core_ui_status_active">Active</string>
+    <string name="core_ui_status_paused">Paused</string>
+    <string name="core_ui_status_completed">Completed</string>
+    <string name="core_ui_status_settled">Settled</string>
+    <string name="core_ui_status_archived">Archived</string>
+    <string name="core_ui_preview_missing_file">Local attachment file is missing on this device.</string>
+    <string name="core_ui_preview_external_hint">This file format is opened via an external viewer installed on your device.</string>
+    <string name="core_ui_preview_render_failed">Unable to render an in-app preview for this file. Try opening it with an external app.</string>
+    <string name="core_ui_preview_page_indicator">Page %1$d / %2$d</string>
+    <string name="core_ui_preview_prev_page">Previous page</string>
+    <string name="core_ui_preview_next_page">Next page</string>
+    <string name="core_ui_preview_open_external">Open Externally</string>
+    <string name="core_ui_preview_close">Close</string>
+</resources>

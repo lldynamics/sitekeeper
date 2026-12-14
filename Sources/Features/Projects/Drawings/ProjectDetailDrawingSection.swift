@@ -32,7 +32,7 @@ struct ProjectDrawingSectionView: View {
                 ProjectInlineEmptyState(
                     AppLocalization.string("还没有图纸"),
                     systemImage: "doc.viewfinder",
-                    detail: AppLocalization.string("可上传 DWG、DXF、PDF；PDF 可系统预览，DWG/DXF 原件需通过外部专业看图软件打开。")
+                    detail: AppLocalization.string("可上传 DWG、DXF、PDF，支持应用内流畅看图预览，也可通过外部专业看图软件打开。")
                 )
                 Button(action: onImportDrawing) {
                     Label(AppLocalization.string("导图纸"), systemImage: "doc.viewfinder.fill")
@@ -173,7 +173,13 @@ struct ProjectDrawingSectionView: View {
             Button {
                 onPreview(drawing)
             } label: {
-                Label(openActionTitle(for: drawing), systemImage: "square.and.arrow.up")
+                Label(openActionTitle(for: drawing), systemImage: "eye")
+            }
+            if ProjectDetailDrawingHelper.isCADDrawingFile(drawing.fileType),
+               DrawingStorage.exists(fileName: drawing.fileName) {
+                ShareLink(item: DrawingStorage.fileURL(for: drawing.fileName)) {
+                    Label(AppLocalization.string("用外部专业看图软件打开"), systemImage: "square.and.arrow.up")
+                }
             }
         }
         .swipeActions(edge: .trailing) {

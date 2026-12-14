@@ -65,11 +65,14 @@ struct AppPDFPreviewTests {
         #expect(controller.nextButton.isEnabled)
     }
 
-    @Test func pdfRoutingIsCaseInsensitiveAndKeepsOtherFormatsOnQuickLook() {
+    @Test func pdfAndCADRoutingIsCaseInsensitiveAndKeepsOtherFormatsOnQuickLook() {
         for name in ["document.pdf", "document.PDF", "photo.jpg.pdf"] {
             #expect(AppFilePreviewRoute.route(for: URL(fileURLWithPath: name)) == .pdf)
         }
-        for name in ["image.png", "notes.txt", "drawing.dwg", "document.pdf.zip", "no-extension"] {
+        for name in ["drawing.dwg", "drawing.DWG", "plan.dxf", "plan.DXF"] {
+            #expect(AppFilePreviewRoute.route(for: URL(fileURLWithPath: name)) == .cad)
+        }
+        for name in ["image.png", "notes.txt", "document.pdf.zip", "no-extension"] {
             #expect(AppFilePreviewRoute.route(for: URL(fileURLWithPath: name)) == .quickLook)
         }
     }
@@ -77,11 +80,19 @@ struct AppPDFPreviewTests {
     @Test func delayedDismissalDoesNotClearASelectionOwnedByTheOtherPreview() {
         var pdf: URL? = URL(fileURLWithPath: "/document.pdf")
         AppFilePreviewRoute.dismiss(.quickLook, selection: &pdf)
+        AppFilePreviewRoute.dismiss(.cad, selection: &pdf)
         #expect(pdf != nil)
         AppFilePreviewRoute.dismiss(.pdf, selection: &pdf)
         #expect(pdf == nil)
+        var cad: URL? = URL(fileURLWithPath: "/plan.dwg")
+        AppFilePreviewRoute.dismiss(.pdf, selection: &cad)
+        AppFilePreviewRoute.dismiss(.quickLook, selection: &cad)
+        #expect(cad != nil)
+        AppFilePreviewRoute.dismiss(.cad, selection: &cad)
+        #expect(cad == nil)
         var text: URL? = URL(fileURLWithPath: "/document.txt")
         AppFilePreviewRoute.dismiss(.pdf, selection: &text)
+        AppFilePreviewRoute.dismiss(.cad, selection: &text)
         #expect(text != nil)
         AppFilePreviewRoute.dismiss(.quickLook, selection: &text)
         #expect(text == nil)

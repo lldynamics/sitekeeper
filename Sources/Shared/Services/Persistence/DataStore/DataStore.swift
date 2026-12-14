@@ -46,6 +46,7 @@ final class DataStore {
     var initialLoadTask: Task<Void, Never>?
     var needsSaveAfterInitialLoad = false
     var scheduledSaveTask: Task<Void, Never>?
+    @ObservationIgnored var scheduledSaveToken = UUID()
     let autosaveClock = ContinuousClock()
     var autosaveFirstMutationAt: ContinuousClock.Instant?
     var autosaveLastMutationAt: ContinuousClock.Instant?

@@ -80,7 +80,8 @@ extension ProjectDetailContainer {
     func previewDrawing(_ drawing: ProjectDrawing) {
         switch ProjectDetailAssetActions.previewDrawingURL(for: drawing, store: store) {
         case .success(let url):
-            if drawing.fileType.lowercased() == "pdf" {
+            let ext = drawing.fileType.lowercased()
+            if ext == "pdf" || ProjectDetailDrawingHelper.isCADDrawingFile(ext) {
                 assetState.quickLookURL = url
             } else {
                 assetState.drawingShareDrawingID = drawing.id

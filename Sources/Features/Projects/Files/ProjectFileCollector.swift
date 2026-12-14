@@ -6,53 +6,28 @@ enum ProjectFileCollector {
         items(in: ProjectFileCollectionSnapshot(projectId: projectId, projectStore: projectStore), category: category)
     }
 
-    static func items(in snapshot: ProjectFileCollectionSnapshot, category: ProjectFileCategory) -> [ProjectFileItem] {
-        switch category {
+    static func items(in snapshot: ProjectFileCollectionSnapshot, category: ProjectFileCategory,
+                      orderSameDateByID: Bool = false) -> [ProjectFileItem] {
+        let items = switch category {
         case .images:
-            return imageItems(in: snapshot)
+            imageItems(in: snapshot)
         case .drawings:
-            return drawingItems(in: snapshot)
+            drawingItems(in: snapshot)
         case .documents:
-            return documentItems(in: snapshot)
+            documentItems(in: snapshot)
         case .quickNoteAttachments:
-            return quickNoteAttachmentItems(in: snapshot)
+            quickNoteAttachmentItems(in: snapshot)
+        }
+        return items.sorted {
+            if orderSameDateByID, $0.sortDate == $1.sortDate { return $0.id < $1.id }
+            return $0.sortDate > $1.sortDate
         }
     }
 
     @MainActor
     static func allItems(for projectId: UUID, projectStore: ProjectStore) -> [ProjectFileItem] {
-        ProjectFileCategory.allCases.flatMap { category in
-            items(for: projectId, category: category, projectStore: projectStore)
-        }
-    }
-
-    @MainActor
-    static func count(for projectId: UUID, category: ProjectFileCategory, projectStore: ProjectStore) -> Int {
-        switch category {
-        case .images:
-            let logPhotoCount = projectStore.dailyLogs(for: projectId)
-                .reduce(0) { $0 + $1.photoAttachments.count }
-            let todoPhotoCount = projectStore.siteTodos(for: projectId)
-                .reduce(0) { count, todo in
-                    count
-                        + (todo.rectificationBeforePhotoFileName == nil ? 0 : 1)
-                        + (todo.rectificationAfterPhotoFileName == nil ? 0 : 1)
-                }
-            let quickNotePhotoCount = projectStore.quickNotes(for: projectId)
-                .flatMap(\.attachments)
-                .filter { [.photo, .drawing].contains($0.attachmentKind) }
-                .count
-            return logPhotoCount + todoPhotoCount + quickNotePhotoCount
-        case .drawings:
-            return projectStore.projectDrawings(for: projectId).count
-        case .documents:
-            return projectStore.projectDocuments(for: projectId).count
-        case .quickNoteAttachments:
-            return projectStore.quickNotes(for: projectId)
-                .flatMap(\.attachments)
-                .filter { ![QuickNoteAttachmentKind.photo, .drawing].contains($0.attachmentKind) }
-                .count
-        }
+        let snapshot = ProjectFileCollectionSnapshot(projectId: projectId, projectStore: projectStore)
+        return ProjectFileCategory.allCases.flatMap { items(in: snapshot, category: $0) }
     }
 
     private static func imageItems(in snapshot: ProjectFileCollectionSnapshot) -> [ProjectFileItem] {
@@ -102,21 +77,22 @@ enum ProjectFileCollector {
             }
         }
 
-        return result.sorted { $0.sortDate > $1.sortDate }
+        return result
     }
 
     private static func drawingItems(in snapshot: ProjectFileCollectionSnapshot) -> [ProjectFileItem] {
         snapshot.drawings
             .map { drawing in
                 let url = DrawingStorage.fileURL(for: drawing.fileName)
+                let metadata = fileMetadata(at: url)
                 return ProjectFileItem(
                     id: "drawing-\(drawing.id.uuidString)",
                     title: drawing.name,
                     subtitle: "\(drawing.version) · \(Formatters.displayDateText(drawing.importedAt))",
                     fileType: drawing.fileType,
                     url: url,
-                    exists: DrawingStorage.exists(fileName: drawing.fileName),
-                    size: DrawingStorage.fileSize(for: drawing.fileName),
+                    exists: metadata.exists,
+                    size: metadata.size,
                     category: .drawings,
                     systemImage: ProjectDetailDrawingHelper.drawingIcon(drawing.fileType),
                     thumbnailToken: nil,
@@ -124,21 +100,21 @@ enum ProjectFileCollector {
                     documentStatus: nil
                 )
             }
-            .sorted { $0.sortDate > $1.sortDate }
     }
 
     private static func documentItems(in snapshot: ProjectFileCollectionSnapshot) -> [ProjectFileItem] {
         snapshot.documents
             .map { document in
                 let url = ProjectDocumentStorage.fileURL(for: document.fileName)
+                let metadata = fileMetadata(at: url)
                 return ProjectFileItem(
                     id: "document-\(document.id.uuidString)",
                     title: document.title,
                     subtitle: "\(document.category.displayName) · \(Formatters.displayDateText(document.createdAt))",
                     fileType: document.fileType,
                     url: url,
-                    exists: ProjectDocumentStorage.exists(fileName: document.fileName),
-                    size: ProjectDocumentStorage.fileSize(for: document.fileName),
+                    exists: metadata.exists,
+                    size: metadata.size,
                     category: .documents,
                     systemImage: ProjectDetailFinanceDocumentHelper.documentIcon(document.category),
                     thumbnailToken: nil,
@@ -147,7 +123,6 @@ enum ProjectFileCollector {
                     documentLedgerIssueCount: documentLedgerIssueCount(document)
                 )
             }
-            .sorted { $0.sortDate > $1.sortDate }
     }
 
     private static func documentLedgerIssueCount(_ document: ProjectDocument) -> Int {
@@ -165,19 +140,19 @@ enum ProjectFileCollector {
                         quickNoteItem(note: note, attachment: attachment, category: .quickNoteAttachments)
                     }
             }
-            .sorted { $0.sortDate > $1.sortDate }
     }
 
     private static func photoItem(id: String, title: String, subtitle: String, sortText: BusinessDateValue, fileName: String) -> ProjectFileItem {
         let url = PhotoStorage.fileURL(for: fileName)
+        let metadata = fileMetadata(at: url)
         return ProjectFileItem(
             id: id,
             title: title,
             subtitle: subtitle,
             fileType: url.pathExtension.isEmpty ? "jpg" : url.pathExtension,
             url: url,
-            exists: PhotoStorage.exists(fileName: fileName),
-            size: PhotoStorage.fileSize(for: fileName),
+            exists: metadata.exists,
+            size: metadata.size,
             category: .images,
             systemImage: "photo",
             thumbnailToken: .photo(fileName: fileName),
@@ -193,20 +168,35 @@ enum ProjectFileCollector {
         title: String? = nil
     ) -> ProjectFileItem {
         let url = QuickNoteAttachmentStorage.fileURL(for: attachment.fileName)
+        let metadata = fileMetadata(at: url)
         return ProjectFileItem(
             id: "quicknote-\(note.id.uuidString)-\(attachment.id.uuidString)",
             title: title ?? attachment.displayName,
             subtitle: "\(Formatters.displayDateText(note.createdAt)) · \(attachment.attachmentKind.title)",
             fileType: url.pathExtension.isEmpty ? attachment.attachmentKind.title : url.pathExtension,
             url: url,
-            exists: QuickNoteAttachmentStorage.exists(fileName: attachment.fileName),
-            size: QuickNoteAttachmentStorage.fileSize(for: attachment.fileName),
+            exists: metadata.exists,
+            size: metadata.size,
             category: category,
             systemImage: attachment.attachmentKind.systemImage,
             thumbnailToken: .quickNote(kind: attachment.attachmentKind, fileName: attachment.fileName),
             sortDate: parsedDate(from: note.createdAt),
             documentStatus: nil
         )
+    }
+
+    private static func fileMetadata(at validatedURL: URL) -> (exists: Bool, size: Int) {
+        guard validatedURL.isFileURL else { return (false, 0) }
+        do {
+            let values = try validatedURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .totalFileAllocatedSizeKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { return (false, 0) }
+            return (true, values.fileSize ?? values.totalFileAllocatedSize ?? 0)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return (false, 0)
+        } catch {
+            DocumentStorageIssueLogger.record("project_file.metadata_failed", fileName: validatedURL.lastPathComponent, error: error)
+            return (false, 0)
+        }
     }
 
     static func parsedDate(from raw: BusinessDateValue) -> Date {

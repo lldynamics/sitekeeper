@@ -138,6 +138,16 @@ struct CalculationCoreTests {
         #expect(d2.resistance < d1.resistance)
     }
 
+    @Test func voltageDropThreePhaseUsesSqrtThreeInsteadOfTwoWayLoop() {
+        let singlePhase = EngineeringCalculations.voltageDrop(
+            current: 50, length: 100, section: 16, voltage: 380, isLoopLength: false, resistivity: 0.0175, isThreePhase: false
+        )
+        let threePhase = EngineeringCalculations.voltageDrop(
+            current: 50, length: 100, section: 16, voltage: 380, isLoopLength: false, resistivity: 0.0175, isThreePhase: true
+        )
+        #expect(abs(threePhase.dropV / singlePhase.dropV - sqrt(3) / 2) < 0.000_1)
+    }
+
     @Test func voltageDropValidatedRejectsNaN() {
         let result = EngineeringCalculations.voltageDropValidated(
             current: .nan,

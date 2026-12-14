@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">工地掌柜</string>
+    <string name="nav_dashboard">概览</string>
+    <string name="nav_projects">项目</string>
+    <string name="nav_calculators">计算器</string>
+    <string name="nav_quicknote">随手记</string>
+    <string name="nav_profile">我的</string>
+    <string name="restore_recovery_required">备份恢复尚未完成，恢复成功前暂停编辑。</string>
+    <string name="restore_recovery_retry">重试恢复</string>
+    <string name="restore_preparing">正在准备备份，正式恢复开始前可以取消。</string>
+</resources>

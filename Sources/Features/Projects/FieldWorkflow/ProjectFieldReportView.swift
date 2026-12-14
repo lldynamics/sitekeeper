@@ -92,6 +92,12 @@ struct ProjectFieldReportView: View {
         .navigationTitle(AppLocalization.string("日报与周报"))
         .navigationBarTitleDisplayMode(.inline)
         .appFilePreview($previewURL)
+        .onDisappear {
+            if let previewURL {
+                ExportFileURLPreparer.cleanup(fileURL: previewURL)
+                self.previewURL = nil
+            }
+        }
         .alert(AppLocalization.string("无法生成报表"), isPresented: Binding(
             get: { exportError != nil }, set: { if !$0 { exportError = nil } }
         )) {

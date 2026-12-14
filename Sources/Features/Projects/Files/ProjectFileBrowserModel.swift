@@ -47,22 +47,28 @@ struct ProjectFileBrowserSnapshot: Sendable {
 struct ProjectFilePreparedData: Sendable {
     let resultsByID: [String: ProjectFileSearchResult]
     let itemsByProject: [UUID: [ProjectFileCategory: [ProjectFileItem]]]
-    let indexRows: [ProjectFileSearchIndexRow]
+    let searchIndex: ProjectFileSearchIndexService
     let inspections: [ProjectDocumentDeliveryInspection]
 
     static func build(_ snapshot: ProjectFileBrowserSnapshot) throws -> Self {
-        var results: [ProjectFileSearchResult] = []
+        var resultsByID: [String: ProjectFileSearchResult] = [:]
+        var indexRows: [ProjectFileSearchIndexRow] = []
         var itemsByProject: [UUID: [ProjectFileCategory: [ProjectFileItem]]] = [:]
         var inspections: [ProjectDocumentDeliveryInspection] = []
         for project in snapshot.projects {
             let files = snapshot.filesByProject[project.id] ?? ProjectFileCollectionSnapshot()
             for category in ProjectFileCategory.allCases {
                 try Task.checkCancellation()
-                let items = ProjectFileCollector.items(in: files, category: category).sorted {
-                    $0.sortDate == $1.sortDate ? $0.id < $1.id : $0.sortDate > $1.sortDate
-                }
+                let items = ProjectFileCollector.items(in: files, category: category, orderSameDateByID: true)
                 itemsByProject[project.id, default: [:]][category] = items
-                results += items.map { ProjectFileSearchResult(project: project, item: $0) }
+                for item in items {
+                    let result = ProjectFileSearchResult(project: project, item: item)
+                    let row = indexRow(result)
+                    if resultsByID[row.id] == nil {
+                        resultsByID[row.id] = result
+                    }
+                    indexRows.append(row)
+                }
             }
             try Task.checkCancellation()
             inspections.append(ProjectDocumentDeliveryInspection(
@@ -71,8 +77,8 @@ struct ProjectFilePreparedData: Sendable {
             ))
         }
         try Task.checkCancellation()
-        return Self(resultsByID: Dictionary(results.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
-                    itemsByProject: itemsByProject, indexRows: results.map(indexRow),
+        return try Self(resultsByID: resultsByID, itemsByProject: itemsByProject,
+                    searchIndex: ProjectFileSearchIndexService(rows: indexRows),
                     inspections: inspections.sorted(by: inspectionOrder))
     }
 
@@ -114,7 +120,6 @@ final class ProjectFileBrowserModel {
     private(set) var isSearching = false
     private var generation = 0
     private let build: Build
-    private let index = ProjectFileSearchIndexService()
 
     init(build: @escaping Build = { try ProjectFilePreparedData.build($0) }) {
         self.build = build
@@ -126,14 +131,17 @@ final class ProjectFileBrowserModel {
 
     func refresh(snapshot: @autoclosure () -> ProjectFileBrowserSnapshot, signature: Int, keyword rawKeyword: String,
                  debounce: Duration = .milliseconds(300)) async {
+        guard !Task.isCancelled else { return }
         generation &+= 1
         let request = generation
         let query = rawKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
         isPreparing = loadedSignature != signature
         isSearching = !query.isEmpty
         defer {
-            if generation == request { isPreparing = false
-            isSearching = false }
+            if generation == request {
+                isPreparing = false
+                isSearching = false
+            }
         }
         do {
             if loadedSignature != signature {
@@ -144,15 +152,13 @@ final class ProjectFileBrowserModel {
                     try await work.value
                 } onCancel: { work.cancel() }
                 guard !Task.isCancelled, generation == request else { return }
-                await index.rebuild(signature: signature, rows: data.indexRows)
-                guard !Task.isCancelled, generation == request else { return }
                 prepared = data
                 loadedSignature = signature
                 resultIDs = []
             }
             if !query.isEmpty, !(await DebouncedTask.wait(for: debounce)) { return }
             guard !Task.isCancelled, generation == request else { return }
-            let ids = query.isEmpty ? [] : await index.search(keyword: query)
+            let ids = query.isEmpty ? [] : try await prepared?.searchIndex.search(keyword: query) ?? []
             guard !Task.isCancelled, generation == request else { return }
             resultIDs = ids
             keyword = query

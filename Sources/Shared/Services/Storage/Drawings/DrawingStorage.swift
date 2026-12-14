@@ -14,6 +14,13 @@ enum DrawingStorage {
     )
 
     static func saveImportedFileOrThrow(from sourceURL: URL, projectId: UUID) throws -> ProjectDrawing {
+        try saveImportedFileOrThrow(from: sourceURL, projectId: projectId,
+                                    maximumBytes: TransferLimitPolicy.maxImportBytes).drawing
+    }
+
+    static func saveImportedFileOrThrow(
+        from sourceURL: URL, projectId: UUID, maximumBytes: Int
+    ) throws -> (drawing: ProjectDrawing, bytes: Int) {
         guard let ext = drawingFileExtension(for: sourceURL) else {
             let rawType = sourceURL.pathExtension.lowercased()
             throw FileStorageError.unsupportedFileType(rawType.isEmpty ? AppLocalization.string("未知类型") : rawType)
@@ -34,21 +41,20 @@ enum DrawingStorage {
             }
         }
 
-        do {
-            try FileManager.default.copyItem(at: sourceURL, to: targetURL)
-        } catch {
-            throw FileStorageError.copyFailed(sourceURL.lastPathComponent)
-        }
-
-        return makeDrawing(
-            projectId: projectId,
-            displayName: displayName,
-            storedFileName: storedFileName,
-            fileType: ext
-        )
+        let bytes = try FileOps.copyImportedFile(from: sourceURL, to: targetURL, maximumBytes: maximumBytes)
+        let drawing = makeDrawing(projectId: projectId, displayName: displayName, storedFileName: storedFileName, fileType: ext)
+        return (drawing, bytes)
     }
 
     static func saveImportedDataOrThrow(data: Data, sourceFileName: String, projectId: UUID) throws -> ProjectDrawing {
+        try saveImportedDrawing(sourceFileName: sourceFileName, projectId: projectId) {
+            try data.write(to: $0, options: .atomic)
+        }
+    }
+
+    static func saveImportedDrawing(
+        sourceFileName: String, projectId: UUID, writeFile: (URL) throws -> Void
+    ) throws -> ProjectDrawing {
         let ext = (sourceFileName as NSString).pathExtension.lowercased()
         guard ProjectDrawing.allowedFileExtensions.contains(ext) else {
             throw FileStorageError.unsupportedFileType(ext.isEmpty ? AppLocalization.string("未知类型") : ext)
@@ -61,7 +67,7 @@ enum DrawingStorage {
         let targetURL = try validatedFileURL(for: storedFileName)
         try ensureDirectoryExists()
         do {
-            try data.write(to: targetURL, options: .atomic)
+            try writeFile(targetURL)
         } catch {
             throw FileStorageError.writeFailed(sourceFileName)
         }
@@ -145,6 +151,20 @@ enum DrawingStorage {
         }
     }
 
+    static func deletePermanently(fileNames: [String]) {
+        for fileName in fileNames {
+            do {
+                try fileFamily.deletePermanentlyOrThrow(
+                    fileName: fileName,
+                    event: "drawing.permanent_delete",
+                    source: "DrawingStorage.deletePermanently"
+                )
+            } catch {
+                DocumentStorageIssueLogger.record("drawing.permanent_delete_failed", fileName: fileName, error: error)
+            }
+        }
+    }
+
     static func deleteOrThrow(fileName: String) throws {
         try fileFamily.deleteOrThrow(
             fileName: fileName,
@@ -187,8 +207,10 @@ enum DrawingStorage {
     }
 
     static func orphanFileNames(for drawings: [ProjectDrawing]) -> [String] {
-        let referenced = referencedFileNames(for: drawings)
-        return allStoredFileNames().filter { !referenced.contains($0) }
+        let referencedKeys = Set(
+            referencedFileNames(for: drawings).map(AttachmentStoragePath.comparisonKey)
+        )
+        return allStoredFileNames().filter { !referencedKeys.contains(AttachmentStoragePath.comparisonKey($0)) }
     }
 
     static func restore(_ files: [DrawingBackupFile]) {

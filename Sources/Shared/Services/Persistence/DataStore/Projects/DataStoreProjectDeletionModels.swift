@@ -6,6 +6,7 @@ struct DataStoreProjectDeletionSnapshot {
     let quoteItems: [QuoteItem]
     let laborRecords: [LaborRecord]
     let dailyLogs: [DailyLog]
+    let historyRecords: [HistoryRecord]
     let progressTasks: [ProgressTask]
     let siteTodos: [SiteTodo]
     let projectDrawings: [ProjectDrawing]

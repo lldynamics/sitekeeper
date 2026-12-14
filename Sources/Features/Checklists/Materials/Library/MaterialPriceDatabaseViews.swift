@@ -343,7 +343,7 @@ struct MaterialPriceEditSheet: View {
                     TextField(AppLocalization.string("供应商"), text: $supplier)
                     if !suppliers.isEmpty {
                         Picker(AppLocalization.string("选择供应商"), selection: $supplier) {
-                            Text(AppLocalization.string("手动填写")).tag(supplier)
+                            Text(AppLocalization.string("手动填写")).tag("")
                             ForEach(suppliers) { item in
                                 Text(item.name).tag(item.name)
                             }

@@ -36,12 +36,22 @@ extension ProjectListView {
             return
         }
 
+        let deletedDailyLogIDs = deletion.snapshot.dailyLogs.filter { $0.projectId == pid }.map(\.id)
+        let deletedTodoIDs = deletion.snapshot.siteTodos.filter { $0.projectId == pid }.map(\.id)
+        let deletedFinancialIDs = deletion.snapshot.projectFinancialRecords.filter { $0.projectId == pid }.map(\.id)
         projectToDelete = nil
         undoableDeletion.queue(
             notice: $operationNotice,
             message: String(format: AppLocalization.string("已删除项目 %@"), normalizedName),
             commit: {
                 deletion.performDeferredFileCleanup()
+                let draftStore = BusinessDraftStore.scoped(to: store.storeURL)
+                draftStore.removeProjectDrafts(projectID: pid)
+                draftStore.discardEditDrafts(
+                    dailyLogIDs: deletedDailyLogIDs,
+                    siteTodoIDs: deletedTodoIDs,
+                    financialRecordIDs: deletedFinancialIDs
+                )
                 store.scheduleSave()
             },
             undo: {
@@ -147,7 +157,9 @@ extension ProjectListView {
     func customerPhoneURL(for project: Project) -> URL? {
         let raw = project.customerPhone.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
-        let normalized = raw.replacingOccurrences(of: " ", with: "")
+        let normalized = raw.filter { !" ()-".contains($0) }
+        let digits = normalized.hasPrefix("+") ? normalized.dropFirst() : normalized[...]
+        guard (1...20).contains(digits.count), digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
         return URL(string: "tel:\(normalized)")
     }
 

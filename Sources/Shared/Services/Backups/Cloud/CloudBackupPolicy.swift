@@ -37,13 +37,13 @@ enum CloudBackupAutoInterval: String, CaseIterable {
     var title: String {
         switch self {
         case .disabled:
-            return "关闭"
+            return AppLocalization.string("关闭")
         case .daily:
-            return "每天"
+            return AppLocalization.string("每天")
         case .every3Days:
-            return "每3天"
+            return AppLocalization.string("每3天")
         case .weekly:
-            return "每周"
+            return AppLocalization.string("每周")
         }
     }
 
@@ -143,7 +143,7 @@ enum CloudBackupContentError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noSelection:
-            return "请至少选择一类需要备份的内容。"
+            return AppLocalization.string("请至少选择一类需要备份的内容。")
         }
     }
 }

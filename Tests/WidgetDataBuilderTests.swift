@@ -17,8 +17,18 @@ struct WidgetDataBuilderTests {
         )
 
         #expect(result.projects.count == 2)
+        #expect(result.activeProjectCount == 2)
         #expect(result.projects.map(\.name).contains("A"))
         #expect(result.projects.map(\.name).contains("B"))
+    }
+
+    @Test func builderRetainsFullActiveProjectCountWhenSummariesAreCappedAtFive() {
+        let projects = (0..<8).map { index in
+            WidgetBuilderProjectInput(id: UUID(), name: "P\(index)", status: "active", isActive: true)
+        }
+        let result = WidgetDataBuilder.build(projects: projects, todos: [], tasks: [], stockLines: [])
+        #expect(result.projects.count == 5)
+        #expect(result.activeProjectCount == 8)
     }
 
     @Test func builderComputesTodoAndStockSummary() {
@@ -182,6 +192,7 @@ struct WidgetDataBuilderTests {
         let widgetEnglishStrings = try Self.sourceText(root, "Widget/en.lproj/Localizable.strings")
         let widgetChineseInfoStrings = try Self.sourceText(root, "Widget/zh-Hans.lproj/InfoPlist.strings")
         let widgetEnglishInfoStrings = try Self.sourceText(root, "Widget/en.lproj/InfoPlist.strings")
+        let widgetInfoPlist = try Self.sourceText(root, "Widget/Info.plist")
         let projectYAML = try Self.sourceText(root, "project.yml")
 
         #expect(script.contains("\"Widget\""))
@@ -199,10 +210,27 @@ struct WidgetDataBuilderTests {
         #expect(widgetEnglishStrings.contains("\"widget_configuration_description\" = \"Today's to-dos, project progress, and material stock at a glance\";"))
         #expect(widgetChineseInfoStrings.contains("\"CFBundleDisplayName\" = \"工地掌柜小组件\";"))
         #expect(widgetEnglishInfoStrings.contains("\"CFBundleDisplayName\" = \"Sitekeeper Widget\";"))
+        #expect(widgetInfoPlist.contains("<string>工地掌柜小组件</string>"))
+        #expect(widgetInfoPlist.contains("工地掌柜Widget") == false)
         #expect(projectYAML.contains("PRODUCT_NAME: SitekeeperWidget"))
-        #expect(projectYAML.contains("INFOPLIST_KEY_CFBundleDisplayName: 工地掌柜小组件"))
+        #expect(projectYAML.contains("INFOPLIST_KEY_CFBundleDisplayName:") == false)
         #expect(projectYAML.contains("PRODUCT_NAME: 工地掌柜Widget") == false)
-        #expect(projectYAML.contains("INFOPLIST_KEY_CFBundleDisplayName: 工地掌柜Widget") == false)
+    }
+
+    @Test func builderClampsOutOfRangeAndNonFiniteTaskCompletions() throws {
+        let project = WidgetBuilderProjectInput(id: UUID(), name: "进度校验", status: "active", isActive: true)
+        let result = WidgetDataBuilder.build(
+            projects: [project],
+            todos: [],
+            tasks: [
+                WidgetBuilderTaskInput(projectId: project.id, completion: -0.5),
+                WidgetBuilderTaskInput(projectId: project.id, completion: 1.5),
+                WidgetBuilderTaskInput(projectId: project.id, completion: .nan)
+            ],
+            stockLines: []
+        )
+        let summary = try #require(result.projects.first)
+        #expect(abs(summary.progress - (1.0 / 3.0)) < 0.0001)
     }
 
     @Test func widgetViewsAreSplitByFamilyAndLayoutLayers() throws {

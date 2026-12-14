@@ -2,8 +2,13 @@ import SwiftUI
 
 struct DrawingIssueReferencePane: View {
     let drawing: ProjectDrawing
+    var issuePins: [CADIssuePin] = []
     let onReferencePage: (Int) -> Void
+    var onPickCADLocation: ((CADPickedLocation) -> Void)?
+    var onReferenceMeasurement: ((String) -> Void)?
+
     @State private var currentPage = 0
+    @State private var pinPickRequestID: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -17,6 +22,23 @@ struct DrawingIssueReferencePane: View {
                 }
                 .disabled(currentPage == 0)
                 .accessibilityIdentifier("drawing-reference-page")
+            } else if ProjectDetailDrawingHelper.isCADDrawingFile(drawing.fileType),
+                      drawing.fileAvailabilityStatus != .missing,
+                      DrawingStorage.exists(fileName: drawing.fileName) {
+                AppCADDocumentView(
+                    url: DrawingStorage.fileURL(for: drawing.fileName),
+                    issuePins: issuePins,
+                    pinPickRequestID: pinPickRequestID,
+                    onPickIssueLocation: onPickCADLocation,
+                    onReferenceMeasurement: onReferenceMeasurement
+                )
+                Button {
+                    pinPickRequestID = UUID()
+                } label: {
+                    Label(AppLocalization.string("cad_pin_issue_button"), systemImage: "mappin.and.ellipse")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityIdentifier("drawing-reference-cad-pin")
             } else {
                 ContentUnavailableView(
                     AppLocalization.string("图纸原件"), systemImage: "doc.viewfinder",

@@ -104,8 +104,12 @@ extension PhotoStorage {
 
     private static func batchThumbnail(_ original: Data) throws -> Data {
         try autoreleasepool {
-            guard let image = UIImage(data: original) else { throw FileStorageError.invalidImageData }
-            guard let data = resize(image, maxSide: 800).jpegData(compressionQuality: 0.7) else {
+            guard let data = ImageDownsampleService.downsampledJPEGData(
+                original,
+                maxPixelSize: 800,
+                compressionQuality: 0.7
+            ) else {
+                guard UIImage(data: original) != nil else { throw FileStorageError.invalidImageData }
                 throw FileStorageError.imageEncodingFailed
             }
             return data

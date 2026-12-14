@@ -103,7 +103,9 @@ enum ReceiptOCRService {
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
         request.recognitionLanguages = ["zh-Hans", "en-US"]
-        let handler = VNImageRequestHandler(url: url, options: [:])
+        guard let image = ImageDownsampleService.downsampledImage(at: url, maxPixelSize: 3_200),
+              let cgImage = image.cgImage else { throw ReceiptOCRServiceError.recognizeFailed }
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         try handler.perform([request])
         return (request.results ?? [])
             .compactMap { $0.topCandidates(1).first?.string }
@@ -117,39 +119,51 @@ enum ReceiptOCRService {
         let pagesToScan = min(document.pageCount, 2)
         var collectedLines: [String] = []
         for index in 0..<pagesToScan {
-            guard let page = document.page(at: index),
-                  let image = renderedImage(for: page),
-                  let cgImage = image.cgImage else { continue }
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["zh-Hans", "en-US"]
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            try handler.perform([request])
-            let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            collectedLines.append(contentsOf: lines)
+            guard let page = document.page(at: index) else { continue }
+            var pageLines: [String] = []
+            if let image = renderedImage(for: page), let cgImage = image.cgImage {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                request.recognitionLanguages = ["zh-Hans", "en-US"]
+                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                do {
+                    try handler.perform([request])
+                    pageLines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                } catch {
+                    pageLines = []
+                }
+            }
+            if pageLines.isEmpty, let embeddedText = page.string, !embeddedText.isEmpty {
+                pageLines = embeddedText.components(separatedBy: .newlines)
+            }
+            collectedLines.append(contentsOf: pageLines)
         }
         return collectedLines.joined(separator: "\n")
     }
 
-    private static func renderedImage(for page: PDFPage) -> UIImage? {
+    static func renderedImage(for page: PDFPage) -> UIImage? {
         let pageBounds = page.bounds(for: .mediaBox)
         guard pageBounds.width > 0, pageBounds.height > 0 else { return nil }
+        let normalizedRotation = ((page.rotation % 360) + 360) % 360
+        let isQuarterTurn = normalizedRotation == 90 || normalizedRotation == 270
+        let orientedWidth = isQuarterTurn ? pageBounds.height : pageBounds.width
+        let orientedHeight = isQuarterTurn ? pageBounds.width : pageBounds.height
         let maxSide: CGFloat = 2_000
-        let scale = min(maxSide / max(pageBounds.width, pageBounds.height), 1)
-        let size = CGSize(width: max(pageBounds.width * scale, 1), height: max(pageBounds.height * scale, 1))
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { context in
+        let scale = min(maxSide / max(orientedWidth, orientedHeight), 2)
+        let targetSize = CGSize(width: max(orientedWidth * scale, 1), height: max(orientedHeight * scale, 1))
+        let thumbnail = page.thumbnail(of: targetSize, for: .mediaBox)
+        let renderSize = (thumbnail.size.width > 0 && thumbnail.size.height > 0) ? thumbnail.size : targetSize
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: renderSize, format: format).image { context in
             UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            context.cgContext.saveGState()
-            context.cgContext.scaleBy(x: scale, y: scale)
-            page.draw(with: .mediaBox, to: context.cgContext)
-            context.cgContext.restoreGState()
+            context.fill(CGRect(origin: .zero, size: renderSize))
+            thumbnail.draw(in: CGRect(origin: .zero, size: renderSize))
         }
     }
 
-    private static func parseStructuredResult(from text: String) -> ReceiptOCRResult {
+    static func parseStructuredResult(from text: String) -> ReceiptOCRResult {
         let lines = text
             .split(whereSeparator: \.isNewline)
             .map { normalizeLine(String($0)) }
@@ -188,8 +202,9 @@ enum ReceiptOCRService {
         ]
         var bestByAmount: [String: (amount: Decimal, score: Double, sourceLine: String)] = [:]
 
-        for line in lines where !line.contains("年") {
-            let numbers = numberCandidates(in: line)
+        for line in lines {
+            let sanitizedLine = strippingDates(from: line)
+            let numbers = numberCandidates(in: sanitizedLine)
                 .filter { $0 > 0 && $0 < 100_000_000 }
             guard !numbers.isEmpty else { continue }
 
@@ -321,8 +336,22 @@ enum ReceiptOCRService {
         return nil
     }
 
+    private static func strippingDates(from line: String) -> String {
+        let patterns = [
+            "20\\d{2}\\s*[年\\-\\./]\\s*\\d{1,2}\\s*[月\\-\\./]\\s*\\d{1,2}\\s*日?",
+            "20\\d{2}\\s*年(?:\\s*\\d{1,2}\\s*月)?"
+        ]
+        var sanitized = line
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let fullRange = NSRange(sanitized.startIndex..., in: sanitized)
+            sanitized = regex.stringByReplacingMatches(in: sanitized, range: fullRange, withTemplate: " ")
+        }
+        return sanitized
+    }
+
     private static func numberCandidates(in line: String) -> [Decimal] {
-        let pattern = "([0-9]{1,3}(?:[,，][0-9]{3})*(?:\\.[0-9]{1,2})|[0-9]+(?:\\.[0-9]{1,2})?)"
+        let pattern = "([0-9]{1,3}(?:[,，][0-9]{3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let range = NSRange(line.startIndex..., in: line)
         return regex.matches(in: line, range: range).compactMap { match in
@@ -338,6 +367,7 @@ enum ReceiptOCRService {
         let formatter = NumberFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2
         return formatter.string(from: NSDecimalNumber(decimal: decimal)) ?? "\(decimal)"
@@ -360,8 +390,7 @@ enum ReceiptOCRService {
               let day = Int(text[dayRange]) else {
             return nil
         }
-        guard (1...12).contains(month), (1...31).contains(day) else { return nil }
-        return String(format: "%04d-%02d-%02d", year, month, day)
+        return CalendarDay(year: year, month: month, day: day)?.storageText
     }
 
     private static func isValidCounterparty(_ text: String) -> Bool {

@@ -41,6 +41,7 @@ func widgetLocalizedUpdate(_ key: String, _ value: String) -> String {
 
 enum WidgetDeepLinkURL {
     static let todos = staticURL("sitekeeper://widget/todos")
+    static let projects = staticURL("sitekeeper://widget/projects")
     static let lowStock = staticURL("sitekeeper://widget/low-stock")
     static let missingReceipt = staticURL("sitekeeper://widget/missing-receipt")
     static let backupOverdue = staticURL("sitekeeper://widget/backup-overdue")

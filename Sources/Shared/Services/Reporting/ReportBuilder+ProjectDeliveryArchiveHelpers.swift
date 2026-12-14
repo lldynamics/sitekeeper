@@ -16,18 +16,15 @@ extension ReportBuilder {
         let currentDrawings = currentProjectPackageDrawings(drawings)
         let missingDrawingOriginalEntries = projectPackageMissingDrawingEntries(drawings)
         let openDrawingIssues = projectPackageOpenDrawingIssueRows(drawings: drawings, todos: todos)
-        let missingReceipts = projectPackageMissingReceiptRecords(
-            financialRecords: financialRecords,
+        let missingReceipts = ProjectFinancialMetrics.missingReceiptRecords(
+            financialRecords,
             documents: documents
         )
         let documentChecklist = DocumentArchiveChecklistSnapshot(
             documents: documents,
             requiredCategories: project.requiredDocumentCategories
         )
-        let unsettledRecords = financialRecords.filter { record in
-            record.normalizedStatus == .active
-                && !record.dueDate.isEmpty
-        }
+        let unsettledRecords = financialRecords.filter(\.isUnsettledFinancial)
         let unsettledAmount = unsettledRecords
             .reduce(MoneyValue.zero) { $0 + $1.amount }
         let deliveryHealth = projectDeliveryHealthReport(
@@ -146,7 +143,7 @@ extension ReportBuilder {
         var lines: [String] = [
             "",
             loc("3. 缺票检查"),
-            locFormat("   - 需票据账目: %lld 笔", Int64(financialRecords.filter(\.requiresAttachment).count)),
+            locFormat("   - 需票据账目: %lld 笔", Int64(financialRecords.filter { $0.countsInBusinessMetrics && $0.requiresAttachment }.count)),
             missingReceipts.isEmpty ? loc("   - 结果: 全部已关联票据/资料") : locFormat("   - 结果: 还有 %lld 笔缺票", Int64(missingReceipts.count))
         ]
 
@@ -212,8 +209,8 @@ extension ReportBuilder {
         quickNotes: [QuickNote]
     ) -> ProjectDeliveryPackageHealthReport {
         ProjectDeliveryPackageHealthReport(
-            missingReceiptCount: projectPackageMissingReceiptRecords(
-                financialRecords: financialRecords,
+            missingReceiptCount: ProjectFinancialMetrics.missingReceiptRecords(
+                financialRecords,
                 documents: documents
             ).count,
             drawingCount: drawings.count,
@@ -304,10 +301,30 @@ extension ReportBuilder {
         quickNotes: [QuickNote],
         todos: [SiteTodo] = []
     ) -> [ProjectPackageSourceReference] {
+        var usedPaths = Set<String>()
+        var nextSuffix: [String: Int] = [:]
+        func uniqueArchivePath(_ proposed: String) -> String {
+            if usedPaths.insert(proposed).inserted {
+                return proposed
+            }
+            let ns = proposed as NSString
+            let ext = ns.pathExtension
+            let stem = ext.isEmpty ? proposed : ns.deletingPathExtension
+            var counter = nextSuffix[proposed, default: 2]
+            while true {
+                let candidate = ext.isEmpty ? "\(stem)-\(counter)" : "\(stem)-\(counter).\(ext)"
+                if usedPaths.insert(candidate).inserted {
+                    nextSuffix[proposed] = counter + 1
+                    return candidate
+                }
+                counter += 1
+            }
+        }
+
         var references = documents.map { document in
             ProjectPackageSourceReference(
                 storage: .document, fileName: document.fileName,
-                archivePath: "\(ProjectPackageSchema.documentDirectory)/\(safeZipName(document.title))-\(document.fileName)",
+                archivePath: uniqueArchivePath("\(ProjectPackageSchema.documentDirectory)/\(safeZipName(document.title))-\(document.fileName)"),
                 missingDescription: locFormat("资料 %@", document.title),
                 checkProgress: locFormat("检查票据 %@", document.title),
                 writeProgress: locFormat("打包票据 %@", document.title),
@@ -317,7 +334,7 @@ extension ReportBuilder {
         references += drawings.map { drawing in
             ProjectPackageSourceReference(
                 storage: .drawing, fileName: drawing.fileName,
-                archivePath: "\(ProjectPackageSchema.drawingDirectory)/\(safeZipName(drawing.name))-\(drawing.fileName)",
+                archivePath: uniqueArchivePath("\(ProjectPackageSchema.drawingDirectory)/\(safeZipName(drawing.name))-\(drawing.fileName)"),
                 missingDescription: locFormat("图纸 %@", drawing.name),
                 checkProgress: locFormat("检查图纸 %@", drawing.name),
                 writeProgress: locFormat("打包图纸 %@", drawing.name),
@@ -325,10 +342,11 @@ extension ReportBuilder {
             )
         }
         for log in logs {
+            let safeDate = safeZipName(log.date.storageText, fallback: "date")
             references += log.photoAttachments.map { photo in
                 ProjectPackageSourceReference(
                     storage: .photo, fileName: photo.fileName,
-                    archivePath: "\(ProjectPackageSchema.photoDirectory)/\(log.date)-\(safeZipName(photo.tag.displayName))-\(photo.fileName)",
+                    archivePath: uniqueArchivePath("\(ProjectPackageSchema.photoDirectory)/\(safeDate)-\(safeZipName(photo.tag.displayName))-\(photo.fileName)"),
                     missingDescription: locFormat("照片 %@ %@", log.date.storageText, photo.tag.displayName),
                     checkProgress: locFormat("检查照片 %@ %@", log.date.storageText, photo.tag.displayName),
                     writeProgress: locFormat("打包照片 %@ %@", log.date.storageText, photo.tag.displayName),
@@ -345,7 +363,7 @@ extension ReportBuilder {
                 guard let name, !name.isEmpty else { continue }
                 references.append(ProjectPackageSourceReference(
                     storage: .photo, fileName: name,
-                    archivePath: "\(ProjectPackageSchema.photoDirectory)/todos/\(todo.id.uuidString)/\(stage)-\(name)",
+                    archivePath: uniqueArchivePath("\(ProjectPackageSchema.photoDirectory)/todos/\(todo.id.uuidString)/\(stage)-\(name)"),
                     missingDescription: locFormat("照片 %@ %@", todo.title, tag.displayName),
                     checkProgress: locFormat("检查照片 %@ %@", todo.title, tag.displayName),
                     writeProgress: locFormat("打包照片 %@ %@", todo.title, tag.displayName),
@@ -360,7 +378,7 @@ extension ReportBuilder {
             references += note.attachments.map { attachment in
                 ProjectPackageSourceReference(
                     storage: .quickNote, fileName: attachment.fileName,
-                    archivePath: "\(ProjectPackageSchema.quickNoteDirectory)/\(attachment.attachmentKind.rawValue)/\(created)-\(title)-\(attachment.fileName)",
+                    archivePath: uniqueArchivePath("\(ProjectPackageSchema.quickNoteDirectory)/\(attachment.attachmentKind.rawValue)/\(created)-\(title)-\(attachment.fileName)"),
                     missingDescription: locFormat("随手记附件 %@", note.title.isEmpty ? note.createdAt.storageText : note.title),
                     checkProgress: locFormat("检查随手记附件 %@", displayTitle),
                     writeProgress: locFormat("打包随手记附件 %@", displayTitle),

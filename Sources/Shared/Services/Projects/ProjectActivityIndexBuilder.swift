@@ -5,6 +5,7 @@ struct ProjectActivityIndexBuilder {
     let dateFormatter: DateFormatter
     var summaries: [UUID: ProjectActivitySummary] = [:]
     var todayProjectIDs: Set<UUID> = []
+    private var receiptLinks = ProjectFinancialReceiptLinks()
     private(set) var processedRecordCount = 0
 
     init(context: ProjectDayContext) {
@@ -68,13 +69,11 @@ struct ProjectActivityIndexBuilder {
     mutating func add(_ values: [ProjectDocument]) {
         processedRecordCount += values.count
         for document in values {
+            receiptLinks.add(document)
             var summary = summaries[document.projectId] ?? ProjectActivitySummary()
             summary.documentCount += 1
             if let createdAt = Formatters.parseDateOrDateTime(document.createdAt, timeZone: context.calendar.timeZone) ?? dateFormatter.date(from: document.createdAt) {
                 summary.latestDocumentDate = Self.maxDate(summary.latestDocumentDate, createdAt)
-            }
-            if let linkedFinancialRecordId = document.linkedFinancialRecordId {
-                summary.linkedFinancialRecordIDs.insert(linkedFinancialRecordId)
             }
             summaries[document.projectId] = summary
         }
@@ -101,15 +100,10 @@ struct ProjectActivityIndexBuilder {
             if record.countsInBusinessMetrics, record.isCollectionIncome {
                 summary.collectedIncomeAmount += record.amount
             }
-            if record.countsInBusinessMetrics, record.requiresAttachment {
-                let linkedByList = !record.linkedDocumentIds.isEmpty
-                let linkedByDocument = summary.linkedFinancialRecordIDs.contains(record.id)
-                if !(linkedByList || linkedByDocument) {
-                    summary.unattachedReceiptCount += 1
-                }
+            if record.countsInBusinessMetrics, record.requiresAttachment, !receiptLinks.containsDocument(for: record) {
+                summary.unattachedReceiptCount += 1
             }
-            if record.normalizedStatus == .active,
-               !record.dueDate.isEmpty {
+            if record.isUnsettledFinancial {
                 summary.unsettledFinancialCount += 1
             }
             summaries[record.projectId] = summary
@@ -162,7 +156,7 @@ extension ProjectActivityIndexBuilder {
     }
 
     static func hasSameActivity(_ lhs: ProjectDocument, _ rhs: ProjectDocument) -> Bool {
-        lhs.createdAt == rhs.createdAt && lhs.linkedFinancialRecordId == rhs.linkedFinancialRecordId
+        lhs.id == rhs.id && lhs.createdAt == rhs.createdAt && lhs.linkedFinancialRecordId == rhs.linkedFinancialRecordId
     }
 
     static func hasSameActivity(_ lhs: ProjectDrawing, _ rhs: ProjectDrawing) -> Bool {
@@ -174,8 +168,8 @@ extension ProjectActivityIndexBuilder {
             && lhs.countsInBusinessMetrics == rhs.countsInBusinessMetrics
             && lhs.isCollectionIncome == rhs.isCollectionIncome
             && lhs.requiresAttachment == rhs.requiresAttachment
-            && lhs.linkedDocumentIds.isEmpty == rhs.linkedDocumentIds.isEmpty
-            && lhs.normalizedStatus == rhs.normalizedStatus && lhs.dueDate.isEmpty == rhs.dueDate.isEmpty
+            && lhs.linkedDocumentIds == rhs.linkedDocumentIds
+            && lhs.isUnsettledFinancial == rhs.isUnsettledFinancial
     }
 
     static func hasSameActivity(_ lhs: ProjectWarehouseMovement, _ rhs: ProjectWarehouseMovement) -> Bool {

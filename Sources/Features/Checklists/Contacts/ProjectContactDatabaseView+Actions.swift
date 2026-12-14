@@ -94,22 +94,34 @@ extension ProjectContactDatabaseView {
         let all = projectContacts.filter { normalizedPhone($0.phone) == phoneKey }
         guard all.count > 1 else { return }
 
-        var toKeep = Set<UUID>()
-        let grouped = Dictionary(grouping: all, by: \.projectId)
-        for (_, contacts) in grouped {
-            let best = contacts.max { a, b in
-                let scoreA = [a.name, a.company, a.phone, a.note].filter { !$0.isEmpty }.count
-                let scoreB = [b.name, b.company, b.phone, b.note].filter { !$0.isEmpty }.count
-                return scoreA < scoreB
+        guard let originalBest = all.max(by: { a, b in
+            let scoreA = [a.name, a.company, a.phone, a.note].filter { !$0.isEmpty }.count + a.relatedProjectIds.count
+            let scoreB = [b.name, b.company, b.phone, b.note].filter { !$0.isEmpty }.count + b.relatedProjectIds.count
+            return scoreA < scoreB
+        }) else { return }
+
+        var mergedBest = originalBest
+        var mergedRelated = Set(mergedBest.relatedProjectIds)
+        for other in all where other.id != mergedBest.id {
+            mergedRelated.insert(other.projectId)
+            mergedRelated.formUnion(other.relatedProjectIds)
+            if mergedBest.company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !other.company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                mergedBest.company = other.company
             }
-            if let best {
-                toKeep.insert(best.id)
+            if mergedBest.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !other.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                mergedBest.note = other.note
             }
         }
-        let idsToDelete = Set(all.map(\.id)).subtracting(toKeep)
+        mergedRelated.remove(mergedBest.projectId)
+        mergedBest.relatedProjectIds = Array(mergedRelated)
+
+        let idsToDelete = Set(all.map(\.id)).subtracting([mergedBest.id])
         let targets = projectContacts.filter { idsToDelete.contains($0.id) }
         guard !targets.isEmpty else { return }
 
+        store.upsertProjectContact(mergedBest)
         let deletion = store.removeProjectContacts(
             ids: idsToDelete,
             audit: DataStoreDeletionAuditContext(
@@ -118,9 +130,19 @@ extension ProjectContactDatabaseView {
                 source: "ProjectContactDatabaseView"
             )
         )
-        queueContactDeletion(
-            deletion,
-            message: String(format: AppLocalization.string("已合并联系人，删除 %lld 个重复项"), Int64(deletion.deletedCount))
+        guard !deletion.isEmpty else { return }
+        undoableDeletion.queue(
+            notice: $operationNotice,
+            message: String(format: AppLocalization.string("已合并联系人，删除 %lld 个重复项"), Int64(deletion.deletedCount)),
+            commit: {
+                store.scheduleSave()
+            },
+            undo: {
+                store.upsertProjectContact(originalBest)
+                store.restoreProjectContacts(from: deletion)
+                store.scheduleSave()
+            },
+            audit: deletion.audit.map(UndoableDeletionAuditContext.init)
         )
     }
 

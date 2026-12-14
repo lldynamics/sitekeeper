@@ -114,6 +114,53 @@ enum FileOps {
         }
     }
 
+    static func availableImportBytes(in directory: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfFileSystem(forPath: directory.path)
+        guard let freeBytes = attributes[.systemFreeSize] as? NSNumber else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return max(0, freeBytes.intValue - 256 * 1024 * 1024)
+    }
+
+    static func requireImportSpace(for bytes: Int, in directory: URL) throws {
+        let available = try availableImportBytes(in: directory)
+        let allocationOverhead = 16 * 1024
+        guard available >= allocationOverhead, bytes >= 0, bytes <= available - allocationOverhead else {
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+    }
+
+    /// Count actual bytes from the provider and publish only a complete copy.
+    @discardableResult
+    static func copyImportedFile(from source: URL, to destination: URL, maximumBytes: Int) throws -> Int {
+        let manager = FileManager.default
+        let directory = destination.deletingLastPathComponent()
+        let maximumBytes = min(maximumBytes, try availableImportBytes(in: directory))
+        let temporary = directory.appendingPathComponent(".import-\(UUID().uuidString)")
+        guard !manager.fileExists(atPath: destination.path),
+              manager.createFile(atPath: temporary.path, contents: nil) else {
+            throw FileStorageError.copyFailed(source.lastPathComponent)
+        }
+        defer { try? manager.removeItem(at: temporary) }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        guard maximumBytes >= 0 else { throw CocoaError(.fileWriteOutOfSpace) }
+        let output = try FileHandle(forWritingTo: temporary)
+        defer { try? output.close() }
+        var copied = 0
+        while let chunk = try input.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            guard chunk.count <= maximumBytes - copied else {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try output.write(contentsOf: chunk)
+            copied += chunk.count
+        }
+        try output.close()
+        try manager.moveItem(at: temporary, to: destination)
+        return copied
+    }
+
     static func replaceByCopyWithRollback(
         from sourceURL: URL,
         to targetURL: URL,

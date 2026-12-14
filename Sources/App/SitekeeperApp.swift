@@ -6,6 +6,7 @@ struct SitekeeperApp: App {
     @State private var store: DataStore
     @State private var scenePhaseTask: Task<Void, Never>?
     @State private var backgroundFlushTask: Task<Void, Never>?
+    @State private var needsAnotherBackgroundFlush = false
     @State private var dayBoundaryRefreshTask: Task<Void, Never>?
     @State private var dueReminderRefreshTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
@@ -89,19 +90,26 @@ struct SitekeeperApp: App {
 #if DEBUG
                     guard !UITestLaunchConfig.isUITestSession else { return }
 #endif
+                    await store.awaitInitialLoad()
+                    guard !Task.isCancelled, store.canEditBusinessData else { return }
                     await CloudAutoBackupScheduler.shared.triggerIfNeeded(store: store)
                     await DueReminderNotificationScheduler.shared.refreshIfEnabled(
                         snapshot: DueReminderSnapshot(store: store)
                     )
                 }
             case .background, .inactive:
+                needsAnotherBackgroundFlush = true
                 guard backgroundFlushTask == nil else { break }
                 backgroundFlushTask = Task { @MainActor in
                     defer { backgroundFlushTask = nil }
                     await BackgroundTaskAssertion.application.run(named: "sitekeeper.final-save") {
-                        await store.flushSave()
-                        if store.hasUnpersistedMutations {
+                        while needsAnotherBackgroundFlush {
+                            needsAnotherBackgroundFlush = false
+                            let revisionBeforeFlush = store.mutationRevision
                             await store.flushSave()
+                            if store.hasUnpersistedMutations, store.mutationRevision > revisionBeforeFlush {
+                                needsAnotherBackgroundFlush = true
+                            }
                         }
                     }
                 }

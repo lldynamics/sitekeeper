@@ -105,17 +105,16 @@ extension ExportView {
             contentType: payload?.contentType ?? .data,
             defaultFilename: payload?.defaultFilename ?? "\(AppBrand.exportFilePrefix)_\(AppLocalization.string("导出"))"
         ) { result in
-            switch result {
-            case .success(let exportedURL):
-                guard validateExportedFile(at: exportedURL) else {
-                    presentExportError(AppLocalization.string("导出文件为空或写入不完整，请重试。"))
-                    return
-                }
+            let outcome = ExportCompletionHandler.evaluate(result, source: "ExportView")
+            switch outcome {
+            case .succeeded:
                 AppHaptics.success()
-            case .failure(let error):
-                if (error as NSError).code != NSUserCancelledError {
-                    presentExportError("\(AppLocalization.string("导出失败"))：\(error.localizedDescription)")
-                }
+            case .cancelled:
+                break
+            case .invalidFile:
+                presentExportError(AppLocalization.string("导出文件为空或写入不完整，请重试。"))
+            case .failed(let message):
+                presentExportError("\(AppLocalization.string("导出失败"))：\(message)")
             }
         }
     }

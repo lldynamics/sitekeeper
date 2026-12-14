@@ -198,12 +198,12 @@ extension ProjectDetailContainer {
     }
 
     func linkedDocuments(for record: ProjectFinancialRecord) -> [ProjectDocument] {
-        ProjectDetailFinanceDocumentActions.linkedDocuments(for: record, documents: projectStore.projectDocuments)
+        ProjectDetailFinanceDocumentActions.linkedDocuments(for: record, documents: projectStore.projectDocuments(for: record.projectId))
     }
 
     func linkDocument(_ documentID: UUID, to recordID: UUID) {
         guard let document = projectStore.projectDocuments.first(where: { $0.id == documentID }),
-              projectStore.projectFinancialRecords.contains(where: { $0.id == recordID }) else {
+              projectStore.projectFinancialRecords.contains(where: { $0.id == recordID && $0.projectId == document.projectId }) else {
             return
         }
 

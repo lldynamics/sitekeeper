@@ -7,8 +7,8 @@ extension DataHealthView {
             guard let id = item.projectId, !projectIdSet.contains(id) else { return nil }
             return invalidProjectIssue(
                 id: "invalid-material-project-\(item.id.uuidString)",
-                title: l("材料项目关联无效"),
-                detail: issueDetail([item.name, lf("原项目ID %@", shortId(id))]),
+                title: loc("材料项目关联无效"),
+                detail: issueDetail([item.name, locFormat("原项目ID %@", shortId(id))]),
                 systemImage: "shippingbox",
                 projectId: id,
                 route: .material(materialId: item.id),
@@ -19,8 +19,8 @@ extension DataHealthView {
             guard let id = item.projectId, !projectIdSet.contains(id) else { return nil }
             return invalidProjectIssue(
                 id: "invalid-quote-project-\(item.id.uuidString)",
-                title: l("报价项目关联无效"),
-                detail: issueDetail([item.name, lf("原项目ID %@", shortId(id))]),
+                title: loc("报价项目关联无效"),
+                detail: issueDetail([item.name, locFormat("原项目ID %@", shortId(id))]),
                 systemImage: "doc.text",
                 projectId: id,
                 route: .quote(quoteId: item.id),
@@ -31,8 +31,8 @@ extension DataHealthView {
             guard let id = item.projectId, !projectIdSet.contains(id) else { return nil }
             return invalidProjectIssue(
                 id: "invalid-labor-project-\(item.id.uuidString)",
-                title: l("人工项目关联无效"),
-                detail: issueDetail([item.date.storageText, item.workType, lf("原项目ID %@", shortId(id))]),
+                title: loc("人工项目关联无效"),
+                detail: issueDetail([item.date.storageText, item.workType, locFormat("原项目ID %@", shortId(id))]),
                 systemImage: "person.2",
                 projectId: id,
                 route: .labor(laborId: item.id),
@@ -43,8 +43,8 @@ extension DataHealthView {
             guard let id = item.projectId, !projectIdSet.contains(id) else { return nil }
             return invalidProjectIssue(
                 id: "invalid-log-project-\(item.id.uuidString)",
-                title: l("日志项目关联无效"),
-                detail: issueDetail([item.date.storageText, lf("原项目ID %@", shortId(id))]),
+                title: loc("日志项目关联无效"),
+                detail: issueDetail([item.date.storageText, locFormat("原项目ID %@", shortId(id))]),
                 systemImage: "book.pages",
                 projectId: id,
                 route: .dailyLog(projectId: nil, logId: item.id),
@@ -55,8 +55,8 @@ extension DataHealthView {
             guard let id = item.projectId, !projectIdSet.contains(id) else { return nil }
             return invalidProjectIssue(
                 id: "invalid-todo-project-\(item.id.uuidString)",
-                title: l("待办项目关联无效"),
-                detail: issueDetail([item.title, lf("原项目ID %@", shortId(id))]),
+                title: loc("待办项目关联无效"),
+                detail: issueDetail([item.title, locFormat("原项目ID %@", shortId(id))]),
                 systemImage: "checklist",
                 projectId: id,
                 route: .siteTodo(projectId: nil, todoId: item.id),
@@ -67,8 +67,8 @@ extension DataHealthView {
             guard let id = item.projectId, !projectIdSet.contains(id) else { return nil }
             return invalidProjectIssue(
                 id: "invalid-quicknote-project-\(item.id.uuidString)",
-                title: l("随手记项目关联无效"),
-                detail: issueDetail([item.title.isEmpty ? item.createdAt.storageText : item.title, lf("原项目ID %@", shortId(id))]),
+                title: loc("随手记项目关联无效"),
+                detail: issueDetail([item.title.isEmpty ? item.createdAt.storageText : item.title, locFormat("原项目ID %@", shortId(id))]),
                 systemImage: "square.and.pencil",
                 projectId: id,
                 route: .quickNote(noteId: item.id),
@@ -84,8 +84,8 @@ extension DataHealthView {
             guard !projectIdSet.contains(item.projectId) else { return nil }
             return manualInvalidProjectIssue(
                 id: "invalid-progress-project-\(item.id.uuidString)",
-                title: l("进度项目关联无效"),
-                detail: issueDetail([item.title, lf("原项目ID %@", shortId(item.projectId))]),
+                title: loc("进度项目关联无效"),
+                detail: issueDetail([item.title, locFormat("原项目ID %@", shortId(item.projectId))]),
                 systemImage: "calendar.badge.exclamationmark",
                 projectId: item.projectId
             )
@@ -94,8 +94,8 @@ extension DataHealthView {
             guard !projectIdSet.contains(item.projectId) else { return nil }
             return manualInvalidProjectIssue(
                 id: "invalid-drawing-project-\(item.id.uuidString)",
-                title: l("图纸项目关联无效"),
-                detail: issueDetail([item.name, lf("原项目ID %@", shortId(item.projectId))]),
+                title: loc("图纸项目关联无效"),
+                detail: issueDetail([item.name, locFormat("原项目ID %@", shortId(item.projectId))]),
                 systemImage: "doc.viewfinder",
                 projectId: item.projectId
             )
@@ -104,8 +104,8 @@ extension DataHealthView {
             guard !projectIdSet.contains(item.projectId) else { return nil }
             return manualInvalidProjectIssue(
                 id: "invalid-contact-project-\(item.id.uuidString)",
-                title: l("联系人项目关联无效"),
-                detail: issueDetail([item.name, lf("原项目ID %@", shortId(item.projectId))]),
+                title: loc("联系人项目关联无效"),
+                detail: issueDetail([item.name, locFormat("原项目ID %@", shortId(item.projectId))]),
                 systemImage: "person.crop.rectangle.stack",
                 projectId: item.projectId,
                 route: .contact(contactId: item.id)
@@ -115,8 +115,8 @@ extension DataHealthView {
             guard !projectIdSet.contains(item.projectId) else { return nil }
             return manualInvalidProjectIssue(
                 id: "invalid-financial-project-\(item.id.uuidString)",
-                title: l("财务项目关联无效"),
-                detail: issueDetail([Formatters.displayDateText(item.date), item.category.displayName, lf("原项目ID %@", shortId(item.projectId))]),
+                title: loc("财务项目关联无效"),
+                detail: issueDetail([Formatters.displayDateText(item.date), item.category.displayName, locFormat("原项目ID %@", shortId(item.projectId))]),
                 systemImage: "receipt",
                 projectId: item.projectId
             )
@@ -125,8 +125,8 @@ extension DataHealthView {
             guard !projectIdSet.contains(item.projectId) else { return nil }
             return manualInvalidProjectIssue(
                 id: "invalid-document-project-\(item.id.uuidString)",
-                title: l("资料项目关联无效"),
-                detail: issueDetail([item.title, lf("原项目ID %@", shortId(item.projectId))]),
+                title: loc("资料项目关联无效"),
+                detail: issueDetail([item.title, locFormat("原项目ID %@", shortId(item.projectId))]),
                 systemImage: "doc.richtext",
                 projectId: item.projectId
             )
@@ -135,8 +135,8 @@ extension DataHealthView {
             guard !projectIdSet.contains(item.projectId) else { return nil }
             return manualInvalidProjectIssue(
                 id: "invalid-warehouse-project-\(item.id.uuidString)",
-                title: l("仓库项目关联无效"),
-                detail: issueDetail([item.date.storageText, item.materialName, lf("原项目ID %@", shortId(item.projectId))]),
+                title: loc("仓库项目关联无效"),
+                detail: issueDetail([item.date.storageText, item.materialName, locFormat("原项目ID %@", shortId(item.projectId))]),
                 systemImage: "shippingbox",
                 projectId: item.projectId
             )
@@ -148,7 +148,7 @@ extension DataHealthView {
         storageIssues.enumerated().map { offset, text in
             DataHealthIssue(
                 id: "storage-issue-\(offset)-\(text.hashValue)",
-                title: l("存储错误记录"),
+                title: loc("存储错误记录"),
                 detail: text,
                 systemImage: "externaldrive.badge.exclamationmark",
                 color: .appRisk,
@@ -175,11 +175,11 @@ extension DataHealthView {
             systemImage: systemImage,
             color: .appWarning,
             severity: .high,
-            actionTitle: l("打开记录"),
+            actionTitle: loc("打开记录"),
             projectId: projectId,
             route: route,
             actions: [
-                .repair(title: l("修复该项"), repair: repair)
+                .repair(title: loc("修复该项"), repair: repair)
             ]
         )
     }
@@ -199,7 +199,7 @@ extension DataHealthView {
             systemImage: systemImage,
             color: .appWarning,
             severity: .high,
-            actionTitle: route == nil ? l("需手动处理") : l("打开记录"),
+            actionTitle: route == nil ? loc("需手动处理") : loc("打开记录"),
             projectId: projectId,
             route: route
         )

@@ -114,7 +114,8 @@ extension EngineeringCalculations {
         section: Double,
         voltage: Double,
         isLoopLength: Bool,
-        resistivity: Double
+        resistivity: Double,
+        isThreePhase: Bool = false
     ) -> Result<VoltageDropMetrics, CalculationError> {
         CalculationValidator.positive(current, field: "电流", max: Limits.currentMax)
             .flatMap { normalizedCurrent in
@@ -126,9 +127,18 @@ extension EngineeringCalculations {
                                     .flatMap { normalizedVoltage in
                                         CalculationValidator.positive(resistivity, field: "电阻率", max: Limits.resistivityMax)
                                             .flatMap { normalizedResistivity in
-                                                let effectiveLength = isLoopLength ? normalizedLength : normalizedLength * 2
-                                                let resistance = normalizedResistivity * effectiveLength / normalizedSection
-                                                let dropV = normalizedCurrent * resistance
+                                                let effectiveLength: Double
+                                                let resistance: Double
+                                                let dropV: Double
+                                                if isThreePhase {
+                                                    effectiveLength = normalizedLength
+                                                    resistance = normalizedResistivity * effectiveLength / normalizedSection
+                                                    dropV = sqrt(3) * normalizedCurrent * resistance
+                                                } else {
+                                                    effectiveLength = isLoopLength ? normalizedLength : normalizedLength * 2
+                                                    resistance = normalizedResistivity * effectiveLength / normalizedSection
+                                                    dropV = normalizedCurrent * resistance
+                                                }
                                                 let dropPercent = dropV / normalizedVoltage * 100
                                                 guard resistance.isFinite, dropV.isFinite, dropPercent.isFinite else {
                                                     return .failure(.notFinite(field: "计算结果"))
@@ -147,14 +157,23 @@ extension EngineeringCalculations {
             }
     }
 
-    static func voltageDrop(current: Double, length: Double, section: Double, voltage: Double, isLoopLength: Bool, resistivity: Double) -> (resistance: Double, dropV: Double, dropPercent: Double) {
+    static func voltageDrop(
+        current: Double,
+        length: Double,
+        section: Double,
+        voltage: Double,
+        isLoopLength: Bool,
+        resistivity: Double,
+        isThreePhase: Bool = false
+    ) -> (resistance: Double, dropV: Double, dropPercent: Double) {
         switch voltageDropValidated(
             current: current,
             length: length,
             section: section,
             voltage: voltage,
             isLoopLength: isLoopLength,
-            resistivity: resistivity
+            resistivity: resistivity,
+            isThreePhase: isThreePhase
         ) {
         case .success(let metrics):
             return (metrics.resistance, metrics.dropV, metrics.dropPercent)
@@ -163,7 +182,15 @@ extension EngineeringCalculations {
         }
     }
 
-    static func recommendedWireSection(current: Double, length: Double, voltage: Double, isLoopLength: Bool, isCopper: Bool, maxDropPercent: Double = 5) -> Double? {
+    static func recommendedWireSection(
+        current: Double,
+        length: Double,
+        voltage: Double,
+        isLoopLength: Bool,
+        isCopper: Bool,
+        maxDropPercent: Double = 5,
+        isThreePhase: Bool = false
+    ) -> Double? {
         guard current.isFinite, current > 0,
               length.isFinite, length > 0,
               voltage.isFinite, voltage > 0,
@@ -178,7 +205,8 @@ extension EngineeringCalculations {
                 section: section,
                 voltage: voltage,
                 isLoopLength: isLoopLength,
-                resistivity: resistivity
+                resistivity: resistivity,
+                isThreePhase: isThreePhase
             ) else { return false }
             let ampacity = ampacity(for: section, isCopper: isCopper)
             return drop.dropPercent <= maxDropPercent && current <= ampacity
@@ -264,12 +292,26 @@ extension EngineeringCalculations {
         }
     }
 
-    static func trayFillRateValidated(width: Double, height: Double, cableArea: Double) -> Result<Double, CalculationError> {
+    static func trayFillRateValidated(
+        width: Double,
+        height: Double,
+        cableArea: Double,
+        maxCableDiameter: Double = 0
+    ) -> Result<Double, CalculationError> {
         CalculationValidator.positive(width, field: "桥架宽度", max: Limits.lengthMax)
             .flatMap { normalizedWidth in
                 CalculationValidator.positive(height, field: "桥架高度", max: Limits.lengthMax)
                     .flatMap { normalizedHeight in
-                        CalculationValidator.nonNegative(cableArea, field: "电缆总面积", max: Limits.cableAreaMax)
+                        if maxCableDiameter > 0 {
+                            guard maxCableDiameter.isFinite else {
+                                return .failure(.notFinite(field: "电缆外径"))
+                            }
+                            let limitingDimension = min(normalizedWidth, normalizedHeight)
+                            if maxCableDiameter > limitingDimension {
+                                return .failure(.outOfRange(field: "电缆外径", min: 0, max: limitingDimension))
+                            }
+                        }
+                        return CalculationValidator.nonNegative(cableArea, field: "电缆总面积", max: Limits.cableAreaMax)
                             .flatMap { normalizedCableArea in
                                 let fillRate = normalizedCableArea / (normalizedWidth * normalizedHeight)
                                 guard fillRate.isFinite else {
@@ -281,16 +323,24 @@ extension EngineeringCalculations {
             }
     }
 
-    static func recommendedTraySize(cableArea: Double, maxFill: Double = 0.4) -> (width: Double, height: Double)? {
+    static func recommendedTraySize(
+        cableArea: Double,
+        maxFill: Double = 0.4,
+        maxCableDiameter: Double = 0
+    ) -> (width: Double, height: Double)? {
         guard cableArea.isFinite, cableArea > 0, cableArea <= Limits.cableAreaMax,
               maxFill.isFinite, maxFill > 0, maxFill <= 1 else {
+            return nil
+        }
+        if maxCableDiameter > 0, !maxCableDiameter.isFinite {
             return nil
         }
         return commonTraySizes.first {
             guard case .success(let fillRate) = trayFillRateValidated(
                 width: $0.width,
                 height: $0.height,
-                cableArea: cableArea
+                cableArea: cableArea,
+                maxCableDiameter: maxCableDiameter
             ) else { return false }
             return fillRate <= maxFill
         }
@@ -299,15 +349,22 @@ extension EngineeringCalculations {
 
 // MARK: - Three-phase balancing
 extension EngineeringCalculations {
-    /// Returns phase index (0=A, 1=B, 2=C) for each load using a greedy balancing strategy.
+    /// Returns phase index (0=A, 1=B, 2=C) for each load using a greedy LPT balancing strategy.
     static func assignThreePhases(currents: [Double]) -> [Int] {
+        guard !currents.isEmpty else { return [] }
         var totals = [0.0, 0.0, 0.0]
-        var assignments: [Int] = []
-        for current in currents {
+        var assignments = Array(repeating: 0, count: currents.count)
+        let indexed = currents.enumerated().map { index, raw in
+            (index: index, current: raw.isFinite ? max(raw, 0) : 0)
+        }
+        let ordered = indexed.sorted { lhs, rhs in
+            if lhs.current != rhs.current { return lhs.current > rhs.current }
+            return lhs.index < rhs.index
+        }
+        for item in ordered {
             let targetPhase = totals.enumerated().min(by: { $0.element < $1.element })?.offset ?? 0
-            assignments.append(targetPhase)
-            let normalizedCurrent = current.isFinite ? max(current, 0) : 0
-            totals[targetPhase] += normalizedCurrent
+            assignments[item.index] = targetPhase
+            totals[targetPhase] += item.current
         }
         return assignments
     }
@@ -327,5 +384,58 @@ extension EngineeringCalculations {
         let sanitizedTotals = phaseTotals.map { $0.isFinite ? max($0, 0) : 0 }
         guard let maxValue = sanitizedTotals.max(), let minValue = sanitizedTotals.min(), maxValue > 0 else { return 0 }
         return (maxValue - minValue) / maxValue * 100
+    }
+}
+
+// MARK: - Tile quantity estimation
+extension EngineeringCalculations {
+    struct TileEstimateMetrics: Equatable {
+        let floorArea: Double
+        let adjustedArea: Double
+        let adhesiveKg: Double
+        let pieceCount: Int
+        let packageCount: Int
+    }
+
+    static func tileEstimate(
+        roomLengthMeters: Decimal,
+        roomWidthMeters: Decimal,
+        tileLengthMillimeters: Decimal,
+        tileWidthMillimeters: Decimal,
+        wastePercent: Decimal,
+        piecesPerPackage: Int
+    ) -> TileEstimateMetrics? {
+        guard !roomLengthMeters.isNaN,
+              !roomWidthMeters.isNaN,
+              !tileLengthMillimeters.isNaN,
+              !tileWidthMillimeters.isNaN,
+              !wastePercent.isNaN,
+              roomLengthMeters > 0,
+              roomWidthMeters > 0,
+              tileLengthMillimeters > 0,
+              tileWidthMillimeters > 0,
+              wastePercent >= 0,
+              piecesPerPackage >= 1 else {
+            return nil
+        }
+        let floorArea = roomLengthMeters * roomWidthMeters
+        let adjustedArea = floorArea * (Decimal(1) + wastePercent / Decimal(100))
+        let tileArea = (tileLengthMillimeters / Decimal(1000)) * (tileWidthMillimeters / Decimal(1000))
+        guard !floorArea.isNaN, !adjustedArea.isNaN, !tileArea.isNaN, tileArea > 0 else { return nil }
+        var rawPieces = adjustedArea / tileArea
+        guard !rawPieces.isNaN else { return nil }
+        var roundedPieces = Decimal()
+        NSDecimalRound(&roundedPieces, &rawPieces, 0, .up)
+        guard !roundedPieces.isNaN, roundedPieces >= 0, roundedPieces <= Decimal(Int.max) else { return nil }
+        let pieceCount = NSDecimalNumber(decimal: roundedPieces).intValue
+        guard pieceCount >= 0 else { return nil }
+        let packageCount = (pieceCount / piecesPerPackage) + ((pieceCount % piecesPerPackage) == 0 ? 0 : 1)
+        return TileEstimateMetrics(
+            floorArea: NSDecimalNumber(decimal: floorArea).doubleValue,
+            adjustedArea: NSDecimalNumber(decimal: adjustedArea).doubleValue,
+            adhesiveKg: NSDecimalNumber(decimal: adjustedArea * Decimal(5)).doubleValue,
+            pieceCount: pieceCount,
+            packageCount: packageCount
+        )
     }
 }

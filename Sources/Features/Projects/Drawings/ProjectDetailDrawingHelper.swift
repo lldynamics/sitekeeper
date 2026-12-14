@@ -33,9 +33,14 @@ enum ProjectDetailDrawingHelper {
         }
     }
 
-    static func requiresExternalViewer(_ fileType: String) -> Bool {
+    static func isCADDrawingFile(_ fileType: String) -> Bool {
         let normalized = fileType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return normalized == "dwg" || normalized == "dxf"
+    }
+
+    static func requiresExternalViewer(_ fileType: String) -> Bool {
+        let normalized = fileType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["pdf", "dwg", "dxf"].contains(normalized)
     }
 
     static func openCapabilityText(for fileType: String) -> String {
@@ -43,8 +48,8 @@ enum ProjectDetailDrawingHelper {
         if normalized == "pdf" {
             return AppLocalization.string("PDF 可预览")
         }
-        if requiresExternalViewer(normalized) {
-            return AppLocalization.string("外部专业看图软件打开")
+        if isCADDrawingFile(normalized) {
+            return AppLocalization.string("内置 CAD 预览")
         }
         return AppLocalization.string("文件独立打开")
     }

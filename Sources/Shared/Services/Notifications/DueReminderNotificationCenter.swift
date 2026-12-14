@@ -4,6 +4,8 @@ import UserNotifications
 protocol DueReminderNotificationDelivering {
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
     func pendingNotificationRequests() async -> [UNNotificationRequest]
+    func deliveredNotificationRequests() async -> [UNNotificationRequest]
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String])
     func add(_ request: UNNotificationRequest) async throws
     func removePendingNotificationRequests(withIdentifiers identifiers: [String])
 }
@@ -18,6 +20,14 @@ final class SystemDueReminderNotificationCenter: DueReminderNotificationDeliveri
 
     func pendingNotificationRequests() async -> [UNNotificationRequest] {
         await center.pendingNotificationRequests()
+    }
+
+    func deliveredNotificationRequests() async -> [UNNotificationRequest] {
+        await center.deliveredNotifications().map(\.request)
+    }
+
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
     func add(_ request: UNNotificationRequest) async throws {

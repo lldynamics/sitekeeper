@@ -73,7 +73,7 @@ extension DataStore {
     }
 
     func mergeDailyLogsByID(_ logs: [DailyLog]) {
-        replaceDailyLogs(mergedProjectActivityElementsByID(dailyLogs, with: logs))
+        replaceDailyLogs(mergedUniqueByID(dailyLogs, with: logs))
     }
 
     func restoreDailyLogs(from deletion: DataStoreRemovalResult<DailyLog>) {
@@ -87,7 +87,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<DailyLog> {
-        removeProjectActivityElements(
+        let result = removeElements(
             from: dailyLogs,
             ids: ids,
             id: \.id,
@@ -96,5 +96,18 @@ extension DataStore {
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
         )
+        if !result.isEmpty {
+            let removedIDs = Set(result.removed.map(\.id))
+            var drawings = projectDrawings
+            var didChange = false
+            for index in drawings.indices where drawings[index].linkedLogIDs.contains(where: removedIDs.contains) {
+                drawings[index].linkedLogIDs.removeAll { removedIDs.contains($0) }
+                didChange = true
+            }
+            if didChange {
+                replaceProjectDrawings(drawings)
+            }
+        }
+        return result
     }
 }

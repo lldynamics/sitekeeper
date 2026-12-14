@@ -177,18 +177,46 @@ extension MaterialListView {
     }
 
     func applyMaterialTemplate(_ template: ProjectTemplate) {
-        guard let line = template.content
+        let lines = template.content
             .split(separator: "\n")
-            .map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty }) else { return }
-        let parsed = NumericInputSupport.parseMaterialTemplateLine(
-            line,
-            defaultNumber: "1",
-            defaultUnit: AppLocalization.string("材料默认单位")
-        )
-        newName = parsed.name.isEmpty ? template.name : parsed.name
-        newQty = parsed.quantity
-        newUnit = parsed.unit
-        operationMessage = AppLocalization.string("已套用材料模板")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return }
+        let defaultUnit = AppLocalization.string("材料默认单位")
+        if lines.count == 1, let line = lines.first {
+            let parsed = NumericInputSupport.parseMaterialTemplateLine(
+                line,
+                defaultNumber: "1",
+                defaultUnit: defaultUnit
+            )
+            newName = parsed.name.isEmpty ? template.name : parsed.name
+            newQty = parsed.quantity
+            newUnit = parsed.unit
+            operationMessage = AppLocalization.string("已套用材料模板")
+            return
+        }
+        for line in lines {
+            let parsed = NumericInputSupport.parseMaterialTemplateLine(
+                line,
+                defaultNumber: "1",
+                defaultUnit: defaultUnit
+            )
+            store.appendMaterialItem(
+                MaterialItem(
+                    name: parsed.name.isEmpty ? template.name : parsed.name,
+                    quantity: NumericInputSupport.quantity(parsed.quantity),
+                    unit: parsed.unit,
+                    unitPrice: .zero,
+                    specification: "",
+                    brand: "",
+                    supplier: "",
+                    purchaseStatus: newPurchaseStatus,
+                    arrivalDate: newArrivalDate,
+                    projectId: newProjectId
+                )
+            )
+        }
+        store.scheduleSave()
+        operationMessage = String(format: AppLocalization.string("已按模板导入 %lld 条材料"), Int64(lines.count))
     }
 }

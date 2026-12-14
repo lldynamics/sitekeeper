@@ -182,7 +182,7 @@ enum RealtimeSearchSuggestionBuilder {
         let cappedLimit = max(limit, 0)
         guard cappedLimit > 0 else { return [] }
 
-        let projectNameByID = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0.name) })
+        let projectNameByID = Dictionary(projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         var ranked = commandSuggestions(query: keyword, categories: categories)
         ranked += projectSuggestions(query: keyword, categories: categories, projects: categories.contains(.project) ? projects.filter { projectID == nil || $0.id == projectID } : [])
         ranked += contactSuggestions(query: keyword, categories: categories, contacts: categories.contains(.contact) ? contacts.filter { contact in

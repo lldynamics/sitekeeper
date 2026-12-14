@@ -193,14 +193,18 @@ struct DocumentScannerView: UIViewControllerRepresentable {
 
         private func makePDF(from scan: VNDocumentCameraScan) -> Data {
             let firstImage = scan.pageCount > 0 ? scan.imageOfPage(at: 0).resizedForDocument(longEdge: 1800) : UIImage()
-            let pageSize = firstImage.size == .zero ? CGSize(width: 595, height: 842) : firstImage.size
-            let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: pageSize))
+            let fallbackSize = firstImage.size == .zero ? CGSize(width: 595, height: 842) : firstImage.size
+            let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: fallbackSize))
             return renderer.pdfData { context in
                 for index in 0..<scan.pageCount {
-                    let image = scan.imageOfPage(at: index).resizedForDocument(longEdge: 1800)
-                    let compressed = UIImage(data: image.jpegData(compressionQuality: 0.7) ?? Data()) ?? image
-                    context.beginPage()
-                    compressed.draw(in: CGRect(origin: .zero, size: pageSize))
+                    autoreleasepool {
+                        let image = scan.imageOfPage(at: index).resizedForDocument(longEdge: 1800)
+                        let compressed = UIImage(data: image.jpegData(compressionQuality: 0.7) ?? Data()) ?? image
+                        let pageSize = compressed.size == .zero ? fallbackSize : compressed.size
+                        let pageBounds = CGRect(origin: .zero, size: pageSize)
+                        context.beginPage(withBounds: pageBounds, pageInfo: [:])
+                        compressed.draw(in: pageBounds)
+                    }
                 }
             }
         }
@@ -304,8 +308,10 @@ extension UIImage {
         let baseRect = CGRect(origin: .zero, size: size)
         guard size.width > 0, size.height > 0 else { return self }
         let layout = WatermarkCameraLayout.make(context: watermarkContext, capturedAt: capturedAt, canvasSize: size)
-        let format = UIGraphicsImageRendererFormat.default()
+        let format = UIGraphicsImageRendererFormat()
         format.scale = scale
+        format.opaque = true
+        format.preferredRange = .standard
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         return renderer.image { _ in
             draw(in: baseRect)
@@ -318,7 +324,11 @@ extension UIImage {
         guard currentLongEdge > longEdge, currentLongEdge > 0 else { return self }
         let ratio = longEdge / currentLongEdge
         let newSize = CGSize(width: size.width * ratio, height: size.height * ratio)
-        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
         return renderer.image { _ in
             draw(in: CGRect(origin: .zero, size: newSize))
         }

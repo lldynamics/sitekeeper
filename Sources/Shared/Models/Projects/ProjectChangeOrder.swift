@@ -47,6 +47,27 @@ struct ProjectChangeOrder: Identifiable, Codable, Equatable, Sendable {
         self.documentIDs = documentIDs
     }
 
+    enum CodingKeys: String, CodingKey {
+        case id, title, detail, proposedAmount, confirmedAmount, requester, createdAt
+        case confirmationState, confirmedBy, confirmedAt, confirmationNote, documentIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        detail = try container.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        proposedAmount = try container.decodeIfPresent(MoneyValue.self, forKey: .proposedAmount) ?? .empty
+        confirmedAmount = try container.decodeIfPresent(MoneyValue.self, forKey: .confirmedAmount) ?? .empty
+        requester = try container.decodeIfPresent(String.self, forKey: .requester) ?? ""
+        createdAt = try container.decodeIfPresent(BusinessDateValue.self, forKey: .createdAt) ?? .empty
+        confirmationState = try container.decodeStringEnum(ConfirmationState.self, forKey: .confirmationState, default: .draft)
+        confirmedBy = try container.decodeIfPresent(String.self, forKey: .confirmedBy) ?? ""
+        confirmedAt = try container.decodeIfPresent(BusinessDateValue.self, forKey: .confirmedAt)
+        confirmationNote = try container.decodeIfPresent(String.self, forKey: .confirmationNote) ?? ""
+        documentIDs = try container.decodeIfPresent([UUID].self, forKey: .documentIDs) ?? []
+    }
+
     func validate(projectID: UUID, documents: [ProjectDocument]) throws {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ValidationError.titleRequired

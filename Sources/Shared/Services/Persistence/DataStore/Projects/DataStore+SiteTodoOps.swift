@@ -22,7 +22,7 @@ extension DataStore {
     }
 
     func mergeSiteTodosByID(_ todos: [SiteTodo]) {
-        replaceSiteTodos(mergedProjectActivityElementsByID(siteTodos, with: todos))
+        replaceSiteTodos(mergedUniqueByID(siteTodos, with: todos))
     }
 
     func restoreSiteTodos(from deletion: DataStoreRemovalResult<SiteTodo>) {
@@ -36,7 +36,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<SiteTodo> {
-        removeProjectActivityElements(
+        let result = removeElements(
             from: siteTodos,
             ids: ids,
             id: \.id,
@@ -45,5 +45,18 @@ extension DataStore {
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
         )
+        if !result.isEmpty {
+            let removedIDs = Set(result.removed.map(\.id))
+            var drawings = projectDrawings
+            var didChange = false
+            for index in drawings.indices where drawings[index].linkedTodoIDs.contains(where: removedIDs.contains) {
+                drawings[index].linkedTodoIDs.removeAll { removedIDs.contains($0) }
+                didChange = true
+            }
+            if didChange {
+                replaceProjectDrawings(drawings)
+            }
+        }
+        return result
     }
 }

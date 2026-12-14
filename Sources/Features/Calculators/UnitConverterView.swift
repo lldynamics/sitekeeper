@@ -29,31 +29,33 @@ struct UnitConverterView: View {
     }
 
     // factor: 1 unit = factor base units (base unit: meter / square meter / kilogram)
-    private let units: [ConvCategory: [UnitOption]] = [
-        .length: [
-            UnitOption(id: .lengthMeter, factor: 1, displayName: CalculatorCopy.unitMeter),
-            UnitOption(id: .lengthKilometer, factor: 1000, displayName: CalculatorCopy.unitKilometer),
-            UnitOption(id: .lengthCentimeter, factor: 0.01, displayName: CalculatorCopy.unitCentimeter),
-            UnitOption(id: .lengthMillimeter, factor: 0.001, displayName: CalculatorCopy.unitMillimeter),
-            UnitOption(id: .lengthFoot, factor: 0.3048, displayName: CalculatorCopy.unitFoot),
-            UnitOption(id: .lengthInch, factor: 0.0254, displayName: CalculatorCopy.unitInch),
-            UnitOption(id: .lengthYard, factor: 0.9144, displayName: CalculatorCopy.unitYard),
-        ],
-        .area: [
-            UnitOption(id: .areaSquareMeter, factor: 1, displayName: CalculatorCopy.unitSquareMeter),
-            UnitOption(id: .areaSquareKilometer, factor: 1_000_000, displayName: CalculatorCopy.unitSquareKilometer),
-            UnitOption(id: .areaHectare, factor: 10_000, displayName: CalculatorCopy.unitHectare),
-            UnitOption(id: .areaMu, factor: 666.667, displayName: CalculatorCopy.unitMu),
-            UnitOption(id: .areaSquareFoot, factor: 0.092903, displayName: CalculatorCopy.unitSquareFoot),
-        ],
-        .weight: [
-            UnitOption(id: .weightKilogram, factor: 1, displayName: CalculatorCopy.unitKilogram),
-            UnitOption(id: .weightTon, factor: 1000, displayName: CalculatorCopy.unitTon),
-            UnitOption(id: .weightGram, factor: 0.001, displayName: CalculatorCopy.unitGram),
-            UnitOption(id: .weightPound, factor: 0.453592, displayName: CalculatorCopy.unitPound),
-            UnitOption(id: .weightOunce, factor: 0.0283495, displayName: CalculatorCopy.unitOunce),
-        ],
-    ]
+    private var units: [ConvCategory: [UnitOption]] {
+        [
+            .length: [
+                UnitOption(id: .lengthMeter, factor: 1, displayName: CalculatorCopy.unitMeter),
+                UnitOption(id: .lengthKilometer, factor: 1000, displayName: CalculatorCopy.unitKilometer),
+                UnitOption(id: .lengthCentimeter, factor: 0.01, displayName: CalculatorCopy.unitCentimeter),
+                UnitOption(id: .lengthMillimeter, factor: 0.001, displayName: CalculatorCopy.unitMillimeter),
+                UnitOption(id: .lengthFoot, factor: 0.3048, displayName: CalculatorCopy.unitFoot),
+                UnitOption(id: .lengthInch, factor: 0.0254, displayName: CalculatorCopy.unitInch),
+                UnitOption(id: .lengthYard, factor: 0.9144, displayName: CalculatorCopy.unitYard),
+            ],
+            .area: [
+                UnitOption(id: .areaSquareMeter, factor: 1, displayName: CalculatorCopy.unitSquareMeter),
+                UnitOption(id: .areaSquareKilometer, factor: 1_000_000, displayName: CalculatorCopy.unitSquareKilometer),
+                UnitOption(id: .areaHectare, factor: 10_000, displayName: CalculatorCopy.unitHectare),
+                UnitOption(id: .areaMu, factor: 2000.0 / 3.0, displayName: CalculatorCopy.unitMu),
+                UnitOption(id: .areaSquareFoot, factor: 0.09290304, displayName: CalculatorCopy.unitSquareFoot),
+            ],
+            .weight: [
+                UnitOption(id: .weightKilogram, factor: 1, displayName: CalculatorCopy.unitKilogram),
+                UnitOption(id: .weightTon, factor: 1000, displayName: CalculatorCopy.unitTon),
+                UnitOption(id: .weightGram, factor: 0.001, displayName: CalculatorCopy.unitGram),
+                UnitOption(id: .weightPound, factor: 0.45359237, displayName: CalculatorCopy.unitPound),
+                UnitOption(id: .weightOunce, factor: 0.028349523125, displayName: CalculatorCopy.unitOunce),
+            ],
+        ]
+    }
 
     var body: some View {
         CalculatorForm(title: CalculatorCopy.unitConverterTool, focus: $isInputFocused) {
@@ -131,21 +133,28 @@ struct UnitConverterView: View {
             return
         }
 
+        let inputText = CalculatorFormatting.valueWithUnit(value, unit: from.displayName)
+        let outputText = CalculatorFormatting.valueWithUnit(converted, unit: to.displayName)
         resultModel = .singleSection(
-            headline: CalculatorFormatting.valueWithUnit(converted, unit: to.displayName),
+            headline: outputText,
             formula: CalculatorResultCopy.unitConvertFormula(),
             items: [
                 CalculationResult.item(
                     CalculatorResultLabel.input,
-                    CalculatorFormatting.valueWithUnit(value, unit: from.displayName)
+                    inputText
                 ),
                 CalculationResult.item(CalculatorResultLabel.category, category.displayName),
                 CalculationResult.item(
                     CalculatorResultLabel.output,
-                    CalculatorFormatting.valueWithUnit(converted, unit: to.displayName),
+                    outputText,
                     status: .pass
                 ),
             ]
+        )
+        resultModel?.historyDraft = .init(
+            tool: CalculatorCopy.unitConverterTool,
+            input: inputText,
+            result: outputText
         )
         inputValue = NumericInputSupport.normalizedStorageText(inputValue, kind: .quantity, preservingInvalid: false)
     }

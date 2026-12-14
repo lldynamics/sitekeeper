@@ -1,0 +1,1936 @@
+{
+  "constants": {
+    "aluminumAmpacityFactor": 0.78,
+    "aluminumResistivity": 0.0283,
+    "commonConduitInnerDiameters": [
+      16,
+      20,
+      25,
+      32,
+      40,
+      50,
+      63
+    ],
+    "commonTraySizes": [
+      {
+        "height": 50,
+        "width": 100
+      },
+      {
+        "height": 75,
+        "width": 150
+      },
+      {
+        "height": 100,
+        "width": 200
+      },
+      {
+        "height": 100,
+        "width": 300
+      },
+      {
+        "height": 150,
+        "width": 300
+      },
+      {
+        "height": 150,
+        "width": 400
+      },
+      {
+        "height": 150,
+        "width": 500
+      },
+      {
+        "height": 200,
+        "width": 600
+      },
+      {
+        "height": 200,
+        "width": 800
+      }
+    ],
+    "copperAmpacity": {
+      "1.5": 18,
+      "2.5": 25,
+      "4": 33,
+      "6": 42,
+      "10": 58,
+      "16": 77,
+      "25": 101,
+      "35": 125,
+      "50": 153,
+      "70": 196,
+      "95": 238,
+      "120": 276,
+      "150": 319,
+      "185": 364,
+      "240": 430
+    },
+    "copperResistivity": 0.0175,
+    "limits": {
+      "cableAreaMax": 500000000,
+      "countMax": 100000,
+      "currentMax": 100000,
+      "diameterMax": 10000,
+      "genericValueMax": 1000000000,
+      "lengthMax": 1000000,
+      "powerKWMax": 5000000,
+      "resistivityMax": 10,
+      "sectionMax": 20000,
+      "voltageMax": 100000
+    },
+    "standardBreakerSizes": [
+      6,
+      10,
+      16,
+      20,
+      25,
+      32,
+      40,
+      50,
+      63,
+      80,
+      100,
+      125,
+      160,
+      200,
+      250
+    ],
+    "standardWireSections": [
+      1.5,
+      2.5,
+      4,
+      6,
+      10,
+      16,
+      25,
+      35,
+      50,
+      70,
+      95,
+      120,
+      150,
+      185,
+      240
+    ]
+  },
+  "description": "Golden engineering calculation test vectors generated directly from iOS Swift implementations (EngineeringCalculations.swift, CalculationValidator.swift, SlopeHeightCalculation.swift).",
+  "engineeringCalculations": {
+    "ampacity": [
+      {
+        "expected": {
+          "ampacity": 25
+        },
+        "id": "copper-2.5",
+        "input": {
+          "isCopper": true,
+          "section": 2.5
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "ampacity": 19.5
+        },
+        "id": "aluminum-2.5",
+        "input": {
+          "isCopper": false,
+          "section": 2.5
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "ampacity": 58
+        },
+        "id": "copper-10",
+        "input": {
+          "isCopper": true,
+          "section": 10
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "ampacity": 97.5
+        },
+        "id": "aluminum-35",
+        "input": {
+          "isCopper": false,
+          "section": 35
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "ampacity": 430
+        },
+        "id": "copper-240",
+        "input": {
+          "isCopper": true,
+          "section": 240
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "ampacity": 0
+        },
+        "id": "unknown-section-999",
+        "input": {
+          "isCopper": true,
+          "section": 999
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "cableArea": [
+      {
+        "expected": {
+          "area": 78.53981633974483,
+          "validatedResult": {
+            "ok": true,
+            "value": 78.53981633974483
+          }
+        },
+        "id": "10mm-x1",
+        "input": {
+          "count": 1,
+          "diameter": 10
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "area": 2035.7520395261859,
+          "validatedResult": {
+            "ok": true,
+            "value": 2035.7520395261859
+          }
+        },
+        "id": "18mm-x8",
+        "input": {
+          "count": 8,
+          "diameter": 18
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "area": 0,
+          "validatedResult": {
+            "error": {
+              "field": "电缆根数",
+              "kind": "countOutOfRange",
+              "max": 100000,
+              "min": 1
+            },
+            "ok": false
+          }
+        },
+        "id": "invalid-zero-count",
+        "input": {
+          "count": 0,
+          "diameter": 18
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "area": 0,
+          "validatedResult": {
+            "error": {
+              "field": "电缆面积",
+              "kind": "outOfRange",
+              "max": 500000000,
+              "min": 0
+            },
+            "ok": false
+          }
+        },
+        "id": "invalid-area-over-max",
+        "input": {
+          "count": 100,
+          "diameter": 5000
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "circleArea": [
+      {
+        "expected": {
+          "area": 78.53981633974483
+        },
+        "id": "diameter-10.0",
+        "input": {
+          "diameter": 10
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "area": 9.62112750161874
+        },
+        "id": "diameter-3.5",
+        "input": {
+          "diameter": 3.5
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "area": 490.8738521234052
+        },
+        "id": "diameter-25.0",
+        "input": {
+          "diameter": 25
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "circuitCurrent": [
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 22.727272727272727
+          },
+          "value": 22.727272727272727
+        },
+        "id": "single-phase-4.5kw-220v",
+        "input": {
+          "isThreePhase": false,
+          "powerFactor": 0.9,
+          "powerKW": 4.5,
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 53.62386401142035
+          },
+          "value": 53.62386401142035
+        },
+        "id": "three-phase-30kw-380v",
+        "input": {
+          "isThreePhase": true,
+          "powerFactor": 0.85,
+          "powerKW": 30,
+          "voltage": 380
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 50
+          },
+          "value": 50
+        },
+        "id": "single-phase-unity-pf",
+        "input": {
+          "isThreePhase": false,
+          "powerFactor": 1,
+          "powerKW": 11,
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 14.24383887803353
+          },
+          "value": 14.24383887803353
+        },
+        "id": "three-phase-small-load",
+        "input": {
+          "isThreePhase": true,
+          "powerFactor": 0.8,
+          "powerKW": 7.5,
+          "voltage": 380
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "功率",
+              "kind": "mustBeGreaterThanZero"
+            },
+            "ok": false
+          },
+          "value": 0
+        },
+        "id": "invalid-zero-power",
+        "input": {
+          "isThreePhase": false,
+          "powerFactor": 0.9,
+          "powerKW": 0,
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "电压",
+              "kind": "mustBeGreaterThanZero"
+            },
+            "ok": false
+          },
+          "value": 0
+        },
+        "id": "invalid-zero-voltage",
+        "input": {
+          "isThreePhase": false,
+          "powerFactor": 0.9,
+          "powerKW": 10,
+          "voltage": 0
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "功率因数",
+              "kind": "outOfRange",
+              "max": 1,
+              "min": 0
+            },
+            "ok": false
+          },
+          "value": 0
+        },
+        "id": "invalid-zero-pf",
+        "input": {
+          "isThreePhase": false,
+          "powerFactor": 0,
+          "powerKW": 10,
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "功率因数",
+              "kind": "outOfRange",
+              "max": 1,
+              "min": 0
+            },
+            "ok": false
+          },
+          "value": 0
+        },
+        "id": "invalid-pf-over-one",
+        "input": {
+          "isThreePhase": false,
+          "powerFactor": 1.2,
+          "powerKW": 10,
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "功率",
+              "kind": "notFinite"
+            },
+            "ok": false
+          },
+          "value": 0
+        },
+        "id": "invalid-nan-power",
+        "input": {
+          "isThreePhase": false,
+          "powerFactor": 0.9,
+          "powerKW": "NaN",
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "conduitFillRate": [
+      {
+        "expected": {
+          "fillRate": 0.098,
+          "validatedResult": {
+            "ok": true,
+            "value": 0.098
+          }
+        },
+        "id": "25mm-5x3.5mm",
+        "input": {
+          "conduitInnerDiameter": 25,
+          "wireCount": 5,
+          "wireDiameter": 3.5
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "fillRate": 0.2109375,
+          "validatedResult": {
+            "ok": true,
+            "value": 0.2109375
+          }
+        },
+        "id": "32mm-6x6.0mm",
+        "input": {
+          "conduitInnerDiameter": 32,
+          "wireCount": 6,
+          "wireDiameter": 6
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "fillRate": 0,
+          "validatedResult": {
+            "error": {
+              "field": "导线根数",
+              "kind": "countOutOfRange",
+              "max": 100000,
+              "min": 1
+            },
+            "ok": false
+          }
+        },
+        "id": "invalid-zero-count",
+        "input": {
+          "conduitInnerDiameter": 25,
+          "wireCount": 0,
+          "wireDiameter": 3.5
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "fillRate": 0,
+          "validatedResult": {
+            "error": {
+              "field": "导线根数",
+              "kind": "countOutOfRange",
+              "max": 100000,
+              "min": 1
+            },
+            "ok": false
+          }
+        },
+        "id": "invalid-over-max-count",
+        "input": {
+          "conduitInnerDiameter": 25,
+          "wireCount": 100001,
+          "wireDiameter": 3.5
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "fillRate": 0,
+          "validatedResult": {
+            "error": {
+              "field": "线管内径",
+              "kind": "notFinite"
+            },
+            "ok": false
+          }
+        },
+        "id": "invalid-nan-diameter",
+        "input": {
+          "conduitInnerDiameter": "NaN",
+          "wireCount": 5,
+          "wireDiameter": 3.5
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "recommendedBreaker": [
+      {
+        "expected": {
+          "breakerAmps": 20
+        },
+        "id": "15a-default-factor",
+        "input": {
+          "current": 15,
+          "safetyFactor": 1.25
+        }
+      },
+      {
+        "expected": {
+          "breakerAmps": 6
+        },
+        "id": "1a-minimum-breaker",
+        "input": {
+          "current": 1,
+          "safetyFactor": 1.25
+        }
+      },
+      {
+        "expected": {
+          "breakerAmps": 20
+        },
+        "id": "exact-boundary-16a-at-1.25",
+        "input": {
+          "current": 16,
+          "safetyFactor": 1.25
+        }
+      },
+      {
+        "expected": {
+          "breakerAmps": 250
+        },
+        "id": "200a-max-breaker",
+        "input": {
+          "current": 200,
+          "safetyFactor": 1.25
+        }
+      },
+      {
+        "expected": {
+          "breakerAmps": null
+        },
+        "id": "250a-exceeds-standard",
+        "input": {
+          "current": 250,
+          "safetyFactor": 1.25
+        }
+      },
+      {
+        "expected": {
+          "breakerAmps": 32
+        },
+        "id": "custom-safety-factor-1.0",
+        "input": {
+          "current": 32,
+          "safetyFactor": 1
+        }
+      },
+      {
+        "expected": {
+          "breakerAmps": null
+        },
+        "id": "invalid-zero-current",
+        "input": {
+          "current": 0,
+          "safetyFactor": 1.25
+        }
+      },
+      {
+        "expected": {
+          "breakerAmps": null
+        },
+        "id": "invalid-negative-current",
+        "input": {
+          "current": -10,
+          "safetyFactor": 1.25
+        }
+      },
+      {
+        "expected": {
+          "breakerAmps": null
+        },
+        "id": "invalid-nan-current",
+        "input": {
+          "current": "NaN",
+          "safetyFactor": 1.25
+        }
+      }
+    ],
+    "recommendedConduitDiameter": [
+      {
+        "expected": {
+          "diameter": 16
+        },
+        "id": "5x3.5mm-at-0.4",
+        "input": {
+          "maxFill": 0.4,
+          "wireCount": 5,
+          "wireDiameter": 3.5
+        }
+      },
+      {
+        "expected": {
+          "diameter": 50
+        },
+        "id": "10x10mm-at-0.4",
+        "input": {
+          "maxFill": 0.4,
+          "wireCount": 10,
+          "wireDiameter": 10
+        }
+      },
+      {
+        "expected": {
+          "diameter": null
+        },
+        "id": "exceeds-63mm",
+        "input": {
+          "maxFill": 0.4,
+          "wireCount": 10,
+          "wireDiameter": 20
+        }
+      },
+      {
+        "expected": {
+          "diameter": null
+        },
+        "id": "invalid-zero-count",
+        "input": {
+          "maxFill": 0.4,
+          "wireCount": 0,
+          "wireDiameter": 3.5
+        }
+      },
+      {
+        "expected": {
+          "diameter": null
+        },
+        "id": "invalid-nan-wire",
+        "input": {
+          "maxFill": 0.4,
+          "wireCount": 5,
+          "wireDiameter": "NaN"
+        }
+      }
+    ],
+    "recommendedTraySize": [
+      {
+        "expected": {
+          "size": {
+            "height": 75,
+            "width": 150
+          }
+        },
+        "id": "18mm-x8-cables",
+        "input": {
+          "cableArea": 2035.7520395261859,
+          "maxFill": 0.4
+        }
+      },
+      {
+        "expected": {
+          "size": {
+            "height": 50,
+            "width": 100
+          }
+        },
+        "id": "small-area-500",
+        "input": {
+          "cableArea": 500,
+          "maxFill": 0.4
+        }
+      },
+      {
+        "expected": {
+          "size": null
+        },
+        "id": "exceeds-800x200",
+        "input": {
+          "cableArea": 392699.0816987241,
+          "maxFill": 0.4
+        }
+      },
+      {
+        "expected": {
+          "size": null
+        },
+        "id": "invalid-zero-area",
+        "input": {
+          "cableArea": 0,
+          "maxFill": 0.4
+        }
+      },
+      {
+        "expected": {
+          "size": null
+        },
+        "id": "invalid-zero-maxFill",
+        "input": {
+          "cableArea": 100,
+          "maxFill": 0
+        }
+      }
+    ],
+    "recommendedWireSection": [
+      {
+        "expected": {
+          "section": 1.5
+        },
+        "id": "short-run-10a-5m",
+        "input": {
+          "current": 10,
+          "isCopper": true,
+          "isLoopLength": false,
+          "isThreePhase": false,
+          "length": 5,
+          "maxDropPercent": 5,
+          "voltage": 220
+        }
+      },
+      {
+        "expected": {
+          "section": 10
+        },
+        "id": "long-run-copper-32a-80m",
+        "input": {
+          "current": 32,
+          "isCopper": true,
+          "isLoopLength": false,
+          "isThreePhase": false,
+          "length": 80,
+          "maxDropPercent": 5,
+          "voltage": 220
+        }
+      },
+      {
+        "expected": {
+          "section": 16
+        },
+        "id": "long-run-aluminum-32a-80m",
+        "input": {
+          "current": 32,
+          "isCopper": false,
+          "isLoopLength": false,
+          "isThreePhase": false,
+          "length": 80,
+          "maxDropPercent": 5,
+          "voltage": 220
+        }
+      },
+      {
+        "expected": {
+          "section": 25
+        },
+        "id": "three-phase-100a-150m",
+        "input": {
+          "current": 100,
+          "isCopper": true,
+          "isLoopLength": false,
+          "isThreePhase": true,
+          "length": 150,
+          "maxDropPercent": 5,
+          "voltage": 380
+        }
+      },
+      {
+        "expected": {
+          "section": null
+        },
+        "id": "too-long-exceeds-240",
+        "input": {
+          "current": 300,
+          "isCopper": true,
+          "isLoopLength": false,
+          "isThreePhase": false,
+          "length": 1000,
+          "maxDropPercent": 1,
+          "voltage": 220
+        }
+      },
+      {
+        "expected": {
+          "section": null
+        },
+        "id": "invalid-negative-current",
+        "input": {
+          "current": -1,
+          "isCopper": true,
+          "isLoopLength": false,
+          "isThreePhase": false,
+          "length": 10,
+          "maxDropPercent": 5,
+          "voltage": 220
+        }
+      }
+    ],
+    "recommendedWireSectionByAmpacity": [
+      {
+        "expected": {
+          "section": 6
+        },
+        "id": "copper-30a",
+        "input": {
+          "current": 30,
+          "isCopper": true,
+          "safetyFactor": 1.15
+        }
+      },
+      {
+        "expected": {
+          "section": 10
+        },
+        "id": "aluminum-30a",
+        "input": {
+          "current": 30,
+          "isCopper": false,
+          "safetyFactor": 1.15
+        }
+      },
+      {
+        "expected": {
+          "section": 240
+        },
+        "id": "copper-350a",
+        "input": {
+          "current": 350,
+          "isCopper": true,
+          "safetyFactor": 1.15
+        }
+      },
+      {
+        "expected": {
+          "section": null
+        },
+        "id": "exceeds-max-copper",
+        "input": {
+          "current": 400,
+          "isCopper": true,
+          "safetyFactor": 1.15
+        }
+      },
+      {
+        "expected": {
+          "section": null
+        },
+        "id": "invalid-zero",
+        "input": {
+          "current": 0,
+          "isCopper": true,
+          "safetyFactor": 1.15
+        }
+      },
+      {
+        "expected": {
+          "section": null
+        },
+        "id": "invalid-nan",
+        "input": {
+          "current": "NaN",
+          "isCopper": true,
+          "safetyFactor": 1.15
+        }
+      }
+    ],
+    "threePhaseBalancing": [
+      {
+        "expected": {
+          "assignments": [
+            0,
+            1,
+            2,
+            0,
+            1,
+            2
+          ],
+          "imbalancePercent": 0,
+          "phaseTotals": [
+            20,
+            20,
+            20
+          ]
+        },
+        "id": "six-equal-10a",
+        "input": {
+          "currents": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ]
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "assignments": [
+            2,
+            2,
+            0,
+            1
+          ],
+          "imbalancePercent": 0,
+          "phaseTotals": [
+            20,
+            20,
+            20
+          ]
+        },
+        "id": "ascending-10-10-20-20",
+        "input": {
+          "currents": [
+            10,
+            10,
+            20,
+            20
+          ]
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "assignments": [
+            0,
+            1,
+            2,
+            2
+          ],
+          "imbalancePercent": 20,
+          "phaseTotals": [
+            10,
+            8,
+            10
+          ]
+        },
+        "id": "unequal-10-8-6-4",
+        "input": {
+          "currents": [
+            10,
+            8,
+            6,
+            4
+          ]
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "assignments": [
+            0
+          ],
+          "imbalancePercent": 100,
+          "phaseTotals": [
+            100,
+            0,
+            0
+          ]
+        },
+        "id": "single-load-100",
+        "input": {
+          "currents": [
+            100
+          ]
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "assignments": [],
+          "imbalancePercent": 0,
+          "phaseTotals": [
+            0,
+            0,
+            0
+          ]
+        },
+        "id": "empty-loads",
+        "input": {
+          "currents": []
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "assignments": [
+            1,
+            1,
+            1,
+            0
+          ],
+          "imbalancePercent": 100,
+          "phaseTotals": [
+            30,
+            0,
+            0
+          ]
+        },
+        "id": "with-nan-inf-neg",
+        "input": {
+          "currents": [
+            "NaN",
+            "Infinity",
+            -5,
+            30
+          ]
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "tileEstimate": [
+      {
+        "expected": {
+          "adhesiveKg": 5.4,
+          "adjustedArea": 1.08,
+          "floorArea": 1.08,
+          "packageCount": 1,
+          "pieceCount": 3
+        },
+        "id": "exact-0.6x1.8-600x600-0pct",
+        "input": {
+          "piecesPerPackage": 4,
+          "roomLengthMeters": "0.6",
+          "roomWidthMeters": "1.8",
+          "tileLengthMillimeters": "600",
+          "tileWidthMillimeters": "600",
+          "wastePercent": "0"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "adhesiveKg": 31.5,
+          "adjustedArea": 6.3,
+          "floorArea": 6,
+          "packageCount": 7,
+          "pieceCount": 70
+        },
+        "id": "exact-1.2x5-300x300-5pct",
+        "input": {
+          "piecesPerPackage": 10,
+          "roomLengthMeters": "1.2",
+          "roomWidthMeters": "5",
+          "tileLengthMillimeters": "300",
+          "tileWidthMillimeters": "300",
+          "wastePercent": "5"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "adhesiveKg": 129.6,
+          "adjustedArea": 25.919999999999998,
+          "floorArea": 24,
+          "packageCount": 18,
+          "pieceCount": 72
+        },
+        "id": "ceiling-6x4-600x600-8pct",
+        "input": {
+          "piecesPerPackage": 4,
+          "roomLengthMeters": "6",
+          "roomWidthMeters": "4",
+          "tileLengthMillimeters": "600",
+          "tileWidthMillimeters": "600",
+          "wastePercent": "8"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "adhesiveKg": 76.56,
+          "adjustedArea": 15.312000000000001,
+          "floorArea": 13.919999999999998,
+          "packageCount": 8,
+          "pieceCount": 24
+        },
+        "id": "fractional-ceiling-4.35x3.2-800x800-10pct",
+        "input": {
+          "piecesPerPackage": 3,
+          "roomLengthMeters": "4.35",
+          "roomWidthMeters": "3.2",
+          "tileLengthMillimeters": "800",
+          "tileWidthMillimeters": "800",
+          "wastePercent": "10"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": null,
+        "id": "invalid-zero-length",
+        "input": {
+          "piecesPerPackage": 4,
+          "roomLengthMeters": "0",
+          "roomWidthMeters": "4",
+          "tileLengthMillimeters": "600",
+          "tileWidthMillimeters": "600",
+          "wastePercent": "5"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": null,
+        "id": "invalid-negative-waste",
+        "input": {
+          "piecesPerPackage": 4,
+          "roomLengthMeters": "4",
+          "roomWidthMeters": "4",
+          "tileLengthMillimeters": "600",
+          "tileWidthMillimeters": "600",
+          "wastePercent": "-1"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": null,
+        "id": "invalid-zero-pieces-per-pkg",
+        "input": {
+          "piecesPerPackage": 0,
+          "roomLengthMeters": "4",
+          "roomWidthMeters": "4",
+          "tileLengthMillimeters": "600",
+          "tileWidthMillimeters": "600",
+          "wastePercent": "5"
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "trayFillRate": [
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 0.10178760197513062
+          }
+        },
+        "id": "200x100-area-2035.75",
+        "input": {
+          "cableArea": 2035.7520395026124,
+          "height": 100,
+          "width": 200
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 0
+          }
+        },
+        "id": "100x50-zero-area",
+        "input": {
+          "cableArea": 0,
+          "height": 50,
+          "width": 100
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "电缆总面积",
+              "kind": "mustBeNonNegative"
+            },
+            "ok": false
+          }
+        },
+        "id": "invalid-negative-area",
+        "input": {
+          "cableArea": -10,
+          "height": 50,
+          "width": 100
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "桥架宽度",
+              "kind": "mustBeGreaterThanZero"
+            },
+            "ok": false
+          }
+        },
+        "id": "invalid-zero-width",
+        "input": {
+          "cableArea": 100,
+          "height": 50,
+          "width": 0
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "unitConvert": [
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 1000
+          },
+          "value": 1000
+        },
+        "id": "m-to-mm",
+        "input": {
+          "fromFactor": 1000,
+          "toFactor": 1,
+          "value": 1
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 1
+          },
+          "value": 1
+        },
+        "id": "mm-to-m",
+        "input": {
+          "fromFactor": 1,
+          "toFactor": 1000,
+          "value": 1000
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 3.280839895013123
+          },
+          "value": 3.280839895013123
+        },
+        "id": "m-to-ft",
+        "input": {
+          "fromFactor": 1,
+          "toFactor": 0.3048,
+          "value": 1
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 0.3048
+          },
+          "value": 0.3048
+        },
+        "id": "ft-to-m",
+        "input": {
+          "fromFactor": 0.3048,
+          "toFactor": 1,
+          "value": 1
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 1666.6675
+          },
+          "value": 1666.6675
+        },
+        "id": "mu-to-sqm",
+        "input": {
+          "fromFactor": 666.667,
+          "toFactor": 1,
+          "value": 2.5
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 3250
+          },
+          "value": 3250
+        },
+        "id": "ton-to-kg",
+        "input": {
+          "fromFactor": 1000,
+          "toFactor": 1,
+          "value": 3.25
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "ok": true,
+            "value": 0
+          },
+          "value": 0
+        },
+        "id": "zero-value",
+        "input": {
+          "fromFactor": 1,
+          "toFactor": 0.3048,
+          "value": 0
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "目标单位系数",
+              "kind": "mustBeGreaterThanZero"
+            },
+            "ok": false
+          },
+          "value": 0
+        },
+        "id": "invalid-zero-toFactor",
+        "input": {
+          "fromFactor": 10,
+          "toFactor": 0,
+          "value": 100
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "换算数值",
+              "kind": "mustBeNonNegative"
+            },
+            "ok": false
+          },
+          "value": 0
+        },
+        "id": "invalid-negative-value",
+        "input": {
+          "fromFactor": 10,
+          "toFactor": 1,
+          "value": -5
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "换算数值",
+              "kind": "notFinite"
+            },
+            "ok": false
+          },
+          "value": 0
+        },
+        "id": "invalid-nan-value",
+        "input": {
+          "fromFactor": 10,
+          "toFactor": 1,
+          "value": "NaN"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "validatedResult": {
+            "error": {
+              "field": "换算数值",
+              "kind": "outOfRange",
+              "max": 1000000000,
+              "min": 0
+            },
+            "ok": false
+          },
+          "value": 0
+        },
+        "id": "invalid-over-max",
+        "input": {
+          "fromFactor": 1,
+          "toFactor": 1,
+          "value": 1000000001
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "voltageDrop": [
+      {
+        "expected": {
+          "dropPercent": 3.977272727272728,
+          "dropV": 8.750000000000002,
+          "resistance": 0.43750000000000006,
+          "validatedResult": {
+            "dropPercent": 3.977272727272728,
+            "dropV": 8.750000000000002,
+            "ok": true,
+            "resistance": 0.43750000000000006
+          }
+        },
+        "id": "single-phase-one-way",
+        "input": {
+          "current": 20,
+          "isLoopLength": false,
+          "isThreePhase": false,
+          "length": 50,
+          "resistivity": 0.0175,
+          "section": 4,
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "dropPercent": 1.988636363636364,
+          "dropV": 4.375000000000001,
+          "resistance": 0.21875000000000003,
+          "validatedResult": {
+            "dropPercent": 1.988636363636364,
+            "dropV": 4.375000000000001,
+            "ok": true,
+            "resistance": 0.21875000000000003
+          }
+        },
+        "id": "single-phase-loop-length",
+        "input": {
+          "current": 20,
+          "isLoopLength": true,
+          "isThreePhase": false,
+          "length": 50,
+          "resistivity": 0.0175,
+          "section": 4,
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "dropPercent": 2.492671803655868,
+          "dropV": 9.472152853892299,
+          "resistance": 0.10937500000000001,
+          "validatedResult": {
+            "dropPercent": 2.492671803655868,
+            "dropV": 9.472152853892299,
+            "ok": true,
+            "resistance": 0.10937500000000001
+          }
+        },
+        "id": "three-phase-380v-copper",
+        "input": {
+          "current": 50,
+          "isLoopLength": false,
+          "isThreePhase": true,
+          "length": 100,
+          "resistivity": 0.0175,
+          "section": 16,
+          "voltage": 380
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "dropPercent": 2.5798440975894334,
+          "dropV": 9.803407570839846,
+          "resistance": 0.11320000000000001,
+          "validatedResult": {
+            "dropPercent": 2.5798440975894334,
+            "dropV": 9.803407570839846,
+            "ok": true,
+            "resistance": 0.11320000000000001
+          }
+        },
+        "id": "three-phase-380v-aluminum",
+        "input": {
+          "current": 50,
+          "isLoopLength": false,
+          "isThreePhase": true,
+          "length": 100,
+          "resistivity": 0.0283,
+          "section": 25,
+          "voltage": 380
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "dropPercent": 0,
+          "dropV": 0,
+          "resistance": 0,
+          "validatedResult": {
+            "error": {
+              "field": "电流",
+              "kind": "notFinite"
+            },
+            "ok": false
+          }
+        },
+        "id": "invalid-nan-current",
+        "input": {
+          "current": "NaN",
+          "isLoopLength": false,
+          "isThreePhase": false,
+          "length": 50,
+          "resistivity": 0.0175,
+          "section": 4,
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "dropPercent": 0,
+          "dropV": 0,
+          "resistance": 0,
+          "validatedResult": {
+            "error": {
+              "field": "电阻率",
+              "kind": "outOfRange",
+              "max": 10,
+              "min": 0
+            },
+            "ok": false
+          }
+        },
+        "id": "invalid-resistivity-over-max",
+        "input": {
+          "current": 20,
+          "isLoopLength": false,
+          "isThreePhase": false,
+          "length": 50,
+          "resistivity": 11,
+          "section": 4,
+          "voltage": 220
+        },
+        "tolerance": 1e-12
+      }
+    ]
+  },
+  "nonFiniteEncoding": "String values \"NaN\", \"Infinity\", and \"-Infinity\" represent IEEE-754 non-finite Double inputs.",
+  "schemaVersion": 1,
+  "slopeHeightCalculation": {
+    "fromHeight": [
+      {
+        "expected": {
+          "distanceMeters": 12,
+          "gradient": 0.02,
+          "heightMeters": 0.24,
+          "ok": true
+        },
+        "id": "12m-0.24m",
+        "input": {
+          "distanceUnit": "m",
+          "height": 0.24,
+          "heightUnit": "m",
+          "horizontalDistance": 12
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "distanceMeters": 12,
+          "gradient": 0.02,
+          "heightMeters": 0.24,
+          "ok": true
+        },
+        "id": "1200cm-24cm",
+        "input": {
+          "distanceUnit": "cm",
+          "height": 24,
+          "heightUnit": "cm",
+          "horizontalDistance": 1200
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "distanceMeters": 12,
+          "gradient": 0.02,
+          "heightMeters": 0.24,
+          "ok": true
+        },
+        "id": "12000mm-240mm",
+        "input": {
+          "distanceUnit": "mm",
+          "height": 240,
+          "heightUnit": "mm",
+          "horizontalDistance": 12000
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "distanceMeters": 1,
+          "gradient": 0,
+          "heightMeters": 0,
+          "ok": true
+        },
+        "id": "zero-height",
+        "input": {
+          "distanceUnit": "m",
+          "height": 0,
+          "heightUnit": "mm",
+          "horizontalDistance": 1
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "error": {
+            "field": "高差",
+            "kind": "mustBeNonNegative"
+          },
+          "ok": false
+        },
+        "id": "invalid-negative-height",
+        "input": {
+          "distanceUnit": "m",
+          "height": -1,
+          "heightUnit": "m",
+          "horizontalDistance": 1
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "error": {
+            "field": "水平距离",
+            "kind": "mustBeGreaterThanZero"
+          },
+          "ok": false
+        },
+        "id": "invalid-zero-distance",
+        "input": {
+          "distanceUnit": "m",
+          "height": 1,
+          "heightUnit": "m",
+          "horizontalDistance": 0
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "error": {
+            "field": "高差",
+            "kind": "notFinite"
+          },
+          "ok": false
+        },
+        "id": "invalid-nan-height",
+        "input": {
+          "distanceUnit": "m",
+          "height": "NaN",
+          "heightUnit": "m",
+          "horizontalDistance": 1
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "fromSlope": [
+      {
+        "expected": {
+          "distanceMeters": 12,
+          "gradient": 0.02,
+          "heightMeters": 0.24,
+          "ok": true
+        },
+        "id": "12m-2percent",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": 12,
+          "slope": 2,
+          "slopeUnit": "%"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "distanceMeters": 12,
+          "gradient": 0.02,
+          "heightMeters": 0.24,
+          "ok": true
+        },
+        "id": "12m-20permille",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": 12,
+          "slope": 20,
+          "slopeUnit": "‰"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "distanceMeters": 12,
+          "gradient": 0.02,
+          "heightMeters": 0.24,
+          "ok": true
+        },
+        "id": "12m-ratio-1to50",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": 12,
+          "slope": 50,
+          "slopeUnit": "1:n"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "distanceMeters": 12,
+          "gradient": 0.02,
+          "heightMeters": 0.24,
+          "ok": true
+        },
+        "id": "1200cm-2percent",
+        "input": {
+          "distanceUnit": "cm",
+          "horizontalDistance": 1200,
+          "slope": 2,
+          "slopeUnit": "%"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "distanceMeters": 12,
+          "gradient": 0.02,
+          "heightMeters": 0.24,
+          "ok": true
+        },
+        "id": "12000mm-2percent",
+        "input": {
+          "distanceUnit": "mm",
+          "horizontalDistance": 12000,
+          "slope": 2,
+          "slopeUnit": "%"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "distanceMeters": 1,
+          "gradient": 0,
+          "heightMeters": 0,
+          "ok": true
+        },
+        "id": "level-0percent",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": 1,
+          "slope": 0,
+          "slopeUnit": "%"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "distanceMeters": 1,
+          "gradient": 0,
+          "heightMeters": 0,
+          "ok": true
+        },
+        "id": "level-0permille",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": 1,
+          "slope": 0,
+          "slopeUnit": "‰"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "error": {
+            "field": "坡比",
+            "kind": "mustBeGreaterThanZero"
+          },
+          "ok": false
+        },
+        "id": "invalid-ratio-zero",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": 1,
+          "slope": 0,
+          "slopeUnit": "1:n"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "error": {
+            "field": "水平距离",
+            "kind": "mustBeGreaterThanZero"
+          },
+          "ok": false
+        },
+        "id": "invalid-zero-distance",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": 0,
+          "slope": 1,
+          "slopeUnit": "%"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "error": {
+            "field": "坡度",
+            "kind": "mustBeNonNegative"
+          },
+          "ok": false
+        },
+        "id": "invalid-negative-slope",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": 1,
+          "slope": -1,
+          "slopeUnit": "%"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "error": {
+            "field": "水平距离",
+            "kind": "notFinite"
+          },
+          "ok": false
+        },
+        "id": "invalid-nan-distance",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": "NaN",
+          "slope": 1,
+          "slopeUnit": "%"
+        },
+        "tolerance": 1e-12
+      },
+      {
+        "expected": {
+          "error": {
+            "field": "坡比",
+            "kind": "notFinite"
+          },
+          "ok": false
+        },
+        "id": "invalid-nan-slope",
+        "input": {
+          "distanceUnit": "m",
+          "horizontalDistance": 1,
+          "slope": "NaN",
+          "slopeUnit": "1:n"
+        },
+        "tolerance": 1e-12
+      }
+    ],
+    "lengthUnits": {
+      "cm": 0.01,
+      "m": 1,
+      "mm": 0.001
+    },
+    "slopeUnits": [
+      "%",
+      "‰",
+      "1:n"
+    ]
+  },
+  "sourceFiles": [
+    "Sources/Shared/Helpers/EngineeringCalculations.swift",
+    "Sources/Shared/Helpers/CalculationValidator.swift",
+    "Sources/Shared/Helpers/SlopeHeightCalculation.swift"
+  ]
+}

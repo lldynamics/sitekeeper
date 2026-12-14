@@ -59,6 +59,9 @@ extension BackupSnapshot {
             constructionMethods = []
             favoriteMaterialKeys = []
             recentMaterialKeys = []
+            userMaterials = []
+            deletedUserMaterials = []
+            hiddenPresetKeys = []
         }
     }
 
@@ -219,8 +222,8 @@ extension BackupSnapshot {
     private mutating func removeExcludedReferenceLinks() {
         let projectIDs = Set(projects.map(\.id))
         let constructionMethodIDs = Set(constructionMethods.map(\.id))
-        let documentProjectIDs = Dictionary(uniqueKeysWithValues: projectDocuments.map { ($0.id, $0.projectId) })
-        let financialRecordProjectIDs = Dictionary(uniqueKeysWithValues: projectFinancialRecords.map { ($0.id, $0.projectId) })
+        let documentProjectIDs = Dictionary(projectDocuments.map { ($0.id, $0.projectId) }, uniquingKeysWith: { first, _ in first })
+        let financialRecordProjectIDs = Dictionary(projectFinancialRecords.map { ($0.id, $0.projectId) }, uniquingKeysWith: { first, _ in first })
 
         removeExcludedProjectLinks(projectIDs: projectIDs)
         removeExcludedKnowledgeLinks(projectIDs: projectIDs, constructionMethodIDs: constructionMethodIDs)

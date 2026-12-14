@@ -2,20 +2,63 @@ import Foundation
 
 extension BackupArchiveService {
     static func decodeJSONSnapshot(from data: Data) throws -> BackupSnapshot {
-        let header = try JSONDecoder().decode(BackupSchemaHeader.self, from: data)
-        try validateSupportedSchemaVersion(header.schemaVersion)
-        let snapshot = try JSONDecoder().decode(BackupSnapshot.self, from: data)
+        try validateMetadataBudget(data)
+        let decoder = JSONDecoder()
+        decoder.userInfo[.isExternalBackup] = true
+        let snapshot = try decoder.decode(BackupSnapshot.self, from: data)
         try snapshot.validateAttachmentReferences()
         return snapshot
     }
 
     static func decodeManifest(from data: Data) throws -> BackupArchiveManifest {
+        try validateMetadataBudget(data, maximumBytes: 1024 * 1024)
         let manifest = try JSONDecoder().decode(BackupArchiveManifest.self, from: data)
         try validateSupportedSchemaVersion(manifest.schemaVersion)
         guard manifest.metadataPath == metadataPath else {
             throw BackupArchiveError.invalidBackup
         }
         return manifest
+    }
+
+    /// Charge containers, members and array elements before Foundation builds its parse tree.
+    static func validateMetadataBudget(
+        _ data: Data, maximumBytes: UInt64 = BackupArchiveLimits.backup.maximumMetadataBytes,
+        maximumSyntaxUnits: Int = 200_000, maximumDepth: Int = 48
+    ) throws {
+        guard UInt64(data.count) <= maximumBytes else { throw metadataBudgetError }
+        // The archive contract uses UTF-8. NUL must be escaped; rejecting raw NUL
+        // also keeps JSONDecoder's encoding autodetection from bypassing this scan.
+        var inString = false
+        var escaped = false
+        var depth = 0
+        var remaining = maximumSyntaxUnits
+        for byte in data {
+            guard byte != 0 else { throw BackupArchiveError.invalidBackup }
+            if inString {
+                if escaped { escaped = false }
+                else if byte == 0x5c { escaped = true }
+                else if byte == 0x22 { inString = false }
+                continue
+            }
+            switch byte {
+            case 0x22: inString = true
+            case 0x7b, 0x5b:
+                depth += 1
+                remaining -= 1
+                guard depth <= maximumDepth else { throw metadataBudgetError }
+            case 0x7d, 0x5d:
+                depth -= 1
+                guard depth >= 0 else { throw BackupArchiveError.invalidBackup }
+            case 0x2c, 0x3a: remaining -= 1
+            default: break
+            }
+            guard remaining >= 0 else { throw metadataBudgetError }
+        }
+        guard !inString, depth == 0 else { throw BackupArchiveError.invalidBackup }
+    }
+
+    private static var metadataBudgetError: SimpleZipArchiveReader.ZipReadError {
+        .limitExceeded(AppLocalization.string("备份记录过多或结构过于复杂。"))
     }
 
     static func encodeManifest(from snapshot: BackupSnapshot, cloudBackupScope: CloudBackupScope? = nil) throws -> Data {
@@ -40,11 +83,14 @@ extension BackupArchiveService {
     static func encodeMetadata(_ snapshot: BackupSnapshot) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data: Data
         do {
-            return try encoder.encode(snapshot)
+            data = try encoder.encode(snapshot)
         } catch {
             throw BackupArchiveError.encodingFailed
         }
+        try validateMetadataBudget(data)
+        return data
     }
 
     static func leafFileName(for path: String, prefix: String) -> String? {

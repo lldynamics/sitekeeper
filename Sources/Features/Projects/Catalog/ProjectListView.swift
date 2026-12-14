@@ -25,6 +25,8 @@ struct ProjectListView: View {
     @State var newRequiredDocumentCategories = Set(ProjectDocumentRecommendationStage.preConstruction.recommendedCategories)
     @State var projectToDelete: Project?
     @State var showDeleteConfirm = false
+    @State var showCustomerCallConfirm = false
+    @State var pendingCustomerCall: URL?
     @State var operationNotice: OperationToastNotice?
     @State var undoableDeletion = UndoableDeletionCoordinator()
     @State var statusFilter: ProjectStatus? = nil
@@ -155,6 +157,15 @@ struct ProjectListView: View {
                     relatedCount
                 )
             )
+        }
+        .alert(
+            AppLocalization.string("确认拨打客户号码"), isPresented: $showCustomerCallConfirm,
+            presenting: pendingCustomerCall
+        ) { url in
+            Button(AppLocalization.string("拨打")) { openURL(url) }
+            Button(AppLocalization.string("取消"), role: .cancel) {}
+        } message: { url in
+            Text(String(url.absoluteString.dropFirst("tel:".count)))
         }
         .onAppear {
             handleAutoOpenComposer()

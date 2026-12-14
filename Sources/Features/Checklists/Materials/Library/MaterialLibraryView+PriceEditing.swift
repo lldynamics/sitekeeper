@@ -40,16 +40,6 @@ extension MaterialLibraryView {
             )
             upsertMaterialPriceEntry(entry)
         }
-        let displayName = material.specification.isEmpty ? material.name : "\(material.name) \(material.specification)"
-        store.appendMaterialItem(
-            MaterialItem(
-                name: displayName,
-                quantity: NumericInputSupport.quantity("1"),
-                unit: material.unit,
-                unitPrice: NumericInputSupport.money(price),
-                specification: material.specification
-            )
-        )
         store.scheduleSave()
     }
 

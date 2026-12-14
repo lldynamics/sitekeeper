@@ -20,7 +20,7 @@ extension ReportBuilder {
         }
         if options.includeQuotes {
             table(loc("报价明细"), headers: [loc("名称"), loc("单价"), loc("数量"), loc("单位"), loc("版本"), loc("状态"), loc("确认日期"), loc("合同金额"), loc("金额"), loc("备注")], rows: snapshot.quoteItems.map {
-                [$0.name, $0.unitPrice, $0.quantity, $0.unit, $0.versionName, $0.status.displayName, $0.customerConfirmedDate, amountDisplay(value: $0.contractAmount, currencyDisplayMode: currencyDisplayMode), money(quoteLineTotal($0), currencyDisplayMode: currencyDisplayMode), $0.notes]
+                [$0.name, $0.unitPrice, $0.quantity, $0.unit, $0.versionName, $0.status.displayName, $0.customerConfirmedDate, amountDisplay(value: $0.contractAmount, currencyDisplayMode: currencyDisplayMode), money(quoteGrandTotal($0), currencyDisplayMode: currencyDisplayMode), $0.notes]
             })
         }
         if options.includeLabor {

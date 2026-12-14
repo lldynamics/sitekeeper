@@ -2,6 +2,7 @@ import Foundation
 
 extension BackupView {
     func startApplyingImport() {
+        guard !isImportingBackup else { return }
         guard let pendingImportFileURL else {
             setStatus(AppLocalization.string("备份源文件已失效，请重新选择导入文件。"))
             showPreview = false
@@ -13,11 +14,13 @@ extension BackupView {
             )
             return
         }
+        let capturedImportMode = importMode
         isOverwriteImportArmed = false
+        showPreview = false
         OperationAuditLog.record(
             action: .import,
             outcome: .started,
-            summary: importMode == .overwrite ? AppLocalization.string("覆盖导入") : AppLocalization.string("合并导入"),
+            summary: capturedImportMode == .overwrite ? AppLocalization.string("覆盖导入") : AppLocalization.string("合并导入"),
             detail: pendingImportFileURL.lastPathComponent,
             source: "BackupView"
         )
@@ -36,7 +39,7 @@ extension BackupView {
                 let result = try await BackupImportWorkflow.run(
                     sourceURL: pendingImportFileURL,
                     preparedMetadata: metadataSnapshot,
-                    operations: LiveBackupImportWorkflowOperations(store: store, selectedImportMode: { importMode }),
+                    operations: LiveBackupImportWorkflowOperations(store: store, selectedImportMode: { capturedImportMode }),
                     onEvent: { event in
                         presentImportWorkflowEvent(event, sourceSize: sourceSize)
                     }
@@ -176,8 +179,10 @@ extension BackupView {
         importTask = Task {
             do {
                 let copiedURL = try await BackupCloudTaskCoordinator.copyCloudBackupToTemporaryFile(file)
-                guard !Task.isCancelled else {
-                    await MainActor.run {
+                await MainActor.run {
+                    guard !Task.isCancelled else {
+                        cleanupPendingImportFileIfNeeded()
+                        pendingImportFileURL = copiedURL
                         finalizeImportTask(cleanupPendingFile: true)
                         OperationAuditLog.record(
                             action: .restore,
@@ -185,10 +190,8 @@ extension BackupView {
                             summary: AppLocalization.string("已取消读取 iCloud 备份"),
                             source: "BackupView"
                         )
+                        return
                     }
-                    return
-                }
-                await MainActor.run {
                     finalizeImportTask()
                     startPreviewImportFromPreparedFile(copiedURL)
                     OperationAuditLog.record(

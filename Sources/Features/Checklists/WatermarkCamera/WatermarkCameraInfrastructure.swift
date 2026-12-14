@@ -92,6 +92,7 @@ struct WatermarkCameraCaptureView: View {
         }
         .onDisappear {
             isVisible = false
+            isCapturing = false
             appearanceID = UUID()
             camera.stop()
         }
@@ -219,14 +220,18 @@ struct WatermarkCameraCaptureView: View {
         isCapturing = true
         let currentAppearance = appearanceID
         camera.capture(count: burstCount, flashMode: flashMode) { images, capturedAt, errorMessage in
-            guard isVisible, appearanceID == currentAppearance else { return }
-            isCapturing = false
-            // A later burst member can fail; completed photos must still enter the draft immediately.
+            if appearanceID == currentAppearance {
+                isCapturing = false
+            }
+            // A later burst member or dismissal can interrupt the batch; completed photos must still enter the draft.
             if !images.isEmpty {
-                totalCaptured += images.count
-                recentThumbnail = images.last?.preparingThumbnail(of: CGSize(width: 120, height: 160))
+                if isVisible, appearanceID == currentAppearance {
+                    totalCaptured += images.count
+                    recentThumbnail = images.last?.preparingThumbnail(of: CGSize(width: 120, height: 160))
+                }
                 onCapture(images, capturedAt)
             }
+            guard isVisible, appearanceID == currentAppearance else { return }
             if let errorMessage {
                 captureError = images.isEmpty ? errorMessage : String(format: AppLocalization.string("已保留 %lld 张照片。%@"), Int64(images.count), errorMessage)
                 showError = true

@@ -108,12 +108,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-latest_available_ios_runtime() {
+available_ios_runtimes() {
   if [[ -n "$SIM_RUNTIME" ]]; then
     printf '%s\n' "$SIM_RUNTIME"
     return
   fi
-  simctl list runtimes available 2>/dev/null | awk '/^iOS / {runtime=$NF} END {if (runtime) print runtime}'
+  simctl list runtimes available 2>/dev/null | awk '/^iOS / {r[++n]=$NF} END {for (i=n; i>=1; i--) print r[i]}'
 }
 
 candidate_device_types() {
@@ -127,6 +127,10 @@ candidate_device_types() {
   if [[ "$DEVICE_FAMILY" == "ipad" ]]; then
     pattern='iPad'
     preferred=(
+      com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5
+      com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5
+      com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M4
+      com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4
       com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4
       com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4
       com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M3
@@ -149,21 +153,27 @@ candidate_device_types() {
         printf '%s\n' "$device_type"
       fi
     done
-    simctl list devicetypes 2>/dev/null | awk -F '[()]' -v pattern="$pattern" '$0 ~ pattern {print $2}'
+    simctl list devicetypes 2>/dev/null | awk -F '[()]' -v pattern="$pattern" '$0 ~ pattern && $2 !~ /Duo/ {print $2}'
   } | awk 'NF && !seen[$0]++'
 }
 
 if [[ -z "$SIM_ID" ]]; then
-  runtime="$(latest_available_ios_runtime)"
-  [[ -n "$runtime" ]] || { echo "ERROR: No available iOS runtime was found." >&2; exit 3; }
+  runtimes=()
+  while IFS= read -r runtime_item; do
+    [[ -n "$runtime_item" ]] && runtimes+=("$runtime_item")
+  done < <(available_ios_runtimes)
+  [[ ${#runtimes[@]} -gt 0 ]] || { echo "ERROR: No available iOS runtime was found." >&2; exit 3; }
 
   while IFS= read -r device_type; do
     [[ -n "$device_type" ]] || continue
-    simulator_name="sitekeeper-ui-smoke-${DEVICE_FAMILY}-${PPID}"
-    if CREATED_SIM_ID="$(simctl create "$simulator_name" "$device_type" "$runtime" 2>/dev/null)"; then
-      SIM_ID="$CREATED_SIM_ID"
-      break
-    fi
+    for runtime in "${runtimes[@]}"; do
+      simulator_name="sitekeeper-ui-smoke-${DEVICE_FAMILY}-${PPID}"
+      if CREATED_SIM_ID="$(simctl create "$simulator_name" "$device_type" "$runtime" 2>/dev/null)"; then
+        SIM_ID="$CREATED_SIM_ID"
+        echo "==> Created ${DEVICE_FAMILY} simulator: $SIM_ID ($device_type, $runtime)"
+        break 2
+      fi
+    done
   done < <(candidate_device_types)
   [[ -n "$SIM_ID" ]] || { echo "ERROR: Unable to create a ${DEVICE_FAMILY} simulator." >&2; exit 3; }
 fi

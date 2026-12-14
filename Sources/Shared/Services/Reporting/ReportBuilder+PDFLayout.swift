@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import UIKit
 
@@ -41,15 +42,23 @@ extension ReportBuilder {
                     UIBezierPath(roundedRect: cardRect, cornerRadius: 8).stroke()
                     let imageRect = CGRect(x: x + 8, y: y + 8, width: cardWidth - 16, height: 146)
                     if let image = thumbnailsByFileName[item.fileName] ?? PhotoStorage.thumbnail(for: item.fileName) {
-                        image.draw(in: imageRect)
+                        let targetRect = (image.size.width > 0 && image.size.height > 0)
+                            ? AVMakeRect(aspectRatio: image.size, insideRect: imageRect)
+                            : imageRect
+                        image.draw(in: targetRect)
                     } else {
-                        UIColor.secondarySystemFill.setFill()
+                        UIColor(white: 0.9, alpha: 1).setFill()
                         UIBezierPath(rect: imageRect).fill()
                     }
                     let titleText = "\(item.date) · \(item.projectName)"
-                    _ = drawPDFText(titleText, at: CGPoint(x: x + 8, y: y + 160), maxWidth: cardWidth - 16, font: UIFont.systemFont(ofSize: 10))
-                    _ = drawPDFText(locFormat("标签: %@", item.tag), at: CGPoint(x: x + 8, y: y + 176), maxWidth: cardWidth - 16, font: UIFont.systemFont(ofSize: 10))
-                    _ = drawPDFText(item.note.isEmpty ? loc("备注: -") : locFormat("备注: %@", item.note), at: CGPoint(x: x + 8, y: y + 192), maxWidth: cardWidth - 16, font: UIFont.systemFont(ofSize: 10))
+                    var captionY = y + 160
+                    captionY = drawPDFText(titleText, at: CGPoint(x: x + 8, y: captionY), maxWidth: cardWidth - 16, font: UIFont.systemFont(ofSize: 10))
+                    if captionY < y + cardHeight - 14 {
+                        captionY = drawPDFText(locFormat("标签: %@", item.tag), at: CGPoint(x: x + 8, y: captionY + 2), maxWidth: cardWidth - 16, font: UIFont.systemFont(ofSize: 10))
+                    }
+                    if captionY < y + cardHeight - 14 {
+                        _ = drawPDFText(item.note.isEmpty ? loc("备注: -") : locFormat("备注: %@", item.note), at: CGPoint(x: x + 8, y: captionY + 2), maxWidth: cardWidth - 16, font: UIFont.systemFont(ofSize: 10))
+                    }
                     index += 1
                 }
             }
@@ -127,10 +136,6 @@ extension ReportBuilder {
             let margin: CGFloat = 36
             let maxWidth = page.width - margin * 2
             for line in lines {
-                if y > page.height - 54 {
-                    context.beginPage()
-                    y = 36
-                }
                 let isHeading = isReportLineHeading(line)
                 let font = line.isEmpty
                     ? UIFont.systemFont(ofSize: 6)
@@ -139,8 +144,13 @@ extension ReportBuilder {
                 paragraph.lineBreakMode = .byWordWrapping
                 let attr = NSAttributedString(string: line, attributes: [.font: font, .paragraphStyle: paragraph])
                 let rect = attr.boundingRect(with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-                attr.draw(with: CGRect(x: margin, y: y, width: maxWidth, height: ceil(rect.height)), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-                y += max(16, ceil(rect.height) + 6)
+                let drawHeight = ceil(rect.height)
+                if y > 36 && y + drawHeight > page.height - 36 {
+                    context.beginPage()
+                    y = 36
+                }
+                attr.draw(with: CGRect(x: margin, y: y, width: maxWidth, height: drawHeight), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+                y += max(16, drawHeight + 6)
             }
         }
     }

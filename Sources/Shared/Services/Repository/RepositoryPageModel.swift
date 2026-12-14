@@ -26,6 +26,7 @@ final class RepositoryPageModel {
     }
 
     func reset(to query: RepositoryQuery? = nil) async {
+        guard !Task.isCancelled else { return }
         if let query { self.query = query }
         generation = UUID()
         starts = [nil]
@@ -76,7 +77,7 @@ final class RepositoryPageModel {
             nextCursor = page.next
             if targetPage > starts.count { starts.append(start) }
             pageNumber = targetPage
-        } catch RepositoryError.staleRevision {
+        } catch RepositoryError.staleRevision where start != nil {
             guard token == generation, !Task.isCancelled else { return }
             await reset()
         } catch {

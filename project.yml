@@ -60,6 +60,8 @@ targets:
         product: GRDB
       - package: ZIPFoundation
         product: ZIPFoundation
+      - framework: Vendor/AcadRustBridge/CAcadRustBridge.xcframework
+        embed: false
       - target: sitekeeperWidgetExtension
         embed: true
     settings:
@@ -92,9 +94,7 @@ targets:
         CURRENT_PROJECT_VERSION: "3"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Widget/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: 工地掌柜小组件
         ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME: widgetBackground
-        INFOPLIST_KEY_WKCompanionAppBundleIdentifier: com.chengjinfang.sitekeeper
 
   sitekeeperTests:
     type: bundle.unit-test

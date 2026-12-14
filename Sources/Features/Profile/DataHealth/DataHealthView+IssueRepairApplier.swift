@@ -28,6 +28,9 @@ extension DataHealthView {
         case .removeQuickNoteAttachment(let noteId, let attachmentId):
             return removeQuickNoteAttachment(noteId, attachmentId)
 
+        case .removeConstructionMethodAttachment(let methodId, let attachmentId, let isTutorial):
+            return removeConstructionMethodAttachment(methodId, attachmentId, isTutorial: isTutorial)
+
         case .unlinkFinancialDocument(let recordId, let documentId):
             return unlinkFinancialDocument(recordId, documentId)
 
@@ -105,13 +108,8 @@ extension DataHealthView {
     }
 
     private func removeProjectDocument(_ documentId: UUID) -> Bool {
-        var documents = store.projectDocuments
-        let before = documents.count
-        documents.removeAll { $0.id == documentId }
-        guard documents.count != before else { return false }
-        store.replaceProjectDocuments(documents)
-        removeDocumentLinks(documentId)
-        return true
+        let deletion = store.removeProjectDocuments(ids: [documentId])
+        return !deletion.isEmpty
     }
 
     private func removeQuickNoteAttachment(_ noteId: UUID, _ attachmentId: UUID) -> Bool {
@@ -121,6 +119,26 @@ extension DataHealthView {
         notes[index].attachments.removeAll { $0.id == attachmentId }
         guard notes[index].attachments.count != before else { return false }
         store.replaceQuickNotes(notes)
+        return true
+    }
+
+    private func removeConstructionMethodAttachment(
+        _ methodId: UUID,
+        _ attachmentId: UUID,
+        isTutorial: Bool
+    ) -> Bool {
+        var methods = store.constructionMethods
+        guard let index = methods.firstIndex(where: { $0.id == methodId }) else { return false }
+        if isTutorial {
+            let before = methods[index].tutorialAttachments.count
+            methods[index].tutorialAttachments.removeAll { $0.id == attachmentId }
+            guard methods[index].tutorialAttachments.count != before else { return false }
+        } else {
+            let before = methods[index].attachments.count
+            methods[index].attachments.removeAll { $0.id == attachmentId }
+            guard methods[index].attachments.count != before else { return false }
+        }
+        store.replaceConstructionMethods(methods)
         return true
     }
 

@@ -7,7 +7,7 @@ extension DataStore {
     }
 
     func mergeProjectContactsByID(_ contacts: [ProjectContact]) {
-        replaceProjectContacts(mergedProjectRecordElementsByID(projectContacts, with: contacts))
+        replaceProjectContacts(mergedUniqueByID(projectContacts, with: contacts))
     }
 
     func upsertProjectContact(
@@ -39,7 +39,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<ProjectContact> {
-        removeProjectRecordElements(
+        removeElements(
             from: projectContacts,
             ids: Set([id]),
             id: \.id,
@@ -57,7 +57,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<ProjectContact> {
-        removeProjectRecordElements(
+        removeElements(
             from: projectContacts,
             ids: ids,
             id: \.id,

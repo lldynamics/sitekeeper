@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dashboard_brand_title">Sitekeeper Field Hub</string>
+    <string name="dashboard_brand_subtitle">Live jobsite KPIs, electrical sizing, and cross-platform backup.</string>
+    <string name="dashboard_load_failed">Dashboard data unavailable</string>
+    <string name="dashboard_load_failed_message">The dashboard could not read your local projects, tasks, or financial records.</string>
+    <string name="dashboard_retry_load">Try again</string>
+    <string name="dashboard_metric_active_projects">Active Sites</string>
+    <string name="dashboard_metric_projects_subtitle">%1$d total · %2$d completed</string>
+    <string name="dashboard_metric_open_todos">Open Todos</string>
+    <string name="dashboard_metric_overdue_subtitle">%1$d overdue</string>
+    <string name="dashboard_metric_todos_on_track">All on track</string>
+    <string name="dashboard_finance_title">Financial Summary</string>
+    <string name="dashboard_finance_active_only_hint">Active records only (excludes Draft &amp; Archived)</string>
+    <string name="dashboard_finance_invalid_warning">%1$d invalid active</string>
+    <string name="dashboard_finance_income">Income</string>
+    <string name="dashboard_finance_expense">Expense</string>
+    <string name="dashboard_finance_balance">Net Balance</string>
+    <string name="dashboard_quick_actions_title">Quick Actions</string>
+    <string name="dashboard_quick_actions_subtitle">Jump directly to common field workflows</string>
+    <string name="dashboard_action_new_project">New Project</string>
+    <string name="dashboard_action_new_project_desc">Create a jobsite project in Room</string>
+    <string name="dashboard_action_projects">All Projects</string>
+    <string name="dashboard_action_projects_desc">Search and filter local projects</string>
+    <string name="dashboard_action_calculators">Calculators</string>
+    <string name="dashboard_action_calculators_desc">Current, breaker &amp; unit converter</string>
+    <string name="dashboard_action_backup">Backup &amp; Restore</string>
+    <string name="dashboard_action_backup_desc">Import or export ZIP packages</string>
+    <string name="dashboard_action_checklists">Site Checklists &amp; Ledgers</string>
+    <string name="dashboard_action_checklists_desc">Materials, quotes, and labor tracking</string>
+    <string name="dashboard_action_quicknotes">Quick Notes</string>
+    <string name="dashboard_action_quicknotes_desc">Search and record jobsite field memos</string>
+    <string name="dashboard_recent_projects_title">Active &amp; Recent Projects</string>
+    <string name="dashboard_view_all">View All</string>
+    <string name="dashboard_empty_projects_title">No local projects yet</string>
+    <string name="dashboard_empty_projects_message">Add a project or import a backup ZIP package in Profile to get started.</string>
+    <string name="dashboard_todos_preview_title">Open &amp; Overdue Todos</string>
+    <string name="dashboard_todos_preview_subtitle">%1$d open items</string>
+    <string name="dashboard_empty_todos_title">No open todos</string>
+    <string name="dashboard_empty_todos_message">All jobsite tasks are caught up. Open a project to add new punch-list items.</string>
+    <string name="dashboard_todo_untitled">Untitled Todo</string>
+    <string name="dashboard_todo_overdue_badge">Overdue</string>
+    <string name="dashboard_todo_due_label">Due %1$s</string>
+    <string name="dashboard_todo_priority_high">High</string>
+    <string name="dashboard_todo_priority_medium">Medium</string>
+    <string name="dashboard_todo_priority_low">Low</string>
+</resources>

@@ -55,12 +55,13 @@ extension StorageCleanupScanner {
         videoFileExtensions: Set<String>
     ) -> [StorageLargeFileItem] {
         var entries: [StorageLargeFileItem] = []
-        var seen = Set<String>()
+        var seenQuickNoteVideos = Set<String>()
+        var seenDocumentVideos = Set<String>()
 
         for note in store.quickNotes {
             let projectName = projectName(for: note.projectId, projects: store.projects)
             for attachment in note.attachments where attachment.attachmentKind == .video {
-                guard seen.insert(attachment.fileName).inserted else { continue }
+                guard seenQuickNoteVideos.insert(attachment.fileName).inserted else { continue }
                 let bytes = QuickNoteAttachmentStorage.fileSize(for: attachment.fileName)
                 guard bytes > 0 else { continue }
                 entries.append(
@@ -81,7 +82,7 @@ extension StorageCleanupScanner {
             let ext = document.fileType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard videoFileExtensions.contains(ext),
                   !isTicketCategory(document.category),
-                  seen.insert(document.fileName).inserted else { continue }
+                  seenDocumentVideos.insert(document.fileName).inserted else { continue }
             let bytes = ProjectDocumentStorage.fileSize(for: document.fileName)
             guard bytes > 0 else { continue }
             entries.append(
@@ -103,9 +104,11 @@ extension StorageCleanupScanner {
         store: DataStore,
         drawingFileExtensions: Set<String>
     ) -> [StorageLargeFileItem] {
-        store.projectDrawings.compactMap { drawing in
+        var seen = Set<String>()
+        return store.projectDrawings.compactMap { drawing in
             let ext = drawing.fileType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard drawingFileExtensions.contains(ext) else { return nil }
+            guard drawingFileExtensions.contains(ext),
+                  seen.insert(drawing.fileName).inserted else { return nil }
             let bytes = DrawingStorage.fileSize(for: drawing.fileName)
             guard bytes > 0 else { return nil }
             return StorageLargeFileItem(
@@ -121,8 +124,10 @@ extension StorageCleanupScanner {
     }
 
     static func scanTicketEntries(store: DataStore) -> [StorageLargeFileItem] {
-        store.projectDocuments.compactMap { document in
-            guard isTicketCategory(document.category) else { return nil }
+        var seen = Set<String>()
+        return store.projectDocuments.compactMap { document in
+            guard isTicketCategory(document.category),
+                  seen.insert(document.fileName).inserted else { return nil }
             let bytes = ProjectDocumentStorage.fileSize(for: document.fileName)
             guard bytes > 0 else { return nil }
             let title = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -139,8 +144,9 @@ extension StorageCleanupScanner {
     }
 
     static func scanBackupEntries(cloudBackups: [CloudBackupFile]) -> [StorageLargeFileItem] {
-        cloudBackups.map { backup in
-            StorageLargeFileItem(
+        cloudBackups.compactMap { backup in
+            guard !backup.isPlaceholder, backup.byteSize > 0 else { return nil }
+            return StorageLargeFileItem(
                 id: "backup-\(backup.id)",
                 category: .backup,
                 title: backup.fileName,

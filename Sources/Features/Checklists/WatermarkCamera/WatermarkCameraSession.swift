@@ -194,21 +194,21 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
     func stop() {
         sessionQueue.async { [self] in
             self.wantsRunning = false
-            if let device = self.cameraDevice, device.hasTorch {
-                if (try? device.lockForConfiguration()) != nil {
-                    device.torchMode = .off
-                    device.unlockForConfiguration()
-                }
+            if let device = self.cameraDevice, device.hasTorch, (try? device.lockForConfiguration()) != nil {
+                device.torchMode = .off
+                device.unlockForConfiguration()
             }
             self.queueControls.torchEnabled = false
             self.queueControls.isReady = false
             self.publishControls()
-            self.generationGate.invalidate()
+            if let capture = self.activeCapture {
+                self.finish(generation: capture.generation, capture: capture, error: AppLocalization.string("拍摄已中断"))
+            } else {
+                self.generationGate.invalidate()
+            }
             self.activeCapture = nil
             self.generationByPhotoSettingsID.removeAll()
-            if self.session.isRunning {
-                self.session.stopRunning()
-            }
+            if self.session.isRunning { self.session.stopRunning() }
         }
     }
 

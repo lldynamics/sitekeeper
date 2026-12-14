@@ -15,6 +15,26 @@ struct SettingsView: View {
     @State private var clearLocalDataResultMessage = ""
     @State private var clearLocalDataFailed = false
     @State private var clearLocalDataPreview = ClearLocalDataImpactPreview.empty
+    @State private var hasExistingRepositoryCopies = false
+
+    private var showsRepositoryWorkspaceEntry: Bool {
+#if DEBUG
+        true
+#else
+        hasExistingRepositoryCopies
+#endif
+    }
+
+    private var dueNotificationsBinding: Binding<Bool> {
+        Binding(
+            get: { dueNotificationsEnabled },
+            set: { enabled in
+                guard enabled != dueNotificationsEnabled else { return }
+                dueNotificationsEnabled = enabled
+                updateDueNotifications(enabled)
+            }
+        )
+    }
 
     var body: some View {
         Form {
@@ -28,11 +48,8 @@ struct SettingsView: View {
                 Text(AppLocalization.string("超过该天数未成功备份时，工作台会显示“备份超期”提醒。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Toggle(AppLocalization.string("到期系统通知"), isOn: $dueNotificationsEnabled)
-                .disabled(isUpdatingDueNotifications)
-                .onChange(of: dueNotificationsEnabled) { _, enabled in
-                    updateDueNotifications(enabled)
-                }
+                Toggle(AppLocalization.string("到期系统通知"), isOn: dueNotificationsBinding)
+                    .disabled(isUpdatingDueNotifications)
                 Text(AppLocalization.string("为未完成待办和待提醒的应收/应付流水安排本地通知，最多保留最近 60 条。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -84,11 +101,13 @@ struct SettingsView: View {
                         .accessibilityIdentifier("clear-local-data-result")
                 }
             }
-            Section(AppLocalization.string("试用功能")) {
-                NavigationLink { RepositoryWorkspaceLauncher() } label: {
-                    Text(AppLocalization.string("项目与日志试用副本"))
+            if showsRepositoryWorkspaceEntry {
+                Section(AppLocalization.string("试用功能")) {
+                    NavigationLink { RepositoryWorkspaceLauncher() } label: {
+                        Text(AppLocalization.string("项目与日志试用副本"))
+                    }
+                    .accessibilityIdentifier("repository-workspace-entry")
                 }
-                .accessibilityIdentifier("repository-workspace-entry")
             }
             Section(AppLocalization.string("关于")) {
                 HStack {
@@ -96,6 +115,11 @@ struct SettingsView: View {
                     Spacer()
                     Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0")
                         .foregroundStyle(.secondary)
+                }
+                NavigationLink {
+                    ThirdPartyNoticesView()
+                } label: {
+                    Text(AppLocalization.string("开源组件声明"))
                 }
             }
         }
@@ -137,6 +161,7 @@ struct SettingsView: View {
                         isClearingLocalData = false
                         clearLocalDataPhase = ""
                         clearLocalDataFailed = !cleared
+                        refreshRepositoryCopyVisibility()
                         clearLocalDataResultMessage = cleared
                             ? AppLocalization.string("本机数据已清空")
                             : (store.persistenceErrorMessage ?? AppLocalization.string("清空本机数据失败，请稍后重试。"))
@@ -164,7 +189,16 @@ struct SettingsView: View {
         .onAppear {
             backupHealthReminderDays = min(max(backupHealthReminderDays, 1), 30)
             cleanupTrashRetentionDays = StorageCleanupTrashRetentionOption.normalizedDays(cleanupTrashRetentionDays)
+            refreshRepositoryCopyVisibility()
         }
+        .onChange(of: backupHealthReminderDays) { _, _ in
+            store.publishWidgetData()
+        }
+    }
+
+    private func refreshRepositoryCopyVisibility() {
+        let count = (try? RepositoryWorkspaceMaintenance.summary(beside: store.storeURL).count) ?? 0
+        hasExistingRepositoryCopies = count > 0
     }
 
     private func updateDueNotifications(_ enabled: Bool) {

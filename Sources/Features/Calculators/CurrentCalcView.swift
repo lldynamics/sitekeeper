@@ -99,6 +99,7 @@ struct CurrentCalcView: View {
                     didAttemptSubmit = true
                     calc()
                 }
+                .accessibilityIdentifier("calculator-calculate-current")
             }
 
             if let resultModel {
@@ -110,7 +111,11 @@ struct CurrentCalcView: View {
             }
         }
         .onChange(of: isThreePhase) { _, enabled in
-            voltage = enabled ? "380" : "220"
+            if enabled && voltage == "220" {
+                voltage = "380"
+            } else if !enabled && voltage == "380" {
+                voltage = "220"
+            }
         }
     }
 

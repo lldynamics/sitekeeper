@@ -35,7 +35,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<ConstructionMethod> {
-        removeLibraryElements(
+        let result = removeElements(
             from: constructionMethods,
             ids: ids,
             id: \.id,
@@ -44,5 +44,18 @@ extension DataStore {
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
         )
+        if !result.isEmpty {
+            let removedIDs = Set(result.removed.map(\.id))
+            var documents = projectDocuments
+            var didChange = false
+            for index in documents.indices where documents[index].linkedConstructionMethodIDs.contains(where: removedIDs.contains) {
+                documents[index].linkedConstructionMethodIDs.removeAll { removedIDs.contains($0) }
+                didChange = true
+            }
+            if didChange {
+                replaceProjectDocuments(documents)
+            }
+        }
+        return result
     }
 }

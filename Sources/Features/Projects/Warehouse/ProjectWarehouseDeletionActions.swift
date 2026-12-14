@@ -33,7 +33,18 @@ enum ProjectWarehouseDeletionActions {
         let targets = store.projectWarehouseMovements.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return nil }
         let documentIDs = deleteAttachments ? removableDocumentIDs(for: targets, store: store) : []
-        let fileNames = store.projectDocuments.filter { documentIDs.contains($0.id) }.map(\.fileName)
+        let survivingFileNames = Set(
+            store.projectDocuments
+                .filter { !documentIDs.contains($0.id) }
+                .map(\.fileName)
+        )
+        let fileNames = Array(
+            Set(
+                store.projectDocuments
+                    .filter { documentIDs.contains($0.id) }
+                    .map(\.fileName)
+            ).subtracting(survivingFileNames)
+        ).sorted()
         let summary = deleteAttachments
             ? String(format: AppLocalization.string("删除 %lld 条出入库流水（含附件）"), Int64(targets.count))
             : String(format: AppLocalization.string("删除 %lld 条出入库流水"), Int64(targets.count))
@@ -62,8 +73,17 @@ enum ProjectWarehouseDeletionActions {
             .filter { !targetIDs.contains($0.id) }
             .flatMap(\.linkedDocumentIds))
         let financialLinks = Set(store.projectFinancialRecords.flatMap(\.linkedDocumentIds))
+        let existingFinancialIDs = Set(store.projectFinancialRecords.map(\.id))
+        let reverseFinancialLinks = Set(store.projectDocuments.compactMap { document -> UUID? in
+            guard let linkedID = document.linkedFinancialRecordId,
+                  existingFinancialIDs.contains(linkedID) else { return nil }
+            return document.id
+        })
+        let changeOrderLinks = Set(store.projects.flatMap(\.changeOrders).flatMap(\.documentIDs))
         return Set(targets.flatMap(\.linkedDocumentIds))
             .subtracting(survivingLinks)
             .subtracting(financialLinks)
+            .subtracting(reverseFinancialLinks)
+            .subtracting(changeOrderLinks)
     }
 }

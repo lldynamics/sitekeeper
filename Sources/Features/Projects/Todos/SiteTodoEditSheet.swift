@@ -89,7 +89,9 @@ struct SiteTodoEditSheet: View {
                 Section(AppLocalization.string("归属项目")) {
                     Picker(AppLocalization.string("项目"), selection: $draft.record.projectId) {
                         Text(AppLocalization.string("不关联项目")).tag(nil as UUID?)
-                        ForEach(projects) { Text($0.name).tag($0.id as UUID?) }
+                        ForEach(projects.filter { $0.status != .archived || $0.id == draft.record.projectId }) {
+                            Text($0.name).tag($0.id as UUID?)
+                        }
                     }
                     .disabled(initialAfterPhotoSourceID != nil)
                 }

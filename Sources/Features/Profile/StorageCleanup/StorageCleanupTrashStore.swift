@@ -114,6 +114,7 @@ enum StorageCleanupTrashStore {
     private static let rootDirectoryName = "StorageCleanupTrash"
     private static let manifestFileName = "manifest.json"
     static let recoveryFileName = "recovery.json"
+    private static let transactionLock = NSRecursiveLock()
     private static let rollbackFailureState = RollbackFailureState()
 
     static var rootURL: URL? {
@@ -155,6 +156,8 @@ enum StorageCleanupTrashStore {
     }
 
     static func loadBatches() -> [StorageCleanupTrashBatch] {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
         var batches: [StorageCleanupTrashBatch] = []
         do {
             batches = try RecoverableDeletionStorage.loadManifest(
@@ -199,6 +202,8 @@ enum StorageCleanupTrashStore {
         summary: String,
         retentionDays: Int
     ) throws -> StorageCleanupTrashBatch {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
         let sources = trashSources(for: plan)
         for source in sources { _ = try source.kind.validatedOriginalURL(for: source.fileName) }
         do {
@@ -256,6 +261,8 @@ enum StorageCleanupTrashStore {
     }
 
     static func restore(_ batch: StorageCleanupTrashBatch) throws {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
         var batches = try loadBatchesForMutation()
         // An invalid later recovery entry must not partially move earlier files.
         try validateFiles(in: batch)
@@ -268,6 +275,8 @@ enum StorageCleanupTrashStore {
     }
 
     static func permanentlyDelete(_ batch: StorageCleanupTrashBatch) throws {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
         try validateFiles(in: batch)
         var batches = try loadBatchesForMutation()
         do {
@@ -279,7 +288,32 @@ enum StorageCleanupTrashStore {
         }
     }
 
+    static func purgeAll() {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        guard let rootURL else { return }
+        do {
+            _ = try FileOps.removeIfExists(
+                at: rootURL,
+                strategy: .permanent,
+                context: .init(
+                    event: "storage_cleanup.purge_all",
+                    category: .fileStorage,
+                    source: "StorageCleanupTrashStore.purgeAll"
+                )
+            )
+        } catch {
+            StorageIssueLog.recordEvent(
+                "storage_cleanup.purge_all_failed",
+                category: .dataStore,
+                error: error
+            )
+        }
+    }
+
     static func purgeExpiredBatches(now: Date) -> Int {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
         let batches: [StorageCleanupTrashBatch]
         do {
             batches = try loadBatchesForMutation()

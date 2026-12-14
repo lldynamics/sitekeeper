@@ -192,7 +192,7 @@ extension ReportBuilder {
                   let due = Formatters.date.date(from: task.dueDate) else { return false }
             return due < Calendar.current.startOfDay(for: Date())
         }
-        let dueReminders = financialRecords.filter(\.isDueReminderOpen)
+        let dueReminders = financialRecords.filter { $0.countsInBusinessMetrics && $0.isDueReminderOpen }
         let missingReceipts = financialRecords.filter { record in
             guard record.countsInBusinessMetrics, record.requiresAttachment else { return false }
             let linkedByRecord = !record.linkedDocumentIds.isEmpty

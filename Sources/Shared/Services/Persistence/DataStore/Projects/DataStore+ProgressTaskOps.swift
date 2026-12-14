@@ -16,7 +16,7 @@ extension DataStore {
     }
 
     func mergeProgressTasksByID(_ tasks: [ProgressTask]) {
-        replaceProgressTasks(mergedFinanceElementsByID(progressTasks, with: tasks))
+        replaceProgressTasks(mergedUniqueByID(progressTasks, with: tasks))
     }
 
     @discardableResult
@@ -26,7 +26,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<ProgressTask> {
-        removeFinanceElements(
+        removeElements(
             from: progressTasks,
             ids: ids,
             id: \.id,
