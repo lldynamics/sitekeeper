@@ -191,7 +191,7 @@ enum BackupImportExportTestSupport {
     }
 
     // Fixed schema-2 ZIP bytes captured from a previous exporter shape; do not build it with BackupArchiveService.
-    private static let fixedLegacyBackupZipFixtureBase64 = """
+    static let fixedLegacyBackupZipFixtureBase64 = """
     UEsDBBQAAAAAAABIoVzEbp1rrQAAAK0AAAANAAAAbWFuaWZlc3QuanNvbnsKICAiYXBwQnVpbGQi
     OiAiMTAwIiwKICAiYXBwTmFtZSI6ICLlt6XlnLDmjozmn5wiLAogICJhcHBWZXJzaW9uIjogIjEu
     MC4wIiwKICAiZXhwb3J0ZWRBdCI6ICIyMDI2LTA1LTAxIDA5OjAwIiwKICAibWV0YWRhdGFQYXRo

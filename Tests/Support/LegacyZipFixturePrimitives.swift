@@ -80,16 +80,6 @@ extension Data {
             | (UInt32(self[i3]) << 24)
     }
 
-    func uint64LE(at offset: Int) throws -> UInt64 {
-        guard offset >= 0, offset + 8 <= count else { throw SimpleZipArchiveReader.ZipReadError.invalidArchive }
-        var value: UInt64 = 0
-        for indexOffset in 0..<8 {
-            let i = index(startIndex, offsetBy: offset + indexOffset)
-            value |= UInt64(self[i]) << UInt64(indexOffset * 8)
-        }
-        return value
-    }
-
     func slice(from offset: Int, count length: Int) -> Data {
         let start = index(startIndex, offsetBy: offset)
         let end = index(start, offsetBy: length)
