@@ -5,17 +5,26 @@ import CryptoKit
 import Darwin
 
 extension QuickNoteAttachmentStorage {
-    static func videoThumbnail(for fileName: String) -> UIImage? {
-        videoThumbnail(for: fileName, cacheNamespace: nil)
+    // Memory and disk must both distinguish same-name atomic replacements.
+    static func videoThumbnail(for fileName: String, cacheNamespace: String? = nil) async -> UIImage? {
+        guard !Task.isCancelled, let source = try? validatedFileURL(for: fileName),
+              let sourceVersion = try? videoThumbnailSourceVersion(for: fileName) else { return nil }
+        let key = ThumbnailCacheKey(resourceURL: source, maxPixelSize: 512,
+                                    variant: "video:\(cacheNamespace ?? ""):\(sourceVersion)")
+        let image = await StorageThumbnailCache.image(for: key) {
+            await decodeVideoThumbnail(source: source, fileName: fileName, sourceVersion: sourceVersion,
+                                       cacheNamespace: cacheNamespace)
+        }
+        guard !Task.isCancelled, (try? videoThumbnailSourceVersion(for: fileName)) == sourceVersion else { return nil }
+        return image
     }
 
-    // Namespaces keep regression fixtures isolated inside the same fixed cache boundary.
-    static func videoThumbnail(for fileName: String, cacheNamespace: String?) -> UIImage? {
-        guard let source = try? validatedFileURL(for: fileName),
-              let sourceVersion = try? videoThumbnailSourceVersion(for: fileName) else { return nil }
+    private static func decodeVideoThumbnail(
+        source: URL, fileName: String, sourceVersion: String, cacheNamespace: String?
+    ) async -> DecodedThumbnail? {
         if let cachedURL = try? videoThumbnailCacheURL(sourceVersion: sourceVersion, cacheNamespace: cacheNamespace),
            let thumbnail = ThumbnailImageDecoder.decode(at: cachedURL, maxPixelSize: 512) {
-            return UIImage(cgImage: thumbnail.image)
+            return thumbnail
         }
         let asset = AVAsset(url: source)
         let generator = AVAssetImageGenerator(asset: asset)
@@ -23,8 +32,9 @@ extension QuickNoteAttachmentStorage {
         generator.maximumSize = CGSize(width: 512, height: 512)
         let cgImage: CGImage
         do {
-            cgImage = try generator.copyCGImage(at: .zero, actualTime: nil)
+            cgImage = try await generator.image(at: .zero).image
         } catch {
+            guard !Task.isCancelled else { return nil }
             DocumentStorageIssueLogger.record("quick_note_attachment.video_thumbnail_failed", fileName: fileName, error: error)
             return nil
         }
@@ -34,7 +44,7 @@ extension QuickNoteAttachmentStorage {
             do {
                 // Do not cache a frame under an earlier version if an import/restore replaced
                 // the source while AVFoundation was decoding it.
-                guard try videoThumbnailSourceVersion(for: fileName) == sourceVersion else { return image }
+                guard try videoThumbnailSourceVersion(for: fileName) == sourceVersion else { return nil }
                 let directory = try videoThumbnailCacheDirectory(cacheNamespace: cacheNamespace)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let target = try videoThumbnailCacheURL(sourceVersion: sourceVersion, cacheNamespace: cacheNamespace)
@@ -44,7 +54,7 @@ extension QuickNoteAttachmentStorage {
                 DocumentStorageIssueLogger.record("quick_note_attachment.thumbnail_write_failed", fileName: fileName, error: error)
             }
         }
-        return image
+        return DecodedThumbnail(image: cgImage)
     }
 
     static func thumbnailCacheUsageBytes() -> Int {

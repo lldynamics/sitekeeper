@@ -3,7 +3,36 @@ import Foundation
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct BackupContractCompatibilityTests {
+    private final class FixtureBundle {}
+
+    @Test(arguments: ["v3-full-golden", "v2-legacy-golden", "v3-minimal-empty", "v3-partial", "v3-missing-original"])
+    func replacementRequiresCompleteScopeAndOriginals(_ name: String) throws {
+        let source = try #require(Bundle(for: FixtureBundle.self).url(forResource: name, withExtension: "zip"))
+        let preview = try BackupArchiveService.previewBackup(from: source)
+        let expectedAllowsReplacement = name == "v3-full-golden" || name == "v2-legacy-golden" || name == "v3-minimal-empty"
+        #expect(preview.allowsReplacement == expectedAllowsReplacement)
+        if name == "v3-full-golden" {
+            let attachment = try #require(preview.snapshot.constructionMethods.first?.tutorialAttachments.first)
+            #expect(attachment.fileName == "note-001.txt")
+            #expect(attachment.originalName == "施工教程.txt")
+        }
+        if name == "v2-legacy-golden" {
+            #expect(preview.snapshot.schemaVersion == BackupSnapshot.currentSchemaVersion)
+            #expect(!preview.snapshot.projects.isEmpty)
+        }
+        if name == "v3-minimal-empty" {
+            #expect(preview.snapshot.projects.isEmpty)
+            #expect(preview.snapshot.materialItems.isEmpty)
+        }
+        if name == "v3-partial" {
+            #expect(preview.snapshot.materialItems.count == 1)
+            #expect(preview.snapshot.projects.isEmpty)
+            #expect(preview.manifest.scope == .partial)
+        }
+    }
+
     @Test func backupManifestAndMetadataRoundTripShareCurrentSchema() throws {
         let snapshot = BackupSnapshot(
             appVersion: "1.2.3",
@@ -139,11 +168,44 @@ struct BackupContractCompatibilityTests {
         #expect(store.projectDrawings.first?.fileAvailabilityStatus == .unknown)
         #expect(store.projectFinancialRecords.isEmpty)
     }
+}
 
+// MARK: - Import compatibility and overwrite
+
+extension BackupContractCompatibilityTests {
     @Test func backupImportIgnoresFutureFieldsAndPreservesKnownDrawingFields() throws {
         let projectID = UUID()
         let drawingID = UUID()
-        let futureJSON = """
+        let futureJSON = backupJSONWithFutureFields(projectID: projectID, drawingID: drawingID)
+
+        let snapshot = try JSONDecoder().decode(BackupSnapshot.self, from: Data(futureJSON.utf8))
+        #expect(snapshot.projects.count == 1)
+        #expect(snapshot.projectDrawings.count == 1)
+        #expect(snapshot.projectDrawings.first?.fileName == "p0-floor.dwg")
+        #expect(snapshot.drawingFiles.count == 1)
+        #expect(snapshot.drawingFiles.first?.data == Data([0x01, 0x02, 0x03]))
+
+        let store = makeStore()
+        store.applyLoadedSnapshot(snapshot)
+
+        let drawing = try #require(store.projectDrawings.first)
+        #expect(drawing.projectId == projectID)
+        #expect(drawing.fileName == "p0-floor.dwg")
+        #expect(drawing.fileType == "dwg")
+        #expect(drawing.drawingNumber.isEmpty)
+        #expect(drawing.discipline.isEmpty)
+        #expect(drawing.floorArea.isEmpty)
+        #expect(drawing.issuedAt.isEmpty)
+        #expect(drawing.receiver.isEmpty)
+        #expect(drawing.linkedTodoIDs.isEmpty)
+        #expect(drawing.linkedLogIDs.isEmpty)
+        #expect(drawing.linkedDocumentIDs.isEmpty)
+        #expect(drawing.fileAvailabilityStatus == .unknown)
+        #expect(drawing.externalOpenFailureReason.isEmpty)
+    }
+
+    private func backupJSONWithFutureFields(projectID: UUID, drawingID: UUID) -> String {
+        """
         {
           "schemaVersion": 2,
           "futureTopLevelField": {
@@ -178,31 +240,6 @@ struct BackupContractCompatibilityTests {
           ]
         }
         """
-
-        let snapshot = try JSONDecoder().decode(BackupSnapshot.self, from: Data(futureJSON.utf8))
-        #expect(snapshot.projects.count == 1)
-        #expect(snapshot.projectDrawings.count == 1)
-        #expect(snapshot.projectDrawings.first?.fileName == "p0-floor.dwg")
-        #expect(snapshot.drawingFiles.count == 1)
-        #expect(snapshot.drawingFiles.first?.data == Data([0x01, 0x02, 0x03]))
-
-        let store = makeStore()
-        store.applyLoadedSnapshot(snapshot)
-
-        let drawing = try #require(store.projectDrawings.first)
-        #expect(drawing.projectId == projectID)
-        #expect(drawing.fileName == "p0-floor.dwg")
-        #expect(drawing.fileType == "dwg")
-        #expect(drawing.drawingNumber.isEmpty)
-        #expect(drawing.discipline.isEmpty)
-        #expect(drawing.floorArea.isEmpty)
-        #expect(drawing.issuedAt.isEmpty)
-        #expect(drawing.receiver.isEmpty)
-        #expect(drawing.linkedTodoIDs.isEmpty)
-        #expect(drawing.linkedLogIDs.isEmpty)
-        #expect(drawing.linkedDocumentIDs.isEmpty)
-        #expect(drawing.fileAvailabilityStatus == .unknown)
-        #expect(drawing.externalOpenFailureReason.isEmpty)
     }
 
     @Test func overwriteImportReplacesDrawingFileReferences() {

@@ -12,14 +12,16 @@ struct FileURLDocumentExporter: UIViewControllerRepresentable {
         return controller
     }
 
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {
+        context.coordinator.onCompletion = onCompletion
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onCompletion: onCompletion)
     }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onCompletion: (Result<URL, Error>) -> Void
+        var onCompletion: (Result<URL, Error>) -> Void
 
         init(onCompletion: @escaping (Result<URL, Error>) -> Void) {
             self.onCompletion = onCompletion

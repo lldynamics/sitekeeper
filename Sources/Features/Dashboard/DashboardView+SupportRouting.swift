@@ -2,26 +2,26 @@ import SwiftUI
 
 extension DashboardView {
     func collectRecentActivities(limit: Int) -> [TimelineActivity] {
+        let records = timelineCache.value(projectStore: projectStore, financeStore: financeStore, limit: limit)
         var activities: [TimelineActivity] = []
 
-        appendRecentWorkActivities(to: &activities)
-        appendRecentFinanceActivities(to: &activities)
-        appendRecentAssetActivities(to: &activities)
+        appendRecentWorkActivities(records, to: &activities)
+        appendRecentFinanceActivities(records, to: &activities)
+        appendRecentAssetActivities(records, to: &activities)
 
-        return activities
+        // The cache already selected at most 'limit' records. Only restore cross-type
+        // order here, leaving localized and privacy-sensitive text out of the cache.
+        return activities.map { (activity: $0, date: parseDashboardDate($0.date) ?? .distantPast) }
             .sorted { lhs, rhs in
-                let lhsDate = parseDashboardDate(lhs.date) ?? .distantPast
-                let rhsDate = parseDashboardDate(rhs.date) ?? .distantPast
-                if lhsDate != rhsDate { return lhsDate > rhsDate }
                 if lhs.date != rhs.date { return lhs.date > rhs.date }
-                return lhs.id > rhs.id
+                if lhs.activity.date != rhs.activity.date { return lhs.activity.date > rhs.activity.date }
+                return lhs.activity.id > rhs.activity.id
             }
-            .prefix(limit)
-            .map { $0 }
+            .map(\.activity)
     }
 
-    private func appendRecentWorkActivities(to activities: inout [TimelineActivity]) {
-        for log in projectStore.dailyLogs {
+    private func appendRecentWorkActivities(_ records: TimelineRecords, to activities: inout [TimelineActivity]) {
+        for log in records.logs {
             let title = log.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? AppLocalization.string("施工日志")
                 : String(log.content.prefix(40))
@@ -37,7 +37,7 @@ extension DashboardView {
             )
         }
 
-        activities += projectStore.progressTasks.map { task in
+        activities += records.progress.map { task in
             TimelineActivity(
                 id: "progress-\(task.id.uuidString)",
                 projectId: task.projectId,
@@ -48,7 +48,7 @@ extension DashboardView {
             )
         }
 
-        activities += projectStore.siteTodos.map { todo in
+        activities += records.siteTodos.map { todo in
             TimelineActivity(
                 id: "todo-\(todo.id.uuidString)",
                 projectId: todo.projectId,
@@ -60,8 +60,8 @@ extension DashboardView {
         }
     }
 
-    private func appendRecentFinanceActivities(to activities: inout [TimelineActivity]) {
-        activities += financeStore.materialItems.map { item in
+    private func appendRecentFinanceActivities(_ records: TimelineRecords, to activities: inout [TimelineActivity]) {
+        activities += records.materials.map { item in
             TimelineActivity(
                 id: "material-\(item.id.uuidString)",
                 projectId: item.projectId,
@@ -72,7 +72,7 @@ extension DashboardView {
             )
         }
 
-        activities += financeStore.quoteItems.map { item in
+        activities += records.quotes.map { item in
             TimelineActivity(
                 id: "quote-\(item.id.uuidString)",
                 projectId: item.projectId,
@@ -83,7 +83,7 @@ extension DashboardView {
             )
         }
 
-        activities += financeStore.laborRecords.map { item in
+        activities += records.labor.map { item in
             TimelineActivity(
                 id: "labor-\(item.id.uuidString)",
                 projectId: item.projectId,
@@ -92,25 +92,26 @@ extension DashboardView {
                 date: item.date,
                 subtitle: DashboardSubtitleBuilder.labor(
                     workers: "\(item.workers)",
-                    hours: "\(item.hours)"
+                    hours: "\(item.hours)",
+                    unitSuffix: item.workloadUnit.displayName
                 )
             )
         }
 
-        activities += projectStore.projectFinancialRecords.map { record in
+        activities += records.financialRecords.map { record in
             TimelineActivity(
                 id: "finance-\(record.id.uuidString)",
                 projectId: record.projectId,
                 type: .financial,
-                title: "\(record.normalizedDirection.displayName) \(ReportBuilder.money(record.amount))",
+                title: "\(record.normalizedDirection.displayName) \(AppPrivacyMask.displayMoney(record.amount, masked: privacyMaskAmountsEnabled))",
                 date: record.date,
                 subtitle: record.normalizedCategory.displayName
             )
         }
     }
 
-    private func appendRecentAssetActivities(to activities: inout [TimelineActivity]) {
-        activities += projectStore.projectDocuments.map { document in
+    private func appendRecentAssetActivities(_ records: TimelineRecords, to activities: inout [TimelineActivity]) {
+        activities += records.documents.map { document in
             TimelineActivity(
                 id: "document-\(document.id.uuidString)",
                 projectId: document.projectId,
@@ -124,7 +125,7 @@ extension DashboardView {
             )
         }
 
-        activities += projectStore.projectWarehouseMovements.map { movement in
+        activities += records.warehouseMovements.map { movement in
             TimelineActivity(
                 id: "warehouse-\(movement.id.uuidString)",
                 projectId: movement.projectId,
@@ -135,7 +136,7 @@ extension DashboardView {
             )
         }
 
-        activities += projectStore.quickNotes.map { note in
+        activities += records.quickNotes.map { note in
             TimelineActivity(
                 id: "note-\(note.id.uuidString)",
                 projectId: note.projectId,
@@ -146,7 +147,7 @@ extension DashboardView {
             )
         }
 
-        activities += projectStore.projectDrawings.map { drawing in
+        activities += records.drawings.map { drawing in
             TimelineActivity(
                 id: "drawing-\(drawing.id.uuidString)",
                 projectId: drawing.projectId,
@@ -190,6 +191,8 @@ extension DashboardView {
 
     func dashboardBusinessSearchDestination(for suggestion: RealtimeSearchSuggestion) -> DashboardDestination {
         switch suggestion.category {
+        case .supplier:
+            return .supplierProfile(id: suggestion.entityId)
         case .quote:
             return .quotation(focusedQuoteID: suggestion.entityId)
         case .financial:
@@ -254,5 +257,65 @@ extension DashboardView {
 
     func parseDashboardDate(_ value: BusinessDateValue) -> Date? {
         value.date()
+    }
+}
+
+@MainActor
+final class RecentTimelineCache {
+    private struct Revision: Equatable {
+        let project: ObjectIdentifier
+        let finance: ObjectIdentifier
+        let versions: [UInt64]
+        let timeZone: TimeZone
+        let limit: Int
+    }
+
+    private var revision: Revision?
+    private var records = TimelineRecords()
+
+    func value(projectStore: ProjectStore, financeStore: FinanceStore, limit: Int) -> TimelineRecords {
+        let project = projectStore.dashboardCollectionVersions
+        let finance = financeStore.dashboardCollectionVersions
+        let keys = ["dailyLogs", "progressTasks", "projectFinancialRecords", "projectDocuments",
+                    "projectWarehouseMovements", "quickNotes", "siteTodos", "projectDrawings"]
+        let versions = keys.map { project[$0, default: 0] }
+            + ["materialItems", "quoteItems", "laborRecords"].map { finance[$0, default: 0] }
+        let next = Revision(project: ObjectIdentifier(projectStore), finance: ObjectIdentifier(financeStore),
+                            versions: versions, timeZone: .current, limit: limit)
+        if revision != next {
+            records = TimelineRecords(
+                logs: projectStore.dailyLogs, progress: projectStore.progressTasks,
+                materials: financeStore.materialItems, quotes: financeStore.quoteItems,
+                labor: financeStore.laborRecords, financialRecords: projectStore.projectFinancialRecords,
+                documents: projectStore.projectDocuments, warehouseMovements: projectStore.projectWarehouseMovements,
+                quickNotes: projectStore.quickNotes, siteTodos: projectStore.siteTodos, drawings: projectStore.projectDrawings
+            ).recent(limit, timeZone: next.timeZone)
+            revision = next
+        }
+        return records
+    }
+}
+
+struct DashboardSupplierProfile: View {
+    @Environment(DataStore.self) private var store
+    let id: UUID
+
+    var body: some View {
+        Group {
+            if let supplier = store.supplierProfiles.first(where: { $0.id == id }) {
+                List {
+                    LabeledContent(AppLocalization.string("供应商"), value: supplier.name.isEmpty ? AppLocalization.string("未命名供应商") : supplier.name)
+                    LabeledContent(AppLocalization.string("分类"), value: supplier.category)
+                    LabeledContent(AppLocalization.string("联系人"), value: supplier.contact)
+                    LabeledContent(AppLocalization.string("电话"), value: supplier.phone)
+                    if !supplier.address.isEmpty { Label(supplier.address, systemImage: "mappin.and.ellipse") }
+                    if !supplier.note.isEmpty { Text(supplier.note) }
+                }
+                .textSelection(.enabled)
+            } else {
+                ContentUnavailableView(AppLocalization.string("记录已不存在，请返回列表刷新。"), systemImage: "person.slash")
+            }
+        }
+        .navigationTitle(AppLocalization.string("供应商"))
     }
 }

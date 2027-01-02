@@ -1,4 +1,5 @@
 import Foundation
+import SitekeeperModel
 import OSLog
 
 final class WidgetDataStore {
@@ -10,8 +11,26 @@ final class WidgetDataStore {
         category: "WidgetDataStore"
     )
 
+    private static var reader: WidgetSnapshotReader {
+        WidgetSnapshotReader(defaults: UserDefaults(suiteName: suiteName))
+    }
+
+    static var requiresUnlock: Bool { reader.requiresUnlock }
+
+    static func wasRedacted(_ data: WidgetExportData) -> Bool {
+        reader.wasRedacted(data)
+    }
+
     static var shared: WidgetExportData {
-        decodeWidgetData(from: UserDefaults(suiteName: suiteName))
+        reader.read { error, byteCount in
+            let errorSummary = decodeErrorSummary(error)
+            WidgetStorageIssueLog.record(
+                "Widget 数据解码失败：key=\(widgetDataKey), bytes=\(byteCount), error=\(errorSummary)"
+            )
+            logger.error(
+                "Widget decode failed. key=\(widgetDataKey, privacy: .public) bytes=\(byteCount, privacy: .public) error=\(errorSummary, privacy: .public)"
+            )
+        }
     }
 
     static var languageCode: String {
@@ -36,39 +55,6 @@ final class WidgetDataStore {
         Locale.preferredLanguages.first ?? Locale.autoupdatingCurrent.identifier
     }
 
-    private static func decodeWidgetData(from defaults: UserDefaults?) -> WidgetExportData {
-        guard let defaults else {
-            return emptyWidgetData()
-        }
-        guard let data = defaults.data(forKey: widgetDataKey) else {
-            return emptyWidgetData()
-        }
-        do {
-            return try JSONDecoder().decode(WidgetExportData.self, from: data)
-        } catch {
-            let errorSummary = decodeErrorSummary(error)
-            WidgetStorageIssueLog.record(
-                "Widget 数据解码失败：key=\(widgetDataKey), bytes=\(data.count), error=\(errorSummary)"
-            )
-            logger.error(
-                "Widget decode failed. key=\(widgetDataKey, privacy: .public) bytes=\(data.count, privacy: .public) error=\(errorSummary, privacy: .public)"
-            )
-            return emptyWidgetData()
-        }
-    }
-
-    private static func emptyWidgetData() -> WidgetExportData {
-        WidgetExportData(
-            projects: [],
-            pendingTodos: 0,
-            materialStockCount: 0,
-            lowStockCount: 0,
-            missingReceiptCount: 0,
-            priceSpikeCount: 0,
-            backupOverdueCount: 0
-        )
-    }
-
     private static func decodeErrorSummary(_ error: Error) -> String {
         switch error {
         case let DecodingError.dataCorrupted(context):
@@ -91,28 +77,16 @@ final class WidgetDataStore {
 }
 
 private enum WidgetStorageIssueLog {
-    private static let localFallbackKey = WidgetSharedDefaults.storageIssueLogKey
-    private static let localFallbackSuiteName = Bundle.main.bundleIdentifier ?? "com.chengjinfang.sitekeeper.widget.local"
-    private static let maxEntries = 120
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.chengjinfang.sitekeeper.widget",
+        category: "WidgetStorageIssueLog"
+    )
 
     static func record(_ message: String) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if WidgetSharedStorageIssueLog.record(trimmed, source: "widget") {
-            return
+        if !WidgetSharedStorageIssueLog.record(trimmed, source: "widget") {
+            logger.error("App Group storage issue log unavailable: \(trimmed, privacy: .public)")
         }
-        guard let defaults = UserDefaults(suiteName: localFallbackSuiteName) else { return }
-        var entries = defaults.stringArray(forKey: localFallbackKey) ?? []
-        entries.insert("[\(timestampString(for: Date()))] \(trimmed)", at: 0)
-        if entries.count > maxEntries {
-            entries = Array(entries.prefix(maxEntries))
-        }
-        defaults.set(entries, forKey: localFallbackKey)
-    }
-
-    private static func timestampString(for date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: date)
     }
 }

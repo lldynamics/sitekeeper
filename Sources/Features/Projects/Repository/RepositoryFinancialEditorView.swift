@@ -28,7 +28,7 @@ struct RepositoryFinancialEditorView: View {
                     ForEach(editor.draft.record.direction.allowedCategories, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
                 }
                 TextField(AppLocalization.string("金额"), text: $editor.draft.amountText)
-                    .keyboardType(.decimalPad)
+                    .formNumericKeyboard()
                     .accessibilityIdentifier("repository-finance-amount")
                 if !editor.draft.amountText.isEmpty, RepositoryMoney.input(editor.draft.amountText) == nil {
                     Text(AppLocalization.string("请输入大于零的有效金额，使用小数点且最多保留 38 位有效数字。"))

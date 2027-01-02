@@ -74,6 +74,7 @@ struct FinancialFormDraft: Codable, Equatable {
     var reminderStatus: ProjectFinancialReminderStatus
     var note: String
     var scanAfterSave: Bool
+    var receipt: DraftReceipt? = nil
 }
 
 /// Older local form drafts encoded Foundation Date as seconds since 2001.
@@ -94,4 +95,22 @@ struct LegacyDraftDate: Codable, Equatable {
         }
     }
     func encode(to encoder: Encoder) throws { try wrappedValue.encode(to: encoder) }
+}
+
+extension BusinessDraftStore {
+    func dailyEntry(projectID: UUID?, copying source: DailyLogComposerState? = nil) throws
+        -> (recordID: UUID, composer: DailyLogComposerState) {
+        let key = Key.daily(projectID: projectID)
+        if let saved = try load(DailyLogFormDraft.self, key: key) {
+            guard source == nil, saved.projectId == projectID else { throw CocoaError(.fileReadCorruptFile) }
+            return (saved.recordID, try saved.composer(store: self, key: key))
+        }
+        var value = source ?? DailyLogComposerState(initialProjectId: projectID)
+        value.projectId = projectID
+        value.selectedPhotos = []
+        // A deliberate copy has its own evidence. It cannot complete the original camera handoff.
+        value.appliedSeedSourceIDs = []
+        for index in value.photoDrafts.indices { value.photoDrafts[index].sourcePhotoID = nil }
+        return (UUID(), value)
+    }
 }

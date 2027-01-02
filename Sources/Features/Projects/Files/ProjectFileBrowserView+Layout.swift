@@ -51,7 +51,7 @@ extension ProjectFileBrowserView {
 
     var compactBrowserLayout: some View {
         List {
-            searchPanelSection
+            searchPanelSection(collapseOnSelection: false)
             deliveryInspectionSection(isSplitNavigation: false)
 
             ProjectFileHealthFilterSection(selection: $healthFilter)
@@ -70,9 +70,11 @@ extension ProjectFileBrowserView {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(displayedFileSearchResults.prefix(30)) { result in
+                        let results = displayedFileSearchResults
+                        ForEach(results.prefix(searchPage.limit)) { result in
                             VStack(alignment: .leading, spacing: 6) {
                                 ProjectFileItemRow(item: result.item) {
+                                    previewIdentity = result.item.drawingIdentity
                                     previewURL = result.item.url
                                 }
                                 HStack(spacing: 6) {
@@ -92,11 +94,7 @@ extension ProjectFileBrowserView {
                             .padding(.vertical, 2)
                         }
 
-                        if displayedFileSearchResults.count > 30 {
-                            Text(AppLocalization.string("仅显示前 30 条结果，请继续输入缩小范围。"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+                        loadMoreResults(total: results.count)
                     }
                 }
 
@@ -168,7 +166,7 @@ extension ProjectFileBrowserView {
                     ForEach(filteredProjects) { project in
                         let summary = ProjectFileSummary(projectId: project.id, projectStore: projectStore)
                         NavigationLink {
-                            ProjectFileCategoryView(project: project)
+                            ProjectFileCategoryView(project: project, initialHealthFilter: healthFilter)
                         } label: {
                             ProjectFileProjectRow(project: project, summary: summary, isSelected: false)
                         }
@@ -180,149 +178,24 @@ extension ProjectFileBrowserView {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    var splitBrowserLayout: some View {
-        NavigationSplitView {
-            List {
-                searchPanelSection
-                deliveryInspectionSection(isSplitNavigation: true)
+    private func selectFile(_ item: ProjectFileItem, collapseColumns: Bool) {
+        selectedSplitItemId = item.id
+        // The browser can occupy only the detail pane of the project workspace.
+        // Close overlaid columns when they would obscure the selected file.
+        if collapseColumns {
+            AppKeyboard.dismiss()
+            browserColumns = .detailOnly
+        }
+    }
 
-                ProjectFileHealthFilterSection(selection: $healthFilter)
-
-                if !normalizedQuery.isEmpty {
-                    Section(AppLocalization.string("文件搜索结果")) {
-                        if isSearchingFiles || isBuildingFileIndex || normalizedQuery != normalizedDebouncedQuery {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                Text(AppLocalization.string("正在搜索文件…"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } else if displayedFileSearchResults.isEmpty {
-                            Text(AppLocalization.string("未找到匹配文件，请尝试不同关键词。"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(displayedFileSearchResults.prefix(30)) { result in
-                                Button {
-                                    selectedProjectId = result.project.id
-                                    selectedCategory = result.item.category
-                                    selectedSplitItemId = result.item.id
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(result.item.title)
-                                            .font(.subheadline.weight(.medium))
-                                            .lineLimit(2)
-                                        Text(result.project.name)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .appListSecondaryTextLayout(lines: 1)
-                                        Text(result.item.subtitle)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .appListSecondaryTextLayout()
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("project-file-result-\(result.item.id)")
-                            }
-                        }
-                    }
-                }
-
-                Section(AppLocalization.string("全部项目")) {
-                    if filteredProjects.isEmpty {
-                        Text(normalizedQuery.isEmpty ? AppLocalization.string("暂无项目") : AppLocalization.string("未找到匹配项目"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(filteredProjects) { project in
-                            let summary = ProjectFileSummary(projectId: project.id, projectStore: projectStore)
-                            let isSelected = selectedProjectId == project.id
-                            Button {
-                                selectedProjectId = project.id
-                                syncSplitSelectionIfNeeded()
-                            } label: {
-                                ProjectFileProjectRow(project: project, summary: summary, isSelected: isSelected)
-                            }
-                            .buttonStyle(.plain)
-                            .listRowBackground(Color.clear)
-                        }
-                    }
-                }
-            }
-            .navigationTitle(AppLocalization.string("项目资料"))
+    func splitBrowserLayout(collapseOnSelection: Bool) -> some View {
+        NavigationSplitView(columnVisibility: $browserColumns) {
+            projectsColumn(collapseOnSelection: collapseOnSelection)
         } content: {
-            List {
-                if let selectedProject {
-                    Section {
-                        VStack(alignment: .leading, spacing: AppSpacing.tight) {
-                            Text(selectedProject.name)
-                                .font(.headline)
-                            if !selectedProject.location.isEmpty {
-                                Text(selectedProject.location)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-
-                    Section(AppLocalization.string("文件分类")) {
-                        ForEach(ProjectFileCategory.allCases, id: \.self) { category in
-                            let count = ProjectFileSummary(projectId: selectedProject.id, projectStore: projectStore).count(for: category)
-                            Button {
-                                selectedCategory = category
-                                syncSplitSelectionIfNeeded()
-                            } label: {
-                                HStack(spacing: AppSpacing.normal) {
-                                    Image(systemName: category.systemImage)
-                                        .foregroundStyle(category.tint)
-                                        .frame(width: 20)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(category.title)
-                                        Text(category.description)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .appListSecondaryTextLayout()
-                                    }
-                                    Spacer()
-                                    Text("\(count)")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(count > 0 ? category.tint : .secondary)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .listRowBackground(selectedCategory == category ? category.tint.opacity(0.12) : Color.clear)
-                        }
-                    }
-
-                    Section(selectedCategory.title) {
-                        if splitCategoryItems.isEmpty {
-                            Text(preparedFiles == nil ? AppLocalization.string("正在搜索文件…") : AppLocalization.string("当前分类暂无文件"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(splitCategoryItems) { item in
-                                Button {
-                                    selectedSplitItemId = item.id
-                                } label: {
-                                    ProjectFileSplitItemRow(item: item, isSelected: selectedSplitItemId == item.id)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                } else {
-                    ContentUnavailableView(
-                        AppLocalization.string("请选择项目"),
-                        systemImage: "building.2.crop.circle",
-                        description: Text(AppLocalization.string("左侧是项目列表；选择后查看该项目资料。"))
-                    )
-                }
-            }
-            .navigationTitle(selectedProject?.name ?? AppLocalization.string("文件分类"))
-            .navigationBarTitleDisplayMode(.inline)
+            filesColumn(collapseOnSelection: collapseOnSelection)
         } detail: {
             ProjectFileBrowserDetailPanel(item: selectedSplitItem) { url in
+                previewIdentity = selectedSplitItem?.drawingIdentity
                 previewURL = url
             }
             .navigationTitle(AppLocalization.string("文件预览"))
@@ -331,7 +204,171 @@ extension ProjectFileBrowserView {
         .navigationSplitViewStyle(.balanced)
     }
 
-    var searchPanelSection: some View {
+    private func projectsColumn(collapseOnSelection: Bool) -> some View {
+        List {
+            searchPanelSection(collapseOnSelection: collapseOnSelection)
+            deliveryInspectionSection(isSplitNavigation: true)
+
+            ProjectFileHealthFilterSection(selection: $healthFilter)
+
+            splitSearchResults(collapseOnSelection: collapseOnSelection)
+
+            Section(AppLocalization.string("全部项目")) {
+                if filteredProjects.isEmpty {
+                    Text(normalizedQuery.isEmpty ? AppLocalization.string("暂无项目") : AppLocalization.string("未找到匹配项目"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(filteredProjects) { project in
+                        let summary = ProjectFileSummary(projectId: project.id, projectStore: projectStore)
+                        let isSelected = selectedProjectId == project.id
+                        Button {
+                            selectedProjectId = project.id
+                            syncSplitSelectionIfNeeded()
+                        } label: {
+                            ProjectFileProjectRow(project: project, summary: summary, isSelected: isSelected)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                    }
+                }
+            }
+        }
+        .navigationTitle(AppLocalization.string("项目资料"))
+    }
+
+    private func filesColumn(collapseOnSelection: Bool) -> some View {
+        List {
+            if let selectedProject {
+                Section {
+                    VStack(alignment: .leading, spacing: AppSpacing.tight) {
+                        Text(selectedProject.name)
+                            .font(.headline)
+                        if !selectedProject.location.isEmpty {
+                            Text(selectedProject.location)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                splitCategorySection(for: selectedProject)
+
+                Section(selectedCategory.title) {
+                    if splitCategoryItems.isEmpty {
+                        Text(preparedFiles == nil ? AppLocalization.string("正在搜索文件…") : AppLocalization.string("当前分类暂无文件"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(splitCategoryItems) { item in
+                            Button {
+                                selectFile(item, collapseColumns: collapseOnSelection)
+                            } label: {
+                                ProjectFileSplitItemRow(item: item, isSelected: selectedSplitItemId == item.id)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView(
+                    AppLocalization.string("请选择项目"),
+                    systemImage: "building.2.crop.circle",
+                    description: Text(AppLocalization.string("左侧是项目列表；选择后查看该项目资料。"))
+                )
+            }
+        }
+        .navigationTitle(selectedProject?.name ?? AppLocalization.string("文件分类"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func loadMoreResults(total: Int) -> some View {
+        if total > searchPage.limit {
+            Button(AppLocalization.string("加载更多文件")) { searchPage.showMore(total: total) }
+                .accessibilityIdentifier("project-file-results-more")
+        }
+    }
+
+    @ViewBuilder
+    private func splitSearchResults(collapseOnSelection: Bool) -> some View {
+        if !normalizedQuery.isEmpty {
+            Section(AppLocalization.string("文件搜索结果")) {
+                if isSearchingFiles || isBuildingFileIndex || normalizedQuery != normalizedDebouncedQuery {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(AppLocalization.string("正在搜索文件…"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if displayedFileSearchResults.isEmpty {
+                    Text(AppLocalization.string("未找到匹配文件，请尝试不同关键词。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    let results = displayedFileSearchResults
+                    ForEach(results.prefix(searchPage.limit)) { result in
+                        Button {
+                            selectedProjectId = result.project.id
+                            selectedCategory = result.item.category
+                            selectFile(result.item, collapseColumns: collapseOnSelection)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(result.item.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(result.project.name)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .appListSecondaryTextLayout(lines: 1)
+                                Text(result.item.subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .appListSecondaryTextLayout()
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("project-file-result-\(result.item.id)")
+                    }
+                    loadMoreResults(total: results.count)
+                }
+            }
+        }
+    }
+
+    private func splitCategorySection(for selectedProject: Project) -> some View {
+        Section(AppLocalization.string("文件分类")) {
+            ForEach(ProjectFileCategory.allCases, id: \.self) { category in
+                let count = ProjectFileSummary(projectId: selectedProject.id, projectStore: projectStore).count(for: category)
+                Button {
+                    selectedCategory = category
+                    syncSplitSelectionIfNeeded()
+                } label: {
+                    HStack(spacing: AppSpacing.normal) {
+                        Image(systemName: category.systemImage)
+                            .foregroundStyle(category.tint)
+                            .frame(width: categoryIconWidth)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(category.title)
+                            Text(category.description)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .appListSecondaryTextLayout()
+                        }
+                        Spacer()
+                        Text("\(count)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(count > 0 ? category.tint : .secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(selectedCategory == category ? category.tint.opacity(0.12) : Color.clear)
+            }
+        }
+    }
+
+    private func searchPanelSection(collapseOnSelection: Bool) -> some View {
         Section(AppLocalization.string("快速查找")) {
             InlineSearchPanel(
                 text: $searchText,
@@ -343,8 +380,9 @@ extension ProjectFileBrowserView {
                    let result = displayedFileSearchResults.first(where: { "file-\($0.id)" == suggestion.id }) {
                     selectedProjectId = result.project.id
                     selectedCategory = result.item.category
-                    selectedSplitItemId = result.item.id
-                    previewURL = result.item.exists && !ProjectDetailDrawingHelper.requiresExternalViewer(result.item.fileType)
+                    selectFile(result.item, collapseColumns: collapseOnSelection)
+                    previewIdentity = result.item.drawingIdentity
+                    previewURL = result.item.exists && (result.item.category != .drawings || !ProjectDetailDrawingHelper.requiresExternalViewer(result.item.fileType))
                         ? result.item.url
                         : nil
                     syncSplitSelectionIfNeeded()

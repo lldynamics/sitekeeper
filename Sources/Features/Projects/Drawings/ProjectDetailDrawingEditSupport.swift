@@ -1,9 +1,13 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ProjectDrawingEditSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(DataStore.self) private var store
-    let drawing: ProjectDrawing
+    @State private var drawing: ProjectDrawing
+    @State private var selectingOriginal = false
+    @State private var repairing = false
+    @State private var repairError: String?
     let relatedDrawings: [ProjectDrawing]
     let relatedLogs: [DailyLog]
     let relatedTodos: [SiteTodo]
@@ -29,6 +33,7 @@ struct ProjectDrawingEditSheet: View {
     @State private var note: String
     @State private var showIssueSheet = false
     @State private var showDeleteConfirm = false
+    @State private var focusedIssuePin: CADIssuePin?
 
     init(
         drawing: ProjectDrawing,
@@ -40,7 +45,7 @@ struct ProjectDrawingEditSheet: View {
         onDelete: @escaping (ProjectDrawing) -> Void,
         onPreview: @escaping (ProjectDrawing) -> Void
     ) {
-        self.drawing = drawing
+        _drawing = State(initialValue: drawing)
         self.relatedDrawings = relatedDrawings
         self.relatedLogs = relatedLogs
         self.relatedTodos = relatedTodos
@@ -63,6 +68,10 @@ struct ProjectDrawingEditSheet: View {
         _issueStatus = State(initialValue: drawing.issueStatus)
         _issueNote = State(initialValue: drawing.issueNote)
         _note = State(initialValue: drawing.note)
+    }
+
+    private var isCADDrawing: Bool {
+        ProjectDetailDrawingHelper.isCADDrawingFile(drawing.fileType)
     }
 
     private var requiresExternalViewer: Bool {
@@ -89,10 +98,43 @@ struct ProjectDrawingEditSheet: View {
                 return lhs.dueDate < rhs.dueDate
             }
     }
+}
 
+extension ProjectDrawingEditSheet {
     var body: some View {
         NavigationStack {
             Form {
+                if !DrawingStorage.exists(fileName: drawing.fileName) {
+                    Section {
+                        Button { selectingOriginal = true } label: {
+                            Label(AppLocalization.string("drawing_repair_action"), systemImage: "doc.badge.plus")
+                        }
+                        .accessibilityIdentifier("drawing-repair-original")
+                        .disabled(!store.canEditBusinessData)
+                    } footer: {
+                        Text(AppLocalization.string("drawing_repair_hint"))
+                    }
+                }
+                if let repairError { Text(repairError).foregroundStyle(Color.appWarning) }
+                if isCADDrawing {
+                    Section {
+                        Button {
+                            onPreview(drawing)
+                        } label: {
+                            Label(AppLocalization.string("内置看图预览"), systemImage: "eye")
+                        }
+                        .accessibilityIdentifier("drawing-cad-preview")
+                        if DrawingStorage.exists(fileName: drawing.fileName) {
+                            ShareLink(item: DrawingStorage.fileURL(for: drawing.fileName)) {
+                                Label(AppLocalization.string("用外部专业看图软件打开"), systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    } header: {
+                        Text(AppLocalization.string("图纸原件"))
+                    } footer: {
+                        Text(AppLocalization.string("DWG / DXF 支持应用内本地流畅看图，也可通过外部专业看图软件打开；App 保留台账、版本、当前版和交付导出。"))
+                    }
+                }
                 Section(AppLocalization.string("图纸台账")) {
                     TextField(AppLocalization.string("图纸名称"), text: $name)
                     TextField(AppLocalization.string("图号"), text: $drawingNumber)
@@ -151,7 +193,12 @@ struct ProjectDrawingEditSheet: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(linkedIssueTodos) { todo in
-                            DrawingIssueTodoLabel(todo: todo)
+                            DrawingIssueTodoLabel(
+                                todo: todo,
+                                onLocateInCAD: (isCADDrawing && DrawingStorage.exists(fileName: drawing.fileName))
+                                    ? { pin in focusedIssuePin = pin }
+                                    : nil
+                            )
                         }
                     }
                     Text(AppLocalization.string("问题单会进入现场待办，可用完成状态做闭环，不写入 DWG 红线。"))
@@ -192,21 +239,18 @@ struct ProjectDrawingEditSheet: View {
                         }
                     }
                 }
-                if requiresExternalViewer {
-                    Section(AppLocalization.string("图纸原件")) {
-                        Text(AppLocalization.string("DWG / DXF 作为图纸原件管理，需通过外部专业看图软件打开；App 保留台账、版本、当前版和交付导出。"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Section {
-                    Button {
-                        onPreview(drawing)
-                    } label: {
-                        Label(
-                            requiresExternalViewer ? AppLocalization.string("用外部专业看图软件打开") : AppLocalization.string("打开原件"),
-                            systemImage: "square.and.arrow.up"
-                        )
+                if !isCADDrawing {
+                    Section {
+                        Button {
+                            onPreview(drawing)
+                        } label: {
+                            Label(
+                                requiresExternalViewer
+                                    ? AppLocalization.string("用外部专业看图软件打开")
+                                    : AppLocalization.string("打开原件"),
+                                systemImage: requiresExternalViewer ? "square.and.arrow.up" : "eye"
+                            )
+                        }
                     }
                 }
                 Section {
@@ -229,7 +273,7 @@ struct ProjectDrawingEditSheet: View {
                         updated.drawingNumber = drawingNumber.trimmingCharacters(in: .whitespacesAndNewlines)
                         updated.discipline = discipline.trimmingCharacters(in: .whitespacesAndNewlines)
                         updated.floorArea = floorArea.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.version = version
+                        updated.version = ProjectDetailDrawingHelper.normalizedVersion(version)
                         updated.isCurrentVersion = isCurrentVersion
                         updated.issuedAt = issuedAt
                         updated.receiver = receiver.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -249,6 +293,25 @@ struct ProjectDrawingEditSheet: View {
                     }
                 }
             }
+            .disabled(repairing)
+            .interactiveDismissDisabled(repairing)
+            .overlay { if repairing { ProgressView() } }
+            .fileImporter(
+                isPresented: $selectingOriginal,
+                allowedContentTypes: ProjectDrawing.allowedFileExtensions.map { UTType(filenameExtension: $0) ?? .data }
+            ) { result in
+                repairing = true
+                repairError = nil
+                Task { @MainActor in
+                    defer { repairing = false }
+                    do {
+                        drawing = try await store.repairMissingDrawing(drawing, from: result.get())
+                    } catch {
+                        if let live = store.projectDrawings.first(where: { $0.id == drawing.id }) { drawing = live }
+                        repairError = error.localizedDescription
+                    }
+                }
+            }
             .alert(AppLocalization.string("删除这份图纸？"), isPresented: $showDeleteConfirm) {
                 Button(AppLocalization.string("取消"), role: .cancel) {}
                 Button(AppLocalization.string("删除"), role: .destructive) {
@@ -259,13 +322,26 @@ struct ProjectDrawingEditSheet: View {
                 Text(AppLocalization.string("删除后将无法在项目中打开或导出该图纸原件。"))
             }
             .fullScreenCover(isPresented: $showIssueSheet) {
-                ProjectDrawingIssueSheet(drawing: draftDrawingForIssue) { todo in
+                ProjectDrawingIssueSheet(
+                    drawing: draftDrawingForIssue,
+                    existingIssuePins: CADIssuePinCodec.makePins(from: linkedIssueTodos)
+                ) { todo in
                     try await createDrawingIssue(todo)
                 }
             }
+            .sheet(item: $focusedIssuePin) { pin in
+                AppCADPreviewSheet(
+                    url: DrawingStorage.fileURL(for: drawing.fileName),
+                    drawingIdentity: CADPreviewIdentity(drawing),
+                    issuePins: CADIssuePinCodec.makePins(from: linkedIssueTodos),
+                    initialFocusPin: pin
+                )
+            }
         }
     }
+}
 
+extension ProjectDrawingEditSheet {
     private func selectionBinding(for id: UUID, selection: Binding<Set<UUID>>) -> Binding<Bool> {
         Binding(
             get: { selection.wrappedValue.contains(id) },

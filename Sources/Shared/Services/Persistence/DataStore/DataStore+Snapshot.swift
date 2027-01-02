@@ -1,8 +1,9 @@
 import Foundation
 
 extension DataStore {
-    func makeSnapshot(includePhotoFiles: Bool) -> BackupSnapshot {
+    func makeSnapshot(includePhotoFiles: Bool, backupCreatedAt: String? = nil) -> BackupSnapshot {
         BackupSnapshot(
+            backupCreatedAt: backupCreatedAt ?? Formatters.now(),
             materialItems: materialItems,
             quoteItems: quoteItems,
             laborRecords: laborRecords,
@@ -27,7 +28,7 @@ extension DataStore {
             userMaterials: userMaterials,
             deletedUserMaterials: deletedUserMaterials,
             hiddenPresetKeys: hiddenPresetKeys,
-            photoFiles: includePhotoFiles ? (PhotoStorage.backupFiles(for: dailyLogs) + PhotoStorage.backupFiles(for: siteTodos)) : [],
+            photoFiles: includePhotoFiles ? PhotoStorage.backupFiles(logs: dailyLogs, todos: siteTodos, projects: projects) : [],
             drawingFiles: includePhotoFiles ? DrawingStorage.backupFiles(for: projectDrawings) : [],
             documentFiles: includePhotoFiles ? ProjectDocumentStorage.backupFiles(for: projectDocuments) : [],
             quickNoteAttachmentFiles: includePhotoFiles

@@ -9,6 +9,7 @@ struct CalculatorResultCard: View {
     let copyText: String
 
     @State var savedToHistory = false
+    @State var historyRequestID: UUID?
     @State var copied = false
     @State var savedMessage: String?
     @State var savedDestination: CalculatorSavedProjectDestination?
@@ -53,15 +54,25 @@ extension CalculatorResultCard {
                     Text(calculatorLoc("已选择的工程已不存在，请重新选择。"))
                         .foregroundStyle(.appWarning)
                 }
-                LabeledContent(calculatorLoc("名称"), value: request.materialDraft?.name ?? title)
-                LabeledContent(calculatorLoc("数量"), value: request.materialDraft?.quantity.wireText ?? "1")
-                LabeledContent(calculatorLoc("单位"), value: request.materialDraft?.unit ?? calculatorLoc("项"))
-                LabeledContent(calculatorLoc("单价"), value: calculatorLoc("待填写"))
-                Text(reviewNotice)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("calculator-draft-review-notice")
+                if !request.structuredMaterialItems.isEmpty {
+                    ForEach(request.structuredMaterialItems, id: \.name) { item in
+                        LabeledContent(item.name, value: "\(item.quantity.wireText) \(item.unit)")
+                    }
+                    Text(calculatorLoc("将按上方明细逐行生成条目，请核对数量、单位和单价。"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    LabeledContent(calculatorLoc("名称"), value: request.materialDraft?.name ?? title)
+                    LabeledContent(calculatorLoc("数量"), value: request.materialDraft?.quantity.wireText ?? "1")
+                    LabeledContent(calculatorLoc("单位"), value: request.materialDraft?.unit ?? calculatorLoc("项"))
+                    LabeledContent(calculatorLoc("单价"), value: calculatorLoc("待填写"))
+                    Text(reviewNotice)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("calculator-draft-review-notice")
+                }
                 if request.materialDraft?.isValid == false {
                     Text(calculatorLoc("材料名称、数量或单位无效，请重新计算。"))
                         .foregroundStyle(.appWarning)
@@ -104,11 +115,18 @@ struct CalculatorProjectDraftRequest: Identifiable {
     let kind: Kind
     let projectId: UUID
     let materialDraft: CalculatorMaterialDraft?
+    let structuredMaterialItems: [CalculatorMaterialDraft]
 
-    init(kind: Kind, projectId: UUID, materialDraft: CalculatorMaterialDraft? = nil) {
+    init(
+        kind: Kind,
+        projectId: UUID,
+        materialDraft: CalculatorMaterialDraft? = nil,
+        structuredMaterialItems: [CalculatorMaterialDraft] = []
+    ) {
         self.kind = kind
         self.projectId = projectId
         self.materialDraft = kind == .materialSheet ? materialDraft : nil
+        self.structuredMaterialItems = structuredMaterialItems.filter(\.isValid)
     }
 }
 

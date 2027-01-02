@@ -52,8 +52,11 @@ enum DuoWorkflowFixture {
         let completedDate = context.calendar.date(byAdding: .day, value: -13, to: context.dayStart)!
         let completedDay = BusinessDateValue.day(CalendarDay(date: completedDate, timeZone: context.calendar.timeZone))
         store.appendProgressTask(ProgressTask(projectId: project.id, title: "Duo Progress Completed", startDate: completedDay, dueDate: completedDay, completion: 1, note: ""))
-        do { try await store.flushSaveOrThrow() }
-        catch { assertionFailure("Duo scroll fixture failed: \(error)") }
+        do {
+            try await store.flushSaveOrThrow()
+        } catch {
+            assertionFailure("Duo scroll fixture failed: \(error)")
+        }
     }
 }
 #endif

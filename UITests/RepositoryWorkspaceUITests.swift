@@ -7,7 +7,14 @@ final class RepositoryWorkspaceUITests: RepositoryUITestCase {
     func testPagingEditingAndReopeningCandidatePreservesOriginal() {
         let app = launch(reset: true, fixture: true)
         openLauncher(app)
-        app.buttons["repository-workspace-create"].tap()
+        let create = app.buttons["repository-workspace-create"]
+        XCTAssertTrue(create.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        create.tap()
+        // Importing the fixture and presenting its first page are separate steps.
+        let preparing = app.activityIndicators["正在准备副本"]
+        if preparing.waitForExistence(timeout: 2) {
+            XCTAssertTrue(preparing.waitForNonExistence(timeout: 60))
+        }
         let newestProject = app.staticTexts["分页工程 052"]
         XCTAssertTrue(newestProject.waitForExistence(timeout: 30))
         app.buttons["repository-page-next"].tap()
@@ -16,16 +23,7 @@ final class RepositoryWorkspaceUITests: RepositoryUITestCase {
         app.buttons["repository-page-previous"].tap()
         XCTAssertTrue(newestProject.waitForExistence(timeout: 5))
         newestProject.tap()
-        XCTAssertTrue(app.staticTexts["分页日志 101"].waitForExistence(timeout: 5))
-        app.buttons["repository-page-next"].tap()
-        XCTAssertTrue(app.staticTexts["第 2 页"].waitForExistence(timeout: 5))
-        app.buttons["repository-page-next"].tap()
-        XCTAssertTrue(app.staticTexts["第 3 页"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["repository-page-next"].isEnabled)
-        app.buttons["repository-page-previous"].tap()
-        XCTAssertTrue(app.staticTexts["第 2 页"].waitForExistence(timeout: 5))
-        app.buttons["repository-page-previous"].tap()
-        XCTAssertTrue(app.staticTexts["分页日志 101"].waitForExistence(timeout: 5))
+        verifyLogPageNavigation(app)
         app.staticTexts["分页日志 101"].tap()
         let content = app.descendants(matching: .any)["repository-log-content"]
         XCTAssertTrue(content.waitForExistence(timeout: 5))
@@ -58,6 +56,19 @@ final class RepositoryWorkspaceUITests: RepositoryUITestCase {
         XCTAssertFalse(app.staticTexts[savedText].exists)
     }
 
+    private func verifyLogPageNavigation(_ app: XCUIApplication) {
+        XCTAssertTrue(app.staticTexts["分页日志 101"].waitForExistence(timeout: 5))
+        app.buttons["repository-page-next"].tap()
+        XCTAssertTrue(app.staticTexts["第 2 页"].waitForExistence(timeout: 5))
+        app.buttons["repository-page-next"].tap()
+        XCTAssertTrue(app.staticTexts["第 3 页"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["repository-page-next"].isEnabled)
+        app.buttons["repository-page-previous"].tap()
+        XCTAssertTrue(app.staticTexts["第 2 页"].waitForExistence(timeout: 5))
+        app.buttons["repository-page-previous"].tap()
+        XCTAssertTrue(app.staticTexts["分页日志 101"].waitForExistence(timeout: 5))
+    }
+
     func testCreatesProjectAndLogAndSearchesCommittedChange() {
         let app = launch(reset: true, fixture: false)
         openLauncher(app)
@@ -69,30 +80,49 @@ final class RepositoryWorkspaceUITests: RepositoryUITestCase {
         name.tap()
         name.typeText("独立新项目")
         app.buttons["repository-editor-save"].tap()
+        revealRepositoryRow(app.staticTexts["独立新项目"], in: app)
         XCTAssertTrue(app.staticTexts["独立新项目"].waitForExistence(timeout: 8))
         app.staticTexts["独立新项目"].tap()
         app.buttons["repository-log-create"].tap()
         let content = app.descendants(matching: .any)["repository-log-content"]
         XCTAssertTrue(content.waitForExistence(timeout: 5))
         content.tap()
+        waitForStableControl(content, in: app, forInput: true)
         content.typeText("独立新日志")
         app.buttons["repository-editor-save"].tap()
+        revealRepositoryRow(app.staticTexts["独立新日志"], in: app)
         XCTAssertTrue(app.staticTexts["独立新日志"].waitForExistence(timeout: 8))
         app.swipeDown()
         let search = app.searchFields.firstMatch
+        revealRepositoryRow(search, in: app, towardTop: true)
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
-        search.typeText("不存在的内容")
+        search.typeText("不存在的内容\n")
+        revealRepositoryRow(app.staticTexts["没有匹配记录"], in: app)
         XCTAssertTrue(app.staticTexts["没有匹配记录"].waitForExistence(timeout: 5))
         let clear = search.buttons["清除文本"]
-        XCTAssertTrue(clear.exists)
+        revealRepositoryRow(clear, in: app, towardTop: true)
+        XCTAssertTrue(clear.wait(for: \.isHittable, toEqual: true, timeout: 5))
         clear.tap()
-        XCTAssertTrue(app.staticTexts["独立新日志"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["没有匹配记录"].waitForNonExistence(timeout: 5))
+        // On iPhone the project shortcuts can fill the visible list while
+        // the search keyboard is open. Scroll to load the log section.
+        let savedLog = app.staticTexts["独立新日志"]
+        revealRepositoryRow(savedLog, in: app)
+        XCTAssertTrue(savedLog.waitForExistence(timeout: 5))
+    }
+
+    // At the largest type sizes, the shortcut groups alone span multiple screens.
+    private func revealRepositoryRow(_ row: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
+        for _ in 0..<6 {
+            if row.waitForExistence(timeout: 1), row.isHittable { return }
+            if towardTop { app.swipeDown() } else { app.swipeUp() }
+        }
     }
 
     private func launch(reset: Bool, fixture: Bool, app: XCUIApplication = XCUIApplication()) -> XCUIApplication {
         app.launchArguments = ["-uitest-skip-onboarding", "-languageCode", "zh-Hans", "-AppleLanguages", "(zh-Hans)"]
-        app.launchEnvironment = ["UITEST_SKIP_ONBOARDING": "1"]
+        configureRepositoryLaunch(app)
         if reset { app.launchEnvironment["UITEST_RESET_STATE"] = "1" }
         if fixture { app.launchEnvironment["UITEST_REPOSITORY_FIXTURE"] = "1" }
         app.launch()

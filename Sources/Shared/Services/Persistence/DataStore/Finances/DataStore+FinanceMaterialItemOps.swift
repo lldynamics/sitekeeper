@@ -3,20 +3,16 @@ import Foundation
 @MainActor
 extension DataStore {
     func appendMaterialItem(_ item: MaterialItem) {
-        replaceMaterialItems(materialItems + [item])
+        financeStore.appendMaterialItem(item)
     }
 
     @discardableResult
     func updateMaterialItem(_ item: MaterialItem) -> Bool {
-        var current = materialItems
-        guard let index = current.firstIndex(where: { $0.id == item.id }) else { return false }
-        current[index] = item
-        replaceMaterialItems(current)
-        return true
+        financeStore.updateMaterialItem(item)
     }
 
     func mergeMaterialItemsByID(_ items: [MaterialItem]) {
-        replaceMaterialItems(mergedFinanceElementsByID(materialItems, with: items))
+        replaceMaterialItems(mergedUniqueByID(materialItems, with: items))
     }
 
     func restoreMaterialItems(from deletion: DataStoreRemovalResult<MaterialItem>) {
@@ -30,7 +26,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<MaterialItem> {
-        removeFinanceElements(
+        removeElements(
             from: materialItems,
             ids: ids,
             id: \.id,

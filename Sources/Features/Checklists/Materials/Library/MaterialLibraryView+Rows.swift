@@ -12,13 +12,7 @@ extension MaterialLibraryView {
     func presetMaterialRow(_ item: CommonMaterial) -> some View {
         let entry = priceEntry(for: item)
         let hasPrice = entry?.referencePrice.isEmpty == false
-        let context = makeAppendContext(
-            name: item.name,
-            specification: item.specification,
-            unit: item.unit,
-            key: materialKey(item),
-            priceEntry: entry
-        )
+        let context = PendingMaterialAppendContext(item, price: entry)
         return materialRowContent(
             name: item.name,
             spec: item.specification,
@@ -44,13 +38,7 @@ extension MaterialLibraryView {
     func userMaterialRow(_ item: UserMaterial) -> some View {
         let entry = priceEntry(forUser: item)
         let hasPrice = entry?.referencePrice.isEmpty == false
-        let context = makeAppendContext(
-            name: item.name,
-            specification: item.specification,
-            unit: item.unit,
-            key: materialKey(name: item.name, specification: item.specification, unit: item.unit),
-            priceEntry: entry
-        )
+        let context = PendingMaterialAppendContext(item, price: entry)
         return materialRowContent(
             name: item.name,
             spec: item.specification,
@@ -97,24 +85,6 @@ extension MaterialLibraryView {
             onToggleSelection: {
                 toggleBatchMaterialSelection(appendContext)
             }
-        )
-    }
-
-    func makeAppendContext(
-        name: String,
-        specification: String,
-        unit: String,
-        key: String,
-        priceEntry: MaterialPriceEntry?
-    ) -> PendingMaterialAppendContext {
-        PendingMaterialAppendContext(
-            name: name,
-            specification: specification,
-            unit: unit,
-            key: key,
-            defaultBrand: priceEntry?.brand ?? "",
-            defaultSupplier: priceEntry?.supplier ?? "",
-            defaultUnitPrice: priceEntry?.referencePrice.wireText ?? ""
         )
     }
 }

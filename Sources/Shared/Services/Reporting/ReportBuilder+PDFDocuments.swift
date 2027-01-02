@@ -7,6 +7,17 @@ extension ReportBuilder {
         return money(amount)
     }
 
+    // Keep ledger figures searchable and copyable using the same decimal format as data exports.
+    private static func archiveLedgerMoney(_ amount: MoneyValue?) -> String {
+        guard let amount, amount.isValid else { return loc("cost_basis_unknown") }
+        return money(amount, currencyDisplayMode: .preferred)
+    }
+
+    private static func groupedQuoteMoney(_ amount: MoneyValue?) -> String {
+        guard let amount, amount.isValid else { return loc("cost_basis_unknown") }
+        return AppCurrency.display(decimal: amount.decimal)
+    }
+
     static func makeQuotationPDF(
         title: String,
         items: [QuoteItem],
@@ -20,6 +31,10 @@ extension ReportBuilder {
         let companyName = UserPreferencesStore.shared.string(UserPreferenceKeys.companyName, default: "").trimmingCharacters(in: .whitespacesAndNewlines)
         let companyPhone = UserPreferencesStore.shared.string(UserPreferenceKeys.companyPhone, default: "").trimmingCharacters(in: .whitespacesAndNewlines)
         let companyAddress = UserPreferencesStore.shared.string(UserPreferenceKeys.companyAddress, default: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let termsText = UserPreferencesStore.shared.string(UserPreferenceKeys.quoteTermsTemplate, default: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let bankInfo = UserPreferencesStore.shared.string(UserPreferenceKeys.quoteBankAccountInfo, default: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let meta = QuotationDocumentMeta(
             companyName: companyName.isEmpty ? locNotFilled : companyName,
             companyPhone: companyPhone.isEmpty ? locNotFilled : companyPhone,
@@ -27,7 +42,9 @@ extension ReportBuilder {
             customerName: locNotFilled,
             projectAddress: projectAddress,
             validUntil: validUntil,
-            signerName: loc("项目负责人")
+            signerName: loc("项目负责人"),
+            termsText: termsText,
+            bankAccountInfo: bankInfo
         )
         return makeQuotationPDF(title: title, items: items, projects: projects, meta: meta)
     }
@@ -36,77 +53,207 @@ extension ReportBuilder {
         title: String,
         items: [QuoteItem],
         projects: [Project],
-        meta: QuotationDocumentMeta
+        meta: QuotationDocumentMeta,
+        includeCredit: Bool = isPDFBrandingFooterEnabled,
+        logo: UIImage? = nil
     ) -> Data {
         let page = CGRect(x: 0, y: 0, width: 595, height: 842)
         let renderer = UIGraphicsPDFRenderer(bounds: page)
         let margin: CGFloat = 36
         let maxWidth = page.width - margin * 2
 
-        let subtotal = items.reduce(MoneyValue.zero) { $0 + quoteLineTotal($1) }
-        let tax = items.reduce(MoneyValue.zero) { $0 + quoteTaxValue($1) }
-        let discount = items.reduce(MoneyValue.zero) { $0 + quoteDiscountValue($1) }
-        let total = subtotal + tax - discount
-        let complete = !items.isEmpty && items.allSatisfy { ProjectBusinessQuoteMetrics.strictAmount($0) != nil }
-            && [subtotal, tax, discount, total].allSatisfy(\.isValid)
         let projectName = resolvedProjectName(items: items, projects: projects)
 
         return renderer.pdfData { context in
             context.beginPage()
-            var y: CGFloat = 36
-
-            y = drawPDFText(title, at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 20), alignment: .center) + 4
-            y = drawPDFText(meta.companyName, at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 11), alignment: .center)
-            y = drawPDFText(String(format: loc("电话: %@    地址: %@"), meta.companyPhone, meta.companyAddress), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 10), alignment: .center) + 12
-
-            y = drawPDFText(String(format: loc("客户名称: %@"), meta.customerName), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 11))
-            y = drawPDFText(String(format: loc("项目名称: %@"), projectName), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 11))
-            y = drawPDFText(String(format: loc("项目地址: %@"), meta.projectAddress), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 11))
-            y = drawPDFText(String(format: loc("报价日期: %@    有效期至: %@"), Formatters.date.string(from: Date()), meta.validUntil), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 11)) + 10
-
-            let columns: [(title: String, width: CGFloat)] = [
-                (loc("项目"), 124), (loc("单位"), 38), (loc("数量"), 44), (loc("单价"), 62),
-                (loc("税率"), 42), (loc("折扣"), 42), (loc("金额"), 76), (loc("备注"), 95)
-            ]
-            let rowHeight: CGFloat = 24
-            y = drawPDFTableHeader(columns: columns, startX: margin, y: y, height: rowHeight)
-
-            let rows: [[any CustomStringConvertible]] = items.isEmpty ? [[
-                loc("暂无明细"), "-", "-", "-", "-", "-", "-", "-"
-            ]] : items.map { item in
-                [
-                    item.name,
-                    item.unit,
-                    item.quantity,
-                    scopedBusinessMoney(item.unitPrice.isValid ? item.unitPrice : nil),
-                    "\(item.taxRate)%",
-                    "\(item.discountRate)%",
-                    scopedBusinessMoney(ProjectBusinessQuoteMetrics.strictAmount(item)),
-                    item.notes
-                ]
+            var y: CGFloat = 34
+            var content = page.insetBy(dx: margin, dy: margin)
+            if includeCredit { content.size.height -= 24 }
+            var layout = QuotationPDFLayout(context: context, content: content, y: y) {
+                guard includeCredit else { return }
+                let line = CGRect(x: margin, y: page.height - margin - 18, width: maxWidth, height: 18)
+                _ = drawPDFText(loc("quote.credit"), at: line.origin, maxWidth: maxWidth,
+                                font: UIFont.systemFont(ofSize: 9), alignment: .center)
+                linkFooter(line, in: page, context: context)
             }
-
-            for row in rows {
-                if y > page.height - 180 {
-                    context.beginPage()
-                    y = 36
-                    y = drawPDFTableHeader(columns: columns, startX: margin, y: y, height: rowHeight)
-                }
-                y = drawPDFTableRow(values: row, columns: columns, startX: margin, y: y, height: rowHeight)
+            layout.drawAccentRule(y: 22, height: 3)
+            if let logo, logo.size.width > 0, logo.size.height > 0 {
+                let scale = min(130 / logo.size.width, 38 / logo.size.height)
+                let size = CGSize(width: logo.size.width * scale, height: logo.size.height * scale)
+                logo.draw(in: CGRect(x: page.midX - size.width / 2, y: y, width: size.width, height: size.height))
+                y += size.height + 8
+                layout.y = y
             }
-
-            y += 12
-            y = drawPDFText(locFormat("小计: %@", scopedBusinessMoney(complete ? subtotal : nil)), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 12))
-            y = drawPDFText(locFormat("税额: %@    折扣: -%@", scopedBusinessMoney(complete ? tax : nil), scopedBusinessMoney(complete ? discount : nil)), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 12))
-            y = drawPDFText(locFormat("合计: %@", scopedBusinessMoney(complete ? total : nil)), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 14)) + 18
-
-            _ = drawPDFText(locFormat("签字确认: %@____________________", meta.signerName), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 12))
+            let style = QuotationStyle(maxWidth: maxWidth)
+            style.drawHeader(title, meta: meta, projectName: projectName, layout: &layout)
+            style.drawItems(items, meta: meta, layout: &layout)
+            layout.drawFooter()
         }
     }
 
+    private struct QuotationStyle {
+        let maxWidth: CGFloat
+
+        func text(
+            _ value: String,
+            _ size: CGFloat,
+            weight: UIFont.Weight = .regular,
+            color: UIColor = QuotationPDFPalette.ink,
+            gap: CGFloat = 0,
+            alignment: NSTextAlignment = .left
+        ) -> QuotationPDFLayout.Text {
+            QuotationPDFLayout.Text(
+                value,
+                width: maxWidth,
+                font: UIFont.systemFont(ofSize: size, weight: weight),
+                gap: gap,
+                color: color,
+                alignment: alignment
+            )
+        }
+
+        func drawHeader(
+            _ title: String, meta: QuotationDocumentMeta, projectName: String,
+            layout: inout QuotationPDFLayout
+        ) {
+            layout.draw(text(title, 21, weight: .bold, color: QuotationPDFPalette.ink, gap: 2), centered: true)
+            layout.draw(text(meta.companyName, 10.5, weight: .medium, color: QuotationPDFPalette.muted), centered: true)
+            layout.draw(text(locFormat("电话: %@    地址: %@", meta.companyPhone, meta.companyAddress), 9.5, color: QuotationPDFPalette.muted, gap: 8), centered: true)
+
+            layout.drawMetaCard([
+                ("", locFormat("客户名称: %@", meta.customerName)),
+                ("", locFormat("项目名称: %@", projectName)),
+                ("", locFormat("项目地址: %@", meta.projectAddress)),
+                ("", locFormat("报价日期: %@    有效期至: %@", Formatters.date.string(from: Date()), meta.validUntil))
+            ])
+        }
+
+        func drawItems(_ items: [QuoteItem], meta: QuotationDocumentMeta, layout: inout QuotationPDFLayout) {
+            let amounts = QuotationReferenceSummary(items: items).amounts
+            let taxText = groupedQuoteMoney(amounts?.tax)
+            let taxAndDiscountLine: String = {
+                if let discount = amounts?.discount, discount > .zero {
+                    return locFormat("quote.pdf.taxAndDiscountSummary.format", taxText, groupedQuoteMoney(discount))
+                }
+                return locFormat("quote.pdf.taxSummary.format", taxText)
+            }()
+            var footerLines: [QuotationPDFLayout.Text] = []
+            let trimmedTerms = meta.termsText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedTerms.isEmpty {
+                footerLines.append(text(loc("quote.terms.pdfHeader"), 10, weight: .semibold, color: QuotationPDFPalette.ink, gap: 2))
+                footerLines.append(text(trimmedTerms, 9.2, color: QuotationPDFPalette.muted, gap: 8))
+            }
+            let trimmedBank = meta.bankAccountInfo.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedBank.isEmpty {
+                footerLines.append(text(loc("quote.bank.pdfHeader"), 10, weight: .semibold, color: QuotationPDFPalette.ink, gap: 2))
+                footerLines.append(text(trimmedBank, 9.2, color: QuotationPDFPalette.muted, gap: 10))
+            }
+            footerLines.append(text(locFormat("签字确认: %@____________________", meta.signerName), 11, color: QuotationPDFPalette.ink))
+
+            drawQuotationTable(
+                items,
+                in: &layout,
+                summary: [
+                    text(locFormat("小计: %@", groupedQuoteMoney(amounts?.subtotal)), 10.5, color: QuotationPDFPalette.muted, alignment: .right),
+                    text(taxAndDiscountLine, 10.5, color: QuotationPDFPalette.muted, gap: 4, alignment: .right)
+                ],
+                highlightedTotal: text(
+                    locFormat("合计: %@", groupedQuoteMoney(amounts?.total)),
+                    14,
+                    weight: .bold,
+                    color: QuotationPDFPalette.accent,
+                    gap: 14,
+                    alignment: .right
+                ),
+                footerLines: footerLines
+            )
+        }
+    }
+
+    private static func drawQuotationTable(
+        _ items: [QuoteItem],
+        in layout: inout QuotationPDFLayout,
+        summary: [QuotationPDFLayout.Text],
+        highlightedTotal: QuotationPDFLayout.Text,
+        footerLines: [QuotationPDFLayout.Text]
+    ) {
+        // 英文长表头需要容纳两侧各 5 pt 的内边距，表格总宽仍为 523 pt。
+        let english = AppLanguage.current.resourceLanguageCode == AppLanguage.english.rawValue
+        let columns: [(title: String, width: CGFloat)] = [
+            (loc("quote.table.item"), english ? 106 : 124), (loc("单位"), 38),
+            (loc("数量"), english ? 54 : 44), (loc("单价"), 62),
+            (loc("税率"), english ? 54 : 42), (loc("折扣"), english ? 54 : 42),
+            (loc("金额"), 76), (loc("备注"), english ? 79 : 95)
+        ]
+        let alignments: [NSTextAlignment] = [.left, .center, .right, .right, .right, .right, .right, .left]
+        let rows: [[String]] = quotationTableRows(items)
+
+        layout.drawTable(
+            rows,
+            columns: columns,
+            alignments: alignments,
+            summary: summary,
+            highlightedTotal: highlightedTotal,
+            footerLines: footerLines
+        )
+    }
+
+    static func quotationTableRows(_ items: [QuoteItem]) -> [[String]] {
+        guard !items.isEmpty else {
+            return [[loc("暂无明细"), "-", "-", "-", "-", "-", "-", "-"]]
+        }
+        let hasSections = items.contains { !$0.sectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard hasSections else {
+            return items.map(quotationItemRow(_:))
+        }
+        var sectionOrder: [String] = []
+        var grouped: [String: [QuoteItem]] = [:]
+        let fallback = loc("quote.section.other")
+        for item in items {
+            let trimmed = item.sectionName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = trimmed.isEmpty ? fallback : trimmed
+            if grouped[key] == nil { sectionOrder.append(key) }
+            grouped[key, default: []].append(item)
+        }
+        var rows: [[String]] = []
+        for section in sectionOrder {
+            let sectionItems = grouped[section] ?? []
+            rows.append(["【\(section)】", "", "", "", "", "", "", ""])
+            rows.append(contentsOf: sectionItems.map(quotationItemRow(_:)))
+            let sectionSummary = QuotationReferenceSummary(items: sectionItems)
+            let subText = groupedQuoteMoney(sectionSummary.amounts?.total)
+            rows.append([
+                String(format: loc("quote.section.subtotalFormat"), section),
+                "", "", "", "", "", subText, ""
+            ])
+        }
+        return rows
+    }
+
+    private static func quotationItemRow(_ item: QuoteItem) -> [String] {
+        [
+            item.name,
+            item.unit,
+            item.quantity.description,
+            groupedQuoteMoney(item.unitPrice.isValid ? item.unitPrice : nil),
+            "\(item.taxRate)%",
+            "\(item.discountRate)%",
+            groupedQuoteMoney(ProjectBusinessQuoteMetrics.strictAmount(item)),
+            item.notes
+        ]
+    }
+
     static func makePhotoWallPDFAsync(title: String, items: [ReportPhotoItem]) async -> Data {
-        let thumbnailsByFileName = await preloadPhotoWallThumbnails(for: items)
-        return renderPhotoWallPDF(title: title, items: items, thumbnailsByFileName: thumbnailsByFileName)
+        guard !Task.isCancelled else { return Data() }
+        let worker = Task.detached(priority: .userInitiated) {
+            renderPhotoWallPDF(title: title, items: items)
+        }
+        return await withTaskCancellationHandler {
+            let pdf = await worker.value
+            return Task.isCancelled ? Data() : pdf
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     static func makeProjectArchiveReportPDF(
@@ -146,16 +293,7 @@ extension ReportBuilder {
         let progress = tasks.isEmpty ? 0 : tasks.reduce(0) { $0 + $1.clampedCompletion } / Double(tasks.count)
         let photosCount = logs.reduce(0) { $0 + $1.photoAttachments.count }
 
-        var lines: [String] = []
-        lines.append(locFormat("%@ 项目归档报告", project.name))
-        lines.append(locFormat("生成时间: %@", Formatters.displayNow()))
-        lines.append("")
-        lines.append(loc("一、项目概况"))
-        lines.append(locFormat("地址: %@", project.location.isEmpty ? locNotFilled : project.location))
-        lines.append(locFormat("客户: %@  电话: %@", project.customerName.isEmpty ? locNotFilled : project.customerName, project.customerPhone.isEmpty ? "-" : project.customerPhone))
-        lines.append(locFormat("负责人: %@", project.managerName.isEmpty ? locNotFilled : project.managerName))
-        lines.append(locFormat("状态: %@  工期: %@ 至 %@", project.status.displayName, project.startDate.isEmpty ? "-" : project.startDate.storageText, project.expectedEndDate.isEmpty ? "-" : project.expectedEndDate.storageText))
-        lines.append("")
+        var lines = projectArchiveHeader(project)
         lines.append(loc("二、经营汇总"))
         let unpaidText = contract.isValid && paid.isValid
             ? money(ProjectFinancialMetrics.unpaidAmount(contractAmount: contract, paidAmount: paid)) : "—"
@@ -164,8 +302,8 @@ extension ReportBuilder {
                                scopedBusinessMoney(quoteScope.amount), scopedBusinessMoney(quoteScope.allVersionsAmount)))
         lines.append(locFormat("report_scope_cost_format", scopedBusinessMoney(costScope.material.amount), scopedBusinessMoney(costScope.labor.amount)))
         lines.append(locFormat("记账收入: %@  记账支出: %@  账面结余: %@",
-                               scopedBusinessMoney(incomeIsComplete ? income : nil),
-                               scopedBusinessMoney(costScope.formalExpense), scopedBusinessMoney(balance)))
+                               archiveLedgerMoney(incomeIsComplete ? income : nil),
+                               archiveLedgerMoney(costScope.formalExpense), archiveLedgerMoney(balance)))
         lines.append(locFormat("毛利估算: %@", scopedBusinessMoney(costScope.estimatedProfit(contract: contract))))
         lines.append(loc("cost_basis_explanation"))
         lines.append(locFormat("已收金额来源: %@；手填历史和正式收款不会相加。", ProjectPaidAmountExplanation(project: project, records: financialRecords).source.displayName))
@@ -177,6 +315,20 @@ extension ReportBuilder {
         lines.append(locFormat("施工资料清单: 覆盖 %lld/%lld 类  缺项 %lld 类  待处理 %lld 份", Int64(documentChecklist.coveredCount), Int64(documentChecklist.requiredCount), Int64(documentChecklist.missingCount), Int64(documentChecklist.actionCount)))
         lines += projectArchivePendingLines(todos: todos, tasks: tasks, financialRecords: financialRecords, documents: documents)
         return pdfData(lines: lines)
+    }
+
+    private static func projectArchiveHeader(_ project: Project) -> [String] {
+        var lines: [String] = []
+        lines.append(locFormat("%@ 项目归档报告", project.name))
+        lines.append(locFormat("生成时间: %@", Formatters.displayNow()))
+        lines.append("")
+        lines.append(loc("一、项目概况"))
+        lines.append(locFormat("地址: %@", project.location.isEmpty ? locNotFilled : project.location))
+        lines.append(locFormat("客户: %@  电话: %@", project.customerName.isEmpty ? locNotFilled : project.customerName, project.customerPhone.isEmpty ? "-" : project.customerPhone))
+        lines.append(locFormat("负责人: %@", project.managerName.isEmpty ? locNotFilled : project.managerName))
+        lines.append(locFormat("状态: %@  工期: %@ 至 %@", project.status.displayName, project.startDate.isEmpty ? "-" : project.startDate.storageText, project.expectedEndDate.isEmpty ? "-" : project.expectedEndDate.storageText))
+        lines.append("")
+        return lines
     }
 
     private static func projectArchivePendingLines(
@@ -192,7 +344,7 @@ extension ReportBuilder {
                   let due = Formatters.date.date(from: task.dueDate) else { return false }
             return due < Calendar.current.startOfDay(for: Date())
         }
-        let dueReminders = financialRecords.filter(\.isDueReminderOpen)
+        let dueReminders = financialRecords.filter { $0.countsInBusinessMetrics && $0.isDueReminderOpen }
         let missingReceipts = financialRecords.filter { record in
             guard record.countsInBusinessMetrics, record.requiresAttachment else { return false }
             let linkedByRecord = !record.linkedDocumentIds.isEmpty
@@ -225,10 +377,10 @@ extension ReportBuilder {
         return lines
     }
 
-    private static func renderPhotoWallPDF(
+    static func renderPhotoWallPDF(
         title: String,
         items: [ReportPhotoItem],
-        thumbnailsByFileName: [String: UIImage]
+        source: PhotoWallSource = .thumbnail
     ) -> Data {
         let page = CGRect(x: 0, y: 0, width: 595, height: 842)
         let renderer = UIGraphicsPDFRenderer(bounds: page)
@@ -239,33 +391,13 @@ extension ReportBuilder {
                 context: context,
                 page: page,
                 margin: 36,
-                thumbnailsByFileName: thumbnailsByFileName
+                source: source
             )
         }
     }
 
-    private static func preloadPhotoWallThumbnails(for items: [ReportPhotoItem]) async -> [String: UIImage] {
-        let fileNames = Array(Set(items.map(\.fileName).filter { !$0.isEmpty }))
-        guard !fileNames.isEmpty else { return [:] }
-
-        return await withTaskGroup(of: (String, UIImage?).self) { group in
-            for fileName in fileNames {
-                group.addTask {
-                    (fileName, await PhotoStorage.thumbnailAsync(for: fileName))
-                }
-            }
-
-            var imagesByFileName: [String: UIImage] = [:]
-            for await (fileName, image) in group {
-                if let image {
-                    imagesByFileName[fileName] = image
-                }
-            }
-            return imagesByFileName
-        }
-    }
-
     private static func resolvedProjectName(items: [QuoteItem], projects: [Project]) -> String {
+        guard Set(items.map(\.projectId)).count <= 1 else { return loc("多个项目") }
         let names = Set(items.compactMap { item in
             item.projectId.flatMap { pid in projects.first(where: { $0.id == pid })?.name }
         })
@@ -275,7 +407,7 @@ extension ReportBuilder {
     }
 
     private static func resolvedSingleProjectAddress(items: [QuoteItem], projects: [Project]) -> String? {
-        let ids = Set(items.compactMap(\.projectId))
+        let ids = Set(items.map(\.projectId))
         guard ids.count == 1, let id = ids.first else { return nil }
         return projects.first(where: { $0.id == id })?.location
     }

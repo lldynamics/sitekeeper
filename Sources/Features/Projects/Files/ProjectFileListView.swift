@@ -6,6 +6,7 @@ struct ProjectFileListView: View {
     @Environment(ProjectStore.self) private var projectStore
     @State private var healthFilter: ProjectFileHealthFilter = .all
     @State private var previewURL: URL?
+    @State private var previewIdentity: CADPreviewIdentity?
 
     init(
         project: Project,
@@ -17,26 +18,14 @@ struct ProjectFileListView: View {
         _healthFilter = State(initialValue: initialHealthFilter)
     }
 
-    private var rawItems: [ProjectFileItem] {
-        ProjectFileCollector.items(for: project.id, category: category, projectStore: projectStore)
-    }
-
-    private var items: [ProjectFileItem] {
-        rawItems.filter { healthFilter.matches($0) }
-    }
-
-    private var missingItemCount: Int {
-        items.reduce(0) { result, item in
-            result + (item.exists ? 0 : 1)
-        }
-    }
+    @State private var scan: ProjectFileScan?
 
     private var emptyDescription: String {
         switch category {
         case .images:
             return AppLocalization.string("先去施工日志或随手记添加照片，这里会按项目自动汇总。")
         case .drawings:
-            return AppLocalization.string("先去项目详情导入图纸原件；DWG/DXF 后续通过外部专业看图软件打开。")
+            return AppLocalization.string("先去项目详情导入图纸原件，支持在应用内浏览或通过外部专业看图软件打开。")
         case .documents:
             return AppLocalization.string("先去项目详情添加票据或扫描资料。")
         case .quickNoteAttachments:
@@ -72,12 +61,18 @@ struct ProjectFileListView: View {
     }
 
     var body: some View {
+        let key = ProjectFileScanKey(projectID: project.id, version: projectStore.fileSearchVersion, category: category)
+        let rawItems = scan?.key == key ? scan?.items ?? [] : []
+        let items = rawItems.filter { healthFilter.matches($0) }
+        let missingItemCount = items.reduce(0) { $0 + ($1.exists ? 0 : 1) }
         List {
             if !rawItems.isEmpty {
                 ProjectFileHealthFilterSection(selection: $healthFilter)
             }
 
-            if rawItems.isEmpty {
+            if scan?.key != key {
+                ProgressView()
+            } else if rawItems.isEmpty {
                 Section(AppLocalization.string("建议下一步")) {
                     AppActionableEmptyState(
                         title: String(format: AppLocalization.string("暂无%@"), category.title),
@@ -135,14 +130,20 @@ struct ProjectFileListView: View {
                 Section("\(project.name) · \(category.title)") {
                     ForEach(items) { item in
                         ProjectFileItemRow(item: item) {
+                            previewIdentity = item.drawingIdentity
                             previewURL = item.url
                         }
                     }
                 }
             }
         }
+        .task(id: key) {
+            let files = ProjectFileCollectionSnapshot(projectId: key.projectID, projectStore: projectStore)
+            guard let result = try? await ProjectFileScan.load(files, key: key), !Task.isCancelled else { return }
+            scan = result
+        }
         .navigationTitle(category.title)
         .navigationBarTitleDisplayMode(.inline)
-        .appFilePreview($previewURL)
+        .appFilePreview($previewURL, drawingIdentity: previewIdentity)
     }
 }

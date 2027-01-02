@@ -19,6 +19,8 @@ struct Project: Identifiable, Codable, Sendable {
     var paymentPlans: [ProjectPaymentPlan]
     /// Independent change confirmations; never added to contract or receipts automatically.
     var changeOrders: [ProjectChangeOrder]
+    /// Persisted field/hidden-work acceptance checklists with optional log photo references.
+    var acceptanceRecords: [ProjectAcceptanceRecord]
     /// Explicit reporting selection only; never changes the contract amount.
     var businessQuoteVersion: String?
 
@@ -40,7 +42,8 @@ struct Project: Identifiable, Codable, Sendable {
         requiredDocumentCategories: [ProjectDocumentCategory] = ProjectDocumentCategory.defaultConstructionArchiveRequirements,
         paymentPlans: [ProjectPaymentPlan] = [],
         changeOrders: [ProjectChangeOrder] = [],
-        businessQuoteVersion: String? = nil
+        businessQuoteVersion: String? = nil,
+        acceptanceRecords: [ProjectAcceptanceRecord] = []
     ) {
         self.id = id
         self.name = name
@@ -59,13 +62,13 @@ struct Project: Identifiable, Codable, Sendable {
         self.requiredDocumentCategories = ProjectDocumentCategory.normalizedConstructionArchiveRequirements(requiredDocumentCategories)
         self.paymentPlans = paymentPlans
         self.changeOrders = changeOrders
+        self.acceptanceRecords = acceptanceRecords
         self.businessQuoteVersion = businessQuoteVersion
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, location, status, customerName, customerPhone, startDate, expectedEndDate
-        case managerName, contractAmount, paidAmount, paymentStatus, materialCost, laborCost, requiredDocumentCategories, paymentPlans, changeOrders
-        case businessQuoteVersion
+        case managerName, contractAmount, paidAmount, paymentStatus, materialCost, laborCost, requiredDocumentCategories, paymentPlans, changeOrders, acceptanceRecords, businessQuoteVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -89,6 +92,7 @@ struct Project: Identifiable, Codable, Sendable {
         )
         paymentPlans = try container.decodeIfPresent([ProjectPaymentPlan].self, forKey: .paymentPlans) ?? []
         changeOrders = try container.decodeIfPresent([ProjectChangeOrder].self, forKey: .changeOrders) ?? []
+        acceptanceRecords = try container.decodeIfPresent([ProjectAcceptanceRecord].self, forKey: .acceptanceRecords) ?? []
         businessQuoteVersion = try container.decodeIfPresent(String.self, forKey: .businessQuoteVersion)
     }
 
@@ -111,6 +115,7 @@ struct Project: Identifiable, Codable, Sendable {
         try container.encode(requiredDocumentCategories.map(\.rawValue), forKey: .requiredDocumentCategories)
         if !paymentPlans.isEmpty { try container.encode(paymentPlans, forKey: .paymentPlans) }
         if !changeOrders.isEmpty { try container.encode(changeOrders, forKey: .changeOrders) }
+        if !acceptanceRecords.isEmpty { try container.encode(acceptanceRecords, forKey: .acceptanceRecords) }
         try container.encodeIfPresent(businessQuoteVersion, forKey: .businessQuoteVersion)
     }
 }
@@ -262,6 +267,7 @@ struct SiteTodo: Identifiable, Codable, Sendable {
     var dueDate: BusinessDateValue
     var priority: TodoPriority
     var issueType: TodoIssueType
+    var cadAnchor: CADAnchor?
     var drawingIssueLocation: String
     var drawingIssueLayerOrPage: String
     var drawingIssueMeasurement: String
@@ -319,7 +325,7 @@ struct SiteTodo: Identifiable, Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, owner, dueDate, priority, issueType
-        case drawingIssueLocation, drawingIssueLayerOrPage, drawingIssueMeasurement, drawingIssueCloseEvidence
+        case cadAnchor, drawingIssueLocation, drawingIssueLayerOrPage, drawingIssueMeasurement, drawingIssueCloseEvidence
         case rectificationBeforePhotoFileName, rectificationAfterPhotoFileName
         case isDone, completedAt, review, note, linkedConstructionMethodIDs, projectId
     }
@@ -340,6 +346,7 @@ struct SiteTodo: Identifiable, Codable, Sendable {
             forKey: .issueType,
             default: .general
         )
+        cadAnchor = try container.decodeIfPresent(CADAnchor.self, forKey: .cadAnchor)
         drawingIssueLocation = try container.decodeIfPresent(String.self, forKey: .drawingIssueLocation) ?? ""
         drawingIssueLayerOrPage = try container.decodeIfPresent(String.self, forKey: .drawingIssueLayerOrPage) ?? ""
         drawingIssueMeasurement = try container.decodeIfPresent(String.self, forKey: .drawingIssueMeasurement) ?? ""
@@ -397,5 +404,30 @@ struct HistoryRecord: Identifiable, Codable, Sendable {
         result = try container.decodeIfPresent(String.self, forKey: .result) ?? ""
         date = try container.decodeIfPresent(BusinessDateValue.self, forKey: .date) ?? .empty
         projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)
+    }
+}
+
+extension SiteTodo {
+    private var reminderTags: [String] {
+        note.components(separatedBy: .newlines).filter {
+            ($0.hasPrefix("[price-spike:") || $0.hasPrefix("[dashboard-risk:")) && $0.hasSuffix("]")
+        }
+    }
+
+    var containsPriceReminder: Bool { note.contains("[price-spike:") }
+
+    var readableNote: String {
+        get {
+            guard note.contains("[price-spike:") || note.contains("[dashboard-risk:") else { return note }
+            let tags = Set(reminderTags)
+            return note.components(separatedBy: "\n").filter { !tags.contains($0) }.joined(separator: "\n")
+        }
+        set {
+            note = ([newValue] + reminderTags).filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+    }
+
+    func visibleNote(masked: Bool) -> String {
+        masked && containsPriceReminder ? AppPrivacyMask.placeholder : readableNote
     }
 }

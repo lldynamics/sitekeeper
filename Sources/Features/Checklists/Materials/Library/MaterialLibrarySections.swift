@@ -43,36 +43,51 @@ struct MaterialLibraryDefaultTargetBar: View {
 
                 HStack(alignment: .top, spacing: AppSpacing.tight) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(draft.title.isEmpty ? "未命名材料单" : draft.title)
+                        Text(draft.title.isEmpty ? AppLocalization.string("未命名材料单") : draft.title)
                             .font(.subheadline.weight(.medium))
                             .lineLimit(1)
-                        Text("项目归属：\(projectName(draft.projectId) ?? "无归属") · 当前 \(draft.items.count) 项\(recentlyAddedSummary(draft))")
+                        Text(
+                            String(
+                                format: AppLocalization.string("项目归属：%@ · 当前 %lld 项%@"),
+                                projectName(draft.projectId) ?? AppLocalization.string("无归属"),
+                                Int64(draft.items.count),
+                                recentlyAddedSummary(draft)
+                            )
+                        )
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
                     Spacer(minLength: AppSpacing.tight)
-                    Button(action: onCreateDraft) {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.appPrimaryAction)
-                    .accessibilityLabel(AppLocalization.string("新建默认材料单"))
-                    Button {
-                        onOpenDraft(draft.id)
-                    } label: {
-                        Image(systemName: "arrow.right.circle.fill")
-                            .font(.title3)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.appPrimaryAction)
-                    .accessibilityLabel(AppLocalization.string("打开当前材料单"))
-                }
+                    HStack(spacing: 2) {
+                        Button {
+                            AppHaptics.impact(.light)
+                            onCreateDraft()
+                        } label: {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.title3)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.appPrimaryAction)
+                        .accessibilityLabel(AppLocalization.string("新建默认材料单"))
 
-                Label(AppLocalization.string("点材料后的 + 默认加入这里；需要换单时先在这里切换。"), systemImage: "bolt.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                        Button {
+                            AppHaptics.impact(.light)
+                            onOpenDraft(draft.id)
+                        } label: {
+                            Image(systemName: "arrow.right.circle.fill")
+                                .font(.title3)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.appPrimaryAction)
+                        .accessibilityLabel(AppLocalization.string("打开当前材料单"))
+                    }
+                    .padding(.vertical, -8)
+                }
             } else {
                 HStack(spacing: AppSpacing.tight) {
                     Label(AppLocalization.string("暂无默认材料单"), systemImage: "tray")
@@ -137,8 +152,9 @@ struct MaterialLibraryMaterialRowContent: View {
 
             Group {
                 if hasPrice, let price {
-                    Text("¥\(price)/\(unit)")
-                        .font(.caption2.weight(.medium))
+                    Text("\(AppPrivacyMask.displayMoney("\(ExportCurrencyDisplayMode.preferred.currencySymbol)\(price)"))/\(unit)")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
                         .foregroundStyle(Color.appPrimaryAction)
                 } else {
                     HStack(spacing: 4) {
@@ -163,12 +179,19 @@ struct MaterialLibraryMaterialRowContent: View {
                         .foregroundStyle(Color.appPrimaryAction)
                 }
             } else {
-                Button(action: onAdd) {
+                Button {
+                    AppHaptics.impact(.light)
+                    onAdd()
+                } label: {
                     Image(systemName: "plus.circle.fill")
                         .foregroundStyle(Color.appPrimaryAction)
                         .font(.title3)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.trailing, -8)
+                .padding(.vertical, -8)
                 .accessibilityLabel(String(format: AppLocalization.string("添加%@到材料单"), name))
                 .accessibilityValue(accessibilityValue)
             }
@@ -185,15 +208,15 @@ struct MaterialLibraryMaterialRowContent: View {
         var parts = [name]
         let trimmedSpec = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedSpec.isEmpty {
-            parts.append("规格 \(trimmedSpec)")
+            parts.append(String(format: AppLocalization.string("规格 %@"), trimmedSpec))
         }
-        parts.append("单位 \(unit)")
+        parts.append(String(format: AppLocalization.string("单位 %@"), unit))
         if let price, !price.isEmpty {
-            parts.append("参考价 \(price) 元每 \(unit)")
+            parts.append(String(format: AppLocalization.string("参考价 %@ 元每 %@"), AppPrivacyMask.displayMoney("\(price)"), unit))
         } else {
-            parts.append("未标价")
+            parts.append(AppLocalization.string("未标价"))
         }
-        return parts.joined(separator: "，")
+        return parts.joined(separator: AppLocalization.string("，"))
     }
 }
 
@@ -205,7 +228,11 @@ struct MaterialLibraryBatchAppendActionBar: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Text(selectedCount == 0 ? "多选模式：勾选后可批量加入材料单" : "已选择 \(selectedCount) 项材料")
+                Text(
+                    selectedCount == 0
+                        ? AppLocalization.string("多选模式：勾选后可批量加入材料单")
+                        : String(format: AppLocalization.string("已选择 %lld 项材料"), Int64(selectedCount))
+                )
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Spacer()

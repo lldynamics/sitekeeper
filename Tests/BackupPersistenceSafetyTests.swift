@@ -2,7 +2,74 @@ import Foundation
 import Testing
 @testable import sitekeeper
 
+extension BackupPersistenceSafetyTests {
+    @Test func failedImportRollbackKeepsPreviousGenerationEvenWhenMetadataMatches() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DataStore(storageDirectory: directory)
+        await store.awaitInitialLoad()
+        let original = TestFixtures.projectSnapshot(projectName: "Original")
+        let local = TestFixtures.projectSnapshot(projectName: "Edited")
+        try await store.persistenceActor.persist(snapshot: original)
+        store.applyLoadedSnapshot(local)
+        try await store.flushSaveOrThrow()
+        let previous = store.storeURL.appendingPathExtension("prev")
+        let expected = try Data(contentsOf: previous)
+        let current = try Data(contentsOf: store.storeURL)
+        #expect(try await store.persistenceActor.persistPreparedBackup(data: current, previousPolicy: .retain) == false)
+        #expect(try Data(contentsOf: previous) == expected)
+        let incoming = TestFixtures.projectSnapshot(projectName: "Rejected")
+        let archive = try BackupArchiveService.makeArchive(from: incoming)
+        defer { try? FileManager.default.removeItem(at: archive.fileURL) }
+        let transaction = try BackupArchiveService.prepareEmbeddedFileRestore(from: archive.fileURL)
+        transaction.cancel() // A closed transaction fails after applying metadata in memory.
+        let initialEpoch = store.persistenceEpoch
+        await #expect(throws: BackupArchiveError.self) {
+            _ = try await BackupImportCoordinator.commitAndPersistImport(
+                restoreTransaction: transaction, importedSnapshot: incoming, previousSnapshot: local,
+                importMode: .overwrite, store: store, sourceFileName: archive.fileURL.lastPathComponent
+            )
+        }
+        #expect(store.persistenceEpoch > initialEpoch)
+        #expect(store.projects.map(\.id) == local.projects.map(\.id))
+        #expect(try Data(contentsOf: previous) == expected)
+        let persisted = try JSONDecoder().decode(BackupSnapshot.self, from: Data(contentsOf: store.storeURL))
+        #expect(persisted.projects.map(\.id) == local.projects.map(\.id))
+        let same = try Data(contentsOf: store.storeURL)
+        try await store.persistAppliedBackup(encodedData: same)
+        #expect(!FileManager.default.fileExists(atPath: previous.path))
+    }
+
+    @Test func interruptedReplacementWithOnlyPendingCopyBlocksFirstLaunchAndAutomaticRecovery() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("sitekeeper.json")
+        let previous = url.appendingPathExtension("prev")
+        let pending = previous.appendingPathExtension("pending")
+        let actor = DataStorePersistenceActor(storeURL: url)
+        try await actor.persist(snapshot: TestFixtures.projectSnapshot(projectName: "Old library"))
+        try await actor.persist(snapshot: TestFixtures.projectSnapshot(projectName: "Last edit"))
+        try FileManager.default.moveItem(at: previous, to: pending)
+        try FileManager.default.removeItem(at: url)
+        let expected = try Data(contentsOf: pending)
+        let store = DataStore(storageDirectory: directory)
+        await store.awaitInitialLoad()
+        #expect(store.loadState == .failed)
+        #expect(try await store.persistenceActor.previousVersionOffer() == nil)
+        await #expect(throws: DataStore.PersistenceBlockedError.self) { try await store.flushSaveOrThrow() }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(try Data(contentsOf: pending) == expected)
+        let replacement = TestFixtures.projectSnapshot(projectName: "Confirmed replacement")
+        store.applyLoadedSnapshot(replacement)
+        try await store.persistAppliedBackup(encodedData: BackupArchiveRestoreJournal.encodeMetadata(replacement))
+        #expect(store.canEditBusinessData)
+        #expect(!FileManager.default.fileExists(atPath: pending.path))
+        #expect(!FileManager.default.fileExists(atPath: previous.path))
+    }
+}
+
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct BackupPersistenceSafetyTests {
     @Test func unsafeMetadataOnlyAttachmentCannotMutateAnExistingStore() async throws {
         let directory = try makeDirectory()
@@ -55,19 +122,7 @@ struct BackupPersistenceSafetyTests {
         let validArchive = try BackupArchiveService.makeArchive(from: previous)
         defer { try? FileManager.default.removeItem(at: validArchive.fileURL) }
 
-        var duplicateProjects = TestFixtures.projectSnapshot(projectName: "导入项目")
-        duplicateProjects.projects.append(duplicateProjects.projects[0])
-        var duplicateDocuments = TestFixtures.projectSnapshot(projectName: "导入项目")
-        let document = ProjectDocument(projectId: duplicateDocuments.projects[0].id, title: "资料", fileName: "")
-        duplicateDocuments.projectDocuments = [document, document]
-        var duplicateFinancialRecords = TestFixtures.projectSnapshot(projectName: "导入项目")
-        let record = ProjectFinancialRecord(projectId: duplicateFinancialRecords.projects[0].id)
-        duplicateFinancialRecords.projectFinancialRecords = [record, record]
-        var duplicateMethods = TestFixtures.projectSnapshot(projectName: "导入项目")
-        let method = ConstructionMethod(title: "工艺")
-        duplicateMethods.constructionMethods = [method, method]
-
-        for incoming in [duplicateProjects, duplicateDocuments, duplicateFinancialRecords, duplicateMethods] {
+        for incoming in duplicateRecordSnapshots() {
             let archive = try BackupArchiveService.makeArchive(from: incoming)
             defer { try? FileManager.default.removeItem(at: archive.fileURL) }
             #expect(throws: BackupSnapshotIdentifierError.self) {
@@ -100,6 +155,21 @@ struct BackupPersistenceSafetyTests {
             #expect(try Data(contentsOf: store.storeURL) == originalBytes)
             #expect(store.loadState == .ready)
         }
+    }
+
+    private func duplicateRecordSnapshots() -> [BackupSnapshot] {
+        var duplicateProjects = TestFixtures.projectSnapshot(projectName: "导入项目")
+        duplicateProjects.projects.append(duplicateProjects.projects[0])
+        var duplicateDocuments = TestFixtures.projectSnapshot(projectName: "导入项目")
+        let document = ProjectDocument(projectId: duplicateDocuments.projects[0].id, title: "资料", fileName: "")
+        duplicateDocuments.projectDocuments = [document, document]
+        var duplicateFinancialRecords = TestFixtures.projectSnapshot(projectName: "导入项目")
+        let record = ProjectFinancialRecord(projectId: duplicateFinancialRecords.projects[0].id)
+        duplicateFinancialRecords.projectFinancialRecords = [record, record]
+        var duplicateMethods = TestFixtures.projectSnapshot(projectName: "导入项目")
+        let method = ConstructionMethod(title: "工艺")
+        duplicateMethods.constructionMethods = [method, method]
+        return [duplicateProjects, duplicateDocuments, duplicateFinancialRecords, duplicateMethods]
     }
 
     @Test func duplicateIDsInExistingStoreEnterRecoveryWithoutChangingOriginalBytes() async throws {
@@ -172,7 +242,11 @@ struct BackupPersistenceSafetyTests {
             try JSONDecoder().decode(BackupSnapshot.self, from: JSONEncoder().encode(snapshot))
         }
     }
+}
 
+// MARK: - Corrupt stores and interrupted saves
+
+extension BackupPersistenceSafetyTests {
     @Test func corruptStoreBlocksAutomaticAndExplicitSavesUntilSuccessfulRetry() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -295,138 +369,7 @@ struct BackupPersistenceSafetyTests {
         #expect(try Data(contentsOf: originalFile) == Data([0xA1]))
     }
 
-    @Test func confirmedRestorePreservesCorruptOriginalAndUnlocksSaving() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("sitekeeper.json")
-        let corrupt = Data("original-corrupt-bytes".utf8)
-        try corrupt.write(to: url)
-        let store = DataStore(storageDirectory: directory)
-        await store.awaitInitialLoad()
-        var snapshot = TestFixtures.projectSnapshot(projectName: "备份恢复项目")
-        snapshot.materialSheetDrafts = [MaterialSheetDraft(title: "备份草稿")]
-        let archive = try BackupArchiveService.makeArchive(from: snapshot)
-        defer { try? FileManager.default.removeItem(at: archive.fileURL) }
-        let transaction = try BackupArchiveService.prepareEmbeddedFileRestore(from: archive.fileURL)
-        _ = try await BackupImportCoordinator.commitAndPersistImport(
-            restoreTransaction: transaction, importedSnapshot: snapshot,
-            previousSnapshot: store.makeSnapshot(includePhotoFiles: false),
-            importMode: .overwrite, store: store, sourceFileName: archive.fileURL.lastPathComponent
-        )
-        #expect(store.loadState == .ready)
-        #expect(store.persistenceErrorMessage == nil)
-        let preserved = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasPrefix("sitekeeper_before_recovery_") }
-        #expect(preserved.count == 1)
-        #expect(try Data(contentsOf: #require(preserved.first)) == corrupt)
-        let reloaded = DataStore(storageDirectory: directory)
-        await reloaded.awaitInitialLoad()
-        #expect(reloaded.projects.first?.name == "备份恢复项目")
-        #expect(reloaded.materialSheetDrafts.first?.title == "备份草稿")
-    }
-
-    @Test func mergeDraftsKeepsLocalConflictsAndAddsIncomingIDs() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = DataStore(storageDirectory: directory)
-        await store.awaitInitialLoad()
-        let existing = MaterialSheetDraft(title: "本地版本")
-        store.replaceMaterialSheetDrafts([existing])
-        var snapshot = TestFixtures.projectSnapshot(projectName: "草稿合并")
-        snapshot.materialSheetDrafts = [MaterialSheetDraft(id: existing.id, title: "冲突版本"), MaterialSheetDraft(title: "新增草稿")]
-        BackupImportCoordinator.applyImportMetadata(snapshot: snapshot, mode: .merge, store: store)
-        #expect(store.materialSheetDrafts.map(\.title) == ["本地版本", "新增草稿"])
-        try await store.flushSaveOrThrow()
-        let reloaded = DataStore(storageDirectory: directory)
-        await reloaded.awaitInitialLoad()
-        #expect(reloaded.materialSheetDrafts.map(\.title) == ["本地版本", "新增草稿"])
-    }
-
-    @Test func persistenceRecreatesMissingFileWhenSnapshotMatchesCache() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("sitekeeper.json")
-        let actor = DataStorePersistenceActor(storeURL: url)
-        let snapshot = TestFixtures.projectSnapshot(projectName: "相同快照")
-        #expect(try await actor.persist(snapshot: snapshot))
-        try FileManager.default.removeItem(at: url)
-        #expect(try await actor.persist(snapshot: snapshot))
-        #expect(try JSONDecoder().decode(BackupSnapshot.self, from: Data(contentsOf: url)).projects.first?.name == "相同快照")
-    }
-
-    @Test func persistenceDoesNotTreatExternallyReplacedBytesAsANoOp() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("sitekeeper.json")
-        let actor = DataStorePersistenceActor(storeURL: url)
-        let snapshot = TestFixtures.projectSnapshot(projectName: "应保存快照")
-        #expect(try await actor.persist(snapshot: snapshot))
-        try JSONEncoder().encode(TestFixtures.projectSnapshot(projectName: "外部替换内容")).write(to: url, options: .atomic)
-        #expect(try await actor.persist(snapshot: snapshot))
-        #expect(try JSONDecoder().decode(BackupSnapshot.self, from: Data(contentsOf: url)).projects.first?.name == "应保存快照")
-        #expect(try await actor.persist(snapshot: snapshot) == false)
-    }
-
-    @Test func recoveryBypassesCacheAndPreservesExternallyChangedOriginal() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("sitekeeper.json")
-        let actor = DataStorePersistenceActor(storeURL: url)
-        let snapshot = TestFixtures.projectSnapshot(projectName: "恢复快照")
-        #expect(try await actor.persist(snapshot: snapshot))
-        let corrupt = Data("changed-original".utf8)
-        try corrupt.write(to: url, options: .atomic)
-        #expect(try await actor.persist(snapshot: snapshot, preservingExistingFile: true))
-        let preserved = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasPrefix("sitekeeper_before_recovery_") }
-        #expect(preserved.count == 1)
-        #expect(try Data(contentsOf: #require(preserved.first)) == corrupt)
-    }
-
-    @Test func failedReadInvalidatesCacheBeforeRecovery() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("sitekeeper.json")
-        let actor = DataStorePersistenceActor(storeURL: url)
-        let snapshot = TestFixtures.projectSnapshot(projectName: "读取失败后恢复")
-        #expect(try await actor.persist(snapshot: snapshot))
-        try FileManager.default.removeItem(at: url)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        do {
-            _ = try await actor.loadSnapshot()
-            Issue.record("Reading a directory as store data must fail")
-        } catch {}
-        // The original obstruction is resolved before retrying the same snapshot.
-        try FileManager.default.removeItem(at: url)
-        #expect(try await actor.persist(snapshot: snapshot, preservingExistingFile: true))
-        #expect(FileManager.default.fileExists(atPath: url.path))
-    }
-
-    @Test func cancelledFlushSaveReArmsAutosaveForUnpersistedMutations() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = DataStore(storageDirectory: directory)
-        await store.awaitInitialLoad()
-
-        store.replaceProjects([Project(name: "取消刷新仍需保存", location: "", status: .active)])
-        #expect(store.hasUnpersistedMutations)
-
-        let cancelledTask = Task { @MainActor in
-            await store.flushSave()
-        }
-        cancelledTask.cancel()
-        await cancelledTask.value
-
-        if store.hasUnpersistedMutations {
-            #expect(store.scheduledSaveTask != nil)
-            try await store.flushSaveOrThrow()
-        }
-        #expect(!store.hasUnpersistedMutations)
-        let persisted = try JSONDecoder().decode(BackupSnapshot.self, from: Data(contentsOf: store.storeURL))
-        #expect(persisted.projects.first?.name == "取消刷新仍需保存")
-    }
-
-    private func makeDirectory() throws -> URL {
+    func makeDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("backup-safety-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory

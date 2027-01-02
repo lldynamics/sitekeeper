@@ -8,17 +8,21 @@ cd "$ROOT_DIR"
 
 source "$ROOT_DIR/scripts/lib/policy_search.sh"
 
-MATCHES=""
-MATCHES+="$(policy_search -n --color=never --glob '*.swift' 'ForEach\([[:space:]]*Array\(.*\.enumerated\(\)\)[[:space:]]*,[[:space:]]*id:[[:space:]]*\\\.offset' Sources Widget || true)"
-MATCHES+=$'\n'
-MATCHES+="$(policy_search -n --color=never --glob '*.swift' 'ForEach\([^)]*id:[[:space:]]*\\\.offset' Sources Widget || true)"
+MATCHES="$(
+  policy_matches -n --color=never --glob '*.swift' \
+    --regexp 'ForEach[[:space:]]*\(.*id:[[:space:]]*\\\.offset' \
+    --regexp 'ForEach[[:space:]]*\(.*([Ii]ndices|[Ii]ndexes)[^[:alnum:]_].*id:[[:space:]]*\\\.self' \
+    --regexp 'ForEach[[:space:]]*\(.*\.enumerated\(\).*id:[[:space:]]*\\\.(0|self)([[:space:]]|\))' \
+    --regexp 'ForEach[[:space:]]*\(.*\.\.[<.].*id:[[:space:]]*\\\.self' \
+    Sources Widget
+)"
 
 if [[ -n "${MATCHES//$'\n'/}" ]]; then
-  echo "[swiftui-identity-policy] FAIL: detected unstable ForEach identity (id: .offset) in production targets:" >&2
+  echo "[swiftui-identity-policy] FAIL: detected positional ForEach identity in production targets:" >&2
   echo "$MATCHES" | sed '/^[[:space:]]*$/d' >&2
   echo >&2
   echo "Use stable identity keys (model id / semantic key / explicit Identifiable wrapper) instead of offset." >&2
   exit 1
 fi
 
-echo "[swiftui-identity-policy] PASS: no ForEach id: .offset usage in Sources/Widget."
+echo "[swiftui-identity-policy] PASS: no positional ForEach identities usage in Sources/Widget."

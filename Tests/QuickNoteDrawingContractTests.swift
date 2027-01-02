@@ -3,8 +3,14 @@ import Testing
 
 struct QuickNoteDrawingContractTests {
     @Test func compactComposerKeepsDrawingReachable() throws {
-        let source = try Self.sourceText("Sources/Features/QuickNotes/QuickNoteMediaPicker.swift")
+        let picker = try Self.sourceText("Sources/Features/QuickNotes/QuickNoteMediaPicker.swift")
+        let source = try Self.sourceText("Sources/Features/QuickNotes/QuickNoteMediaPicker+Tools.swift")
 
+        #expect(picker.contains("toolRow"))
+        #expect(picker.contains(".sheet(isPresented: $showDrawing)"))
+        #expect(picker.contains("QuickNoteDrawingSheet {"))
+        #expect(source.contains("var toolRow: some View"))
+        #expect(source.contains("Button { showDrawing = true }"))
         #expect(source.contains("compactToolLabel(AppLocalization.string(\"quick_note_media_tool_drawing\"), systemImage: \"pencil.and.outline\")"))
         #expect(source.contains("compactDrawingButton"))
         #expect(source.contains("compactMoreMenu(includesAttachmentActions: true)"))

@@ -1,9 +1,11 @@
 import Foundation
 import Dispatch
 import Testing
+import UIKit
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct RecoverableDeletionStorageTests {
     @Test func storageCleanupTrashRootInjectionKeepsManifestIsolated() throws {
         let root = FileManager.default.temporaryDirectory
@@ -180,6 +182,76 @@ struct RecoverableDeletionStorageTests {
 
 @MainActor
 extension RecoverableDeletionStorageTests {
+    @Test func quarantineOnlyDiscardsAnIdenticalDuplicate() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("quarantine-reuse-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("document.pdf")
+        let quarantine = root.appendingPathComponent("quarantine")
+        let old = Data([1, 2, 3])
+        let replacement = Data([1, 2, 4])
+        try FileQuarantineStore.withRootURLForTesting(quarantine) {
+            try write(old, to: target)
+            try FileQuarantineStore.quarantine(fileAt: target, category: .projectDocument)
+            let entry = try #require(FileQuarantineStore.loadEntries().first)
+            let backup = quarantine.appendingPathComponent(entry.quarantinedRelativePath)
+            try write(replacement, to: target)
+            #expect(throws: CocoaError.self) { try FileQuarantineStore.restore(entry) }
+            #expect(try Data(contentsOf: target) == replacement)
+            #expect(try Data(contentsOf: backup) == old)
+            #expect(FileQuarantineStore.loadEntries().map(\.id) == [entry.id])
+
+            try write(old, to: target)
+            try FileQuarantineStore.restore(entry)
+            #expect(try Data(contentsOf: target) == old)
+            #expect(!FileManager.default.fileExists(atPath: backup.path))
+            #expect(FileQuarantineStore.loadEntries().isEmpty)
+        }
+    }
+
+    @Test func quarantineNeverPairsAReusedPhotoNameWithAnotherPhotosThumbnail() throws {
+        let quarantine = FileManager.default.temporaryDirectory.appendingPathComponent("quarantine-photo-\(UUID().uuidString)")
+        let name = "\(UUID().uuidString).jpg"
+        let original = try PhotoStorage.validatedFileURL(for: name)
+        let thumbnail = try PhotoStorage.validatedThumbnailFileURL(for: name)
+        defer {
+            PhotoStorage.deletePermanently(fileNames: [name])
+            try? FileManager.default.removeItem(at: quarantine)
+        }
+        let old = try TestFixtures.makeJPEGData()
+        let replacement = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).jpegData(withCompressionQuality: 1) { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        try FileQuarantineStore.withRootURLForTesting(quarantine) {
+            _ = try PhotoStorage.saveOrThrow(original: old, fileName: name)
+            let oldThumbnail = try Data(contentsOf: thumbnail)
+            try PhotoStorage.deleteOrThrow(fileName: name)
+            let entries = FileQuarantineStore.loadEntries()
+            let photo = try #require(entries.first { $0.category == .photoOriginal })
+            let preview = try #require(entries.first { $0.category == .photoThumbnail })
+            #expect(throws: FileStorageError.self) { try FileQuarantineStore.restore(preview) }
+            _ = try PhotoStorage.saveOrThrow(original: replacement, fileName: name)
+            let newThumbnail = try Data(contentsOf: thumbnail)
+            #expect(throws: CocoaError.self) { try FileQuarantineStore.restore(photo) }
+            #expect(try Data(contentsOf: original) == replacement)
+            try FileManager.default.removeItem(at: thumbnail)
+            #expect(throws: CocoaError.self) { try FileQuarantineStore.restore(preview) }
+            #expect(!FileManager.default.fileExists(atPath: thumbnail.path))
+            try FileManager.default.removeItem(at: original)
+            try newThumbnail.write(to: thumbnail)
+            #expect(throws: CocoaError.self) { try FileQuarantineStore.restore(photo) }
+            #expect(try Data(contentsOf: thumbnail) == newThumbnail)
+            #expect(Set(FileQuarantineStore.loadEntries().map(\.id)) == [photo.id, preview.id])
+
+            try FileManager.default.removeItem(at: thumbnail)
+            try FileQuarantineStore.restore(photo)
+            try FileQuarantineStore.restore(preview)
+            #expect(try Data(contentsOf: original) == old)
+            #expect(try Data(contentsOf: thumbnail) == oldThumbnail)
+            #expect(FileQuarantineStore.loadEntries().isEmpty)
+        }
+    }
+
     @Test func deferredQuarantineRetainsReplacementAndWaitsForAllReaders() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("deferred-replace-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

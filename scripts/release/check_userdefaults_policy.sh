@@ -8,7 +8,7 @@ cd "$ROOT_DIR"
 
 source "$ROOT_DIR/scripts/lib/policy_search.sh"
 
-MATCHES="$(policy_search -n --color=never --glob '*.swift' 'UserDefaults\.standard' Sources Widget || true)"
+MATCHES="$(policy_matches -n --color=never --glob '*.swift' 'UserDefaults[[:space:]]*\.[[:space:]]*standard' Sources Widget)"
 if [[ -n "$MATCHES" ]]; then
   echo "[userdefaults-policy] FAIL: detected direct UserDefaults.standard usage in production targets:" >&2
   echo "$MATCHES" >&2
@@ -17,7 +17,7 @@ if [[ -n "$MATCHES" ]]; then
   exit 1
 fi
 
-APP_STORAGE_LITERAL_MATCHES="$(policy_search -n --color=never --glob '*.swift' '@AppStorage\([[:space:]]*"[^"]+"' Sources Widget || true)"
+APP_STORAGE_LITERAL_MATCHES="$(policy_matches -n --color=never --glob '*.swift' '@AppStorage[[:space:]]*\([[:space:]]*"[^"]+"' Sources Widget)"
 if [[ -n "$APP_STORAGE_LITERAL_MATCHES" ]]; then
   echo "[userdefaults-policy] FAIL: detected @AppStorage literal keys in production targets:" >&2
   echo "$APP_STORAGE_LITERAL_MATCHES" >&2

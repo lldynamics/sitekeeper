@@ -12,6 +12,7 @@ final class ProjectDetailExportStateModel {
     var pendingPackageProject: Project?
     var packageSizeWarningMessage = ""
     var showPackageSizeWarning = false
+    var packageExportID: UUID?
     var projectPackageExportTask: Task<Void, Never>?
     var isExportingProjectPackage = false
     var projectPackageExportProgress = ProjectPackageExportProgress(
@@ -22,6 +23,7 @@ final class ProjectDetailExportStateModel {
 
     func cancelExportTask() {
         projectPackageExportTask?.cancel()
+        packageExportID = nil
         projectPackageExportTask = nil
         isExportingProjectPackage = false
     }
@@ -45,6 +47,7 @@ struct ProjectDetailAssetState {
     var timelineContext: DrawingTimelineContext?
     var selectedPhotoContext: ProjectPhotoContext?
     var quickLookURL: URL?
+    var previewIdentity: CADPreviewIdentity?
     var drawingShareURL: URL?
     var drawingShareDrawingID: UUID?
     var showDrawingImporter = false

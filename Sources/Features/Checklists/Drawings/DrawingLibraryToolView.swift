@@ -2,9 +2,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct DrawingLibraryToolView: View {
+    @State var drawingWork = DrawingImportProgress()
     @Environment(DataStore.self) var store
     @State var selectedProjectID: UUID?
     @State var quickLookURL: URL?
+    @State var previewIdentity: CADPreviewIdentity?
     @State var shareURL: URL?
     @State var shareDrawingID: UUID?
     @State var operationMessage: String?
@@ -48,15 +50,15 @@ struct DrawingLibraryToolView: View {
         DrawingImportCoordinator.importStrategyMessage(for: pendingImportConflictNames)
     }
 
-    private var drawingSearchSuggestions: [RealtimeSearchSuggestion] {
-        listModel.filteredDrawings.prefix(8).map { drawing in
+    private func drawingSearchSuggestions(for model: DrawingListViewModel) -> [RealtimeSearchSuggestion] {
+        model.filteredDrawings.prefix(8).map { drawing in
             RealtimeSearchSuggestion(
                 id: "drawing-\(drawing.id.uuidString)",
                 category: .drawing,
                 entityId: drawing.id,
                 title: drawing.name.isEmpty ? drawing.fileName : drawing.name,
                 subtitleParts: [
-                    listModel.projectName(for: drawing.projectId),
+                    model.projectName(for: drawing.projectId),
                     drawing.drawingNumber,
                     drawing.discipline,
                     drawing.floorArea
@@ -67,41 +69,43 @@ struct DrawingLibraryToolView: View {
     }
 
     var body: some View {
+        let model = listModel
+        let suggestions = drawingSearchSuggestions(for: model)
         List {
             DrawingLibrarySearchSections(
                 projects: store.projects,
-                listModel: listModel,
+                listModel: model,
                 selectedProjectID: $selectedProjectID,
                 searchText: $searchText,
                 availabilityFilter: $availabilityFilter,
-                suggestions: drawingSearchSuggestions,
+                suggestions: suggestions,
                 onSelectSuggestion: { suggestion in
-                    guard let drawing = listModel.filteredDrawings.first(where: { $0.id == suggestion.entityId }) else { return }
+                    guard let drawing = model.filteredDrawings.first(where: { $0.id == suggestion.entityId }) else { return }
                     openDrawing(drawing)
                 },
                 onScan: scanDrawingFileAvailability
             )
 
-            if !listModel.recentDrawings.isEmpty {
+            if !model.recentDrawings.isEmpty {
                 Section(AppLocalization.string("最近打开")) {
-                    ForEach(listModel.recentDrawings.prefix(3)) { drawing in
+                    ForEach(model.recentDrawings.prefix(3)) { drawing in
                         drawingRow(drawing, showsProject: selectedProjectID == nil)
                     }
                 }
             }
 
             Section(selectedProjectID == nil ? AppLocalization.string("图纸台账") : AppLocalization.string("项目图纸")) {
-                if listModel.filteredDrawings.isEmpty {
+                if model.filteredDrawings.isEmpty {
                     DrawingLibraryEmptyState(
                         isFiltered: hasActiveListFilter,
                         onClearFilters: clearDrawingFilters,
                         onImport: beginImportDrawings
                     )
                 } else {
-                    ForEach(listModel.currentFilteredDrawings) { drawing in
+                    ForEach(model.currentFilteredDrawings) { drawing in
                         drawingRow(drawing, showsProject: selectedProjectID == nil)
                     }
-                    if !listModel.historicalFilteredDrawings.isEmpty {
+                    if !model.historicalFilteredDrawings.isEmpty {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 showHistoricalDrawings.toggle()
@@ -111,9 +115,9 @@ struct DrawingLibraryToolView: View {
                                 Label(
                                     String(
                                         format: AppLocalization.string("历史版本 (%lld)"),
-                                        Int64(listModel.historicalFilteredDrawings.count)
+                                        Int64(model.historicalFilteredDrawings.count)
                                     ),
-                                    systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90"
+                                    systemImage: "clock.arrow.circlepath"
                                 )
                                 Spacer()
                                 Image(systemName: showHistoricalDrawings ? "chevron.up" : "chevron.down")
@@ -123,7 +127,7 @@ struct DrawingLibraryToolView: View {
                         }
                         .buttonStyle(.plain)
                         if showHistoricalDrawings {
-                            ForEach(listModel.historicalFilteredDrawings) { drawing in
+                            ForEach(model.historicalFilteredDrawings) { drawing in
                                 drawingRow(drawing, showsProject: selectedProjectID == nil)
                             }
                         }
@@ -133,6 +137,7 @@ struct DrawingLibraryToolView: View {
         }
         .navigationTitle(AppLocalization.string("图纸台账"))
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(DrawingWorkOverlay(work: drawingWork))
         .toolbar {
             DrawingLibraryToolbar(onImport: beginImportDrawings)
         }
@@ -180,7 +185,7 @@ struct DrawingLibraryToolView: View {
         } message: {
             Text(importStrategyMessage)
         }
-        .appFilePreview($quickLookURL)
+        .appFilePreview($quickLookURL, drawingIdentity: previewIdentity)
         .drawingLibrarySharePresenter(shareURL: $shareURL, shareDrawingID: $shareDrawingID, store: store)
         .operationToast(message: $operationMessage)
     }
@@ -195,6 +200,18 @@ struct DrawingLibraryToolView: View {
             projectName: showsProject ? listModel.projectName(for: drawing.projectId) : nil
         ) {
             openDrawing(drawing)
+        }
+        .contextMenu {
+            Button {
+                openDrawing(drawing)
+            } label: {
+                Label(AppLocalization.string("内置看图预览"), systemImage: "eye")
+            }
+            Button {
+                openDrawingExternally(drawing)
+            } label: {
+                Label(AppLocalization.string("用外部专业看图软件打开"), systemImage: "square.and.arrow.up")
+            }
         }
     }
 }

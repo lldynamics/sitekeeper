@@ -7,7 +7,9 @@ struct BackupLocalSectionsView: View {
     let showsUITestRoundTrip: Bool
     let isUITestRoundTripReady: Bool
     let isBusy: Bool
+    let hasMissingFiles: Bool
     let onExport: () -> Void
+    let onShowIncremental: () -> Void
     let onDismissGuide: () -> Void
     let onShowImporter: () -> Void
     let onInjectUITestPreview: () -> Void
@@ -16,7 +18,7 @@ struct BackupLocalSectionsView: View {
 
     var body: some View {
         Group {
-            if shouldShowFirstBackupGuide {
+            if shouldShowFirstBackupGuide && !hasMissingFiles {
                 Section(AppLocalization.string("备份建议")) {
                     BackupQuickStartCard(
                         onExport: onExport,
@@ -29,13 +31,19 @@ struct BackupLocalSectionsView: View {
             if includeLocalSection {
                 Section(AppLocalization.string("本地备份")) {
                     Button(action: onExport) {
-                        Label(AppLocalization.string("导出完整备份 ZIP"), systemImage: "archivebox")
+                        Label(hasMissingFiles ? AppLocalization.string("导出备份 ZIP（缺少原件）") : AppLocalization.string("导出完整备份 ZIP"),
+                              systemImage: "archivebox")
                     }
                     .accessibilityIdentifier("backup-export-local")
                     .disabled(isBusy)
 
                     Button(action: onShowImporter) {
                         Label(AppLocalization.string("导入备份 ZIP"), systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(isBusy)
+
+                    Button(action: onShowIncremental) {
+                        Label(AppLocalization.string("incremental_backup_entry_btn"), systemImage: "arrow.triangle.2.circlepath.circle")
                     }
                     .disabled(isBusy)
 

@@ -21,12 +21,9 @@ ALLOWED_FILES=(
 )
 
 MATCHES="$(
-  policy_search -n --color=never --glob '*.swift' \
-    --regexp '(^|[^[:alnum:]_])PhotoStorage\.(delete|deleteOrThrow)(^|[^[:alnum:]_])' \
-    --regexp '(^|[^[:alnum:]_])DrawingStorage\.(delete|deleteOrThrow)(^|[^[:alnum:]_])' \
-    --regexp '(^|[^[:alnum:]_])QuickNoteAttachmentStorage\.(delete|deleteOrThrow)(^|[^[:alnum:]_])' \
-    --regexp '(^|[^[:alnum:]_])ProjectDocumentStorage\.(delete|deleteOrThrow)(^|[^[:alnum:]_])' \
-    Sources || true
+  policy_matches -n --color=never --glob '*.swift' \
+    --regexp '(^|[^[:alnum:]_])(Photo|Drawing|QuickNoteAttachment|(Project)?Document)Storage[[:space:]]*\.[[:space:]]*(delete[[:alnum:]_]*|clearAttachmentsDirectory)($|[^[:alnum:]_])' \
+    Sources Widget
 )"
 
 VIOLATIONS=()

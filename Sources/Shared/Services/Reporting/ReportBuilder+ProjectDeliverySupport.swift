@@ -155,40 +155,6 @@ extension ReportBuilder {
         }
     }
 
-    struct ProjectPreDeliveryInspectionRow {
-        let checkKey: String
-        let checkDisplay: String
-        let statusRaw: String
-        let statusDisplay: String
-        let severity: String
-        let objectType: String
-        let objectId: String
-        let objectName: String
-        let owner: String
-        let dueDate: BusinessDateValue
-        let fileName: String
-        let detail: String
-        let recommendedAction: String
-
-        var fields: [String] {
-            [
-                checkKey,
-                checkDisplay,
-                statusRaw,
-                statusDisplay,
-                severity,
-                objectType,
-                objectId,
-                objectName,
-                owner,
-                dueDate.storageText,
-                fileName,
-                detail,
-                recommendedAction
-            ]
-        }
-    }
-
     struct ProjectDrawingOpenIssueRow {
         let drawing: ProjectDrawing
         let openTodos: [SiteTodo]
@@ -239,10 +205,13 @@ extension ReportBuilder {
     }
 
     static func safeZipName(_ raw: String, fallback: String = "untitled") -> String {
-        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
+        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|").union(.controlCharacters)
         let cleaned = raw.components(separatedBy: invalid).joined(separator: "_")
         let compact = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        return compact.isEmpty ? fallback : compact
+        if compact.isEmpty || compact == "." || compact == ".." {
+            return ExportFileURLPreparer.boundedLeaf(fallback)
+        }
+        return ExportFileURLPreparer.boundedLeaf(compact)
     }
 
     static func tsv(_ values: [String]) -> String {
@@ -328,32 +297,36 @@ extension ReportBuilder {
             "note"
         ])
         let rows = currentProjectPackageDrawings(drawings).map { drawing in
-            tsv([
-                drawing.id.uuidString,
-                drawing.drawingNumber,
-                drawingDisplayName(drawing),
-                drawing.discipline,
-                drawing.floorArea,
-                drawing.version,
-                drawing.issuedAt.storageText,
-                drawing.receiver,
-                drawing.fileType,
-                drawing.fileName,
-                DrawingStorage.exists(fileName: drawing.fileName) ? "true" : "false",
-                drawing.fileAvailabilityStatus.rawValue,
-                drawing.fileAvailabilityCheckedAt.storageText,
-                drawing.externalOpenFailureReason,
-                drawing.externalOpenFailedAt.storageText,
-                drawingIssueStatusKey(drawing.issueStatus),
-                drawing.issueStatus.displayName,
-                "\(drawing.linkedTodoIDs.count)",
-                "\(drawing.linkedLogIDs.count)",
-                "\(drawing.linkedDocumentIDs.count)",
-                drawing.importedAt.storageText,
-                drawing.note
-            ])
+            currentDrawingRegisterRow(drawing)
         }
         return ([header] + rows).joined(separator: "\n")
+    }
+
+    private static func currentDrawingRegisterRow(_ drawing: ProjectDrawing) -> String {
+        tsv([
+            drawing.id.uuidString,
+            drawing.drawingNumber,
+            drawingDisplayName(drawing),
+            drawing.discipline,
+            drawing.floorArea,
+            drawing.version,
+            drawing.issuedAt.storageText,
+            drawing.receiver,
+            drawing.fileType,
+            drawing.fileName,
+            DrawingStorage.exists(fileName: drawing.fileName) ? "true" : "false",
+            drawing.fileAvailabilityStatus.rawValue,
+            drawing.fileAvailabilityCheckedAt.storageText,
+            drawing.externalOpenFailureReason,
+            drawing.externalOpenFailedAt.storageText,
+            drawingIssueStatusKey(drawing.issueStatus),
+            drawing.issueStatus.displayName,
+            "\(drawing.linkedTodoIDs.count)",
+            "\(drawing.linkedLogIDs.count)",
+            "\(drawing.linkedDocumentIDs.count)",
+            drawing.importedAt.storageText,
+            drawing.note
+        ])
     }
 
     static func projectDrawingMissingCheckTSVText(_ drawings: [ProjectDrawing]) -> String {

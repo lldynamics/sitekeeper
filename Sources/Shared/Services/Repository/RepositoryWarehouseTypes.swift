@@ -69,9 +69,13 @@ struct RepositoryStockAccumulator {
         guard let quantity, let value = RepositoryMoney.parse(quantity) else { invalid += 1
         return }
         let result = DecimalMath.add(type == .inbound ? inbound : outbound, value)
-        if result.isNaN { precisionError = true }
-        else if type == .inbound { inbound = result }
-        else { outbound = result }
+        if result.isNaN {
+            precisionError = true
+        } else if type == .inbound {
+            inbound = result
+        } else {
+            outbound = result
+        }
     }
 
     func line(fields: RepositoryWarehouseFields) throws -> RepositoryStockLine {

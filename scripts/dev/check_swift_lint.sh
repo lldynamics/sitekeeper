@@ -63,5 +63,5 @@ done
 
 if [[ ${#existing_paths[@]} -gt 0 ]]; then
   # --config accepts multiple values; terminate options so paths are not consumed as config files.
-  swiftlint lint --no-cache --config "$ROOT_DIR/.swiftlint.yml" -- "${existing_paths[@]}"
+  swiftlint lint --strict --no-cache --config "$ROOT_DIR/.swiftlint.yml" -- "${existing_paths[@]}"
 fi

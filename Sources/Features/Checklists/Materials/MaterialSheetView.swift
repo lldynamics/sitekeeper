@@ -7,6 +7,7 @@ struct MaterialSheetView: View {
     @Environment(DataStore.self) var store
     @State var sheetItems: [MaterialSheetItem] = []
     @State var selectedDraftID: UUID?
+    @State var loadedDraftID: UUID?
     @State var isApplyingDraftState = false
     @State var showCreateDraftSheet = false
     @State var showRenameDraftSheet = false
@@ -15,12 +16,15 @@ struct MaterialSheetView: View {
     @State var draftProjectIdInput: UUID?
     @State var searchText = ""
     @State private var showClearConfirm = false
+    @State private var showCopyConfirm = false
+    @State private var isCopying = false
     @State var pendingDeleteSheetItemIDs: Set<UUID> = []
     @State var showDeleteItemConfirm = false
     @State var exportFileURL: URL?
     @State var showExporter = false
     @State var showExportChoice = false
     @State var isExporting = false
+    @State var exportTask: Task<Void, Never>?
     @State var exportOptions = MaterialSheetExportOptions()
     @State var rowPhotoSelections: [UUID: [PhotosPickerItem]] = [:]
     @State var itemExpanded: Set<UUID> = []
@@ -55,12 +59,12 @@ struct MaterialSheetView: View {
             entries: store.materialPriceEntries
         )
     }
-    var librarySuggestions: [CommonMaterial] {
-        MaterialSheetLogicHelpers.librarySuggestions(
-            keyword: searchText,
-            materials: MaterialLibrary.all
+    var librarySuggestions: [MaterialSheetSuggestion] {
+        MaterialSheetSuggestion.matches(
+            searchText, custom: store.userMaterials, presets: MaterialLibrary.all, hiddenPresetKeys: store.hiddenPresetKeys
         )
     }
+
     var hasSearchResults: Bool { !priceSuggestions.isEmpty || !librarySuggestions.isEmpty }
 
     private var totals: MaterialSheetTotals {
@@ -108,6 +112,12 @@ struct MaterialSheetView: View {
                 KeyboardDismissToolbar {
                     AppKeyboard.dismiss()
                 }
+            }
+            .alert(AppLocalization.string("复制到材料清单？"), isPresented: $showCopyConfirm) {
+                Button(AppLocalization.string("取消"), role: .cancel) {}
+                Button(AppLocalization.string("保存到材料清单"), action: copyToMaterialList)
+            } message: {
+                Text(AppLocalization.string("复制名称、规格、数量、单位、单价、供应商和项目。人工费、使用部位、备注和照片只保留在原单。重复复制会新增记录。"))
             }
             .materialSheetPresentations(
                 showExportChoice: $showExportChoice,
@@ -158,10 +168,13 @@ struct MaterialSheetView: View {
             }
             .operationToast(notice: $operationNotice)
             .onDisappear {
+                exportTask?.cancel()
                 undoableDeletion.flushPendingCommit()
             }
     }
+}
 
+extension MaterialSheetView {
     @ToolbarContentBuilder
     private var materialSheetToolbar: some ToolbarContent {
         if !sheetItems.isEmpty {
@@ -185,10 +198,11 @@ struct MaterialSheetView: View {
     private var materialSheetList: some View {
         List {
             AnyView(materialSheetDraftSelector)
+            archivedDraftMenu
             AnyView(materialSheetSearch)
-            AnyView(currentMaterialSection)
+            AnyView(currentMaterialSection).disabled(!store.canEditBusinessData)
             if !sheetItems.isEmpty {
-                AnyView(exportHeaderSection)
+                AnyView(exportHeaderSection).disabled(!store.canEditBusinessData)
             }
             if !sheetItems.isEmpty {
                 AnyView(exportColumnToggleSection)
@@ -251,11 +265,12 @@ struct MaterialSheetView: View {
 
     private var materialSheetMoreMenu: some View {
         MaterialSheetMoreMenu(
-            isExporting: isExporting,
+            isExporting: isExporting || isCopying,
+            imagePages: MaterialSheetExportRenderer.imagePageCount(sheetItems.count),
             onExportPDF: exportAsPDF,
             onExportCSV: exportAsCSV,
             onExportImage: exportAsImage,
-            onSaveToMaterialList: saveSheetToMaterialListAndClear,
+            onSaveToMaterialList: { showCopyConfirm = true },
             onClearSheet: {
                 showClearConfirm = true
             }
@@ -264,13 +279,28 @@ struct MaterialSheetView: View {
 }
 
 extension MaterialSheetView {
-    private func saveSheetToMaterialListAndClear() {
-        guard !sheetItems.isEmpty else { return }
-        saveToMaterialList()
-        clearCurrentSheetItemsWithUndo(
-            message: AppLocalization.string("已保存到材料清单并清空材料单"),
-            auditSummary: AppLocalization.string("保存并清空材料单")
-        )
+    private func copyToMaterialList() {
+        guard !isCopying, store.canEditBusinessData, let draft = selectedDraft,
+              draft.id == selectedDraftID, draft.projectId.map({ id in store.projects.contains { $0.id == id } }) ?? true,
+              let copies = MaterialSheetLogicHelpers.materialListCopies(sheetItems, projectID: draft.projectId) else {
+            operationNotice = .info(AppLocalization.string("请核对材料名称、项目和金额，数量必须大于零。"))
+            return
+        }
+        undoableDeletion.flushPendingCommit()
+        guard persistCurrentDraft() else { return }
+        store.mergeMaterialItemsByID(copies)
+        store.scheduleSave()
+        isCopying = true
+        Task { @MainActor in
+            defer { isCopying = false }
+            do {
+                try await store.flushSaveOrThrow()
+                operationNotice = .info(AppLocalization.string("已复制到材料清单，原材料单已保留。"))
+            } catch {
+                // A write may already have reached disk. Keep the original draft and do not silently retry a copy.
+                operationNotice = .info(error.localizedDescription)
+            }
+        }
     }
 
     // MARK: - Helpers
@@ -280,47 +310,29 @@ extension MaterialSheetView {
         isMaterialSearchFocused = true
     }
 
-    func addToSheet(name: String, spec: String, unit: String, price: String = "") {
-        let newItem = MaterialSheetItem(
-            name: name, specification: spec, unit: unit,
-            quantity: "1", unitPrice: price
-        )
+    func addToSheet(_ newItem: MaterialSheetItem) {
+        guard store.canEditBusinessData else { return }
+        guard InputValidator.validate(newItem.unitPrice, kind: .amount, requirement: .optionalNonNegative).isValid else {
+            operationNotice = .info(AppLocalization.string("金额待核对"))
+            return
+        }
         if selectedDraft == nil {
             let now = BusinessDateValue.now()
-            let newDraft = MaterialSheetDraft(
-                title: defaultDraftTitle(projectId: nil),
-                projectId: nil,
-                items: [newItem.draftItem],
-                createdAt: now,
-                updatedAt: now
+            let newDraft = MaterialSheetLogicHelpers.makeDraft(
+                title: "", projectId: store.currentEntryProjectID, projects: store.projects,
+                now: now, items: [newItem.draftItem]
             )
-            var drafts = store.materialSheetDrafts
-            drafts.insert(newDraft, at: 0)
-            store.replaceMaterialSheetDrafts(drafts)
+            guard store.insertMaterialSheetDraftAtTop(newDraft) else {
+                operationNotice = .info(MaterialSheetPhotoBudget.limitMessage)
+                return
+            }
             store.scheduleSave()
             selectedDraftID = newDraft.id
             sheetItems = [newItem]
-            exportProjectName = ""
+            exportProjectName = newDraft.exportProjectName
             return
         }
         sheetItems.append(newItem)
-    }
-
-    private func saveToMaterialList() {
-        let projectId = selectedDraft?.projectId
-        for item in sheetItems {
-            let finalQty = MaterialSheetLogicHelpers.normalizedMaterialListQuantity(item.quantity)
-            let price = item.unitPrice.trimmingCharacters(in: .whitespacesAndNewlines)
-            store.appendMaterialItem(MaterialItem(
-                name: item.name, quantity: NumericInputSupport.quantity(finalQty),
-                unit: item.unit.isEmpty ? "个" : item.unit,
-                unitPrice: NumericInputSupport.money(price),
-                specification: item.specification,
-                supplier: item.supplier,
-                projectId: projectId
-            ))
-        }
-        store.scheduleSave()
     }
 }
 

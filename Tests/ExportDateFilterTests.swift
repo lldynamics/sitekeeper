@@ -37,7 +37,17 @@ struct ExportDateFilterTests {
             let html = String(decoding: ReportBuilder.makeHTMLReport(snapshot: snapshot, options: options), as: UTF8.self)
             let pdf = try #require(PDFDocument(data: ReportBuilder.makePDF(snapshot: snapshot, options: options)))
             let pdfText = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
-            for (format, text) in [("CSV", csv), ("HTML", html), ("PDF", pdfText)] {
+            let data = try ReportBuilder.makeXLSXOrThrow(snapshot: snapshot, options: options)
+            let entries = try SimpleZipArchiveReader.read(data, limits: .backup)
+            let excel = entries.map { String(decoding: $0.data, as: UTF8.self) }.joined()
+            #expect(!excel.contains(project.name))
+            #expect(entries.filter { $0.path.hasPrefix("xl/worksheets/sheet") }.count == 1)
+            var explicit = options
+            explicit.includeProjectOverview = true
+            let withOverview = try ReportBuilder.makeXLSXOrThrow(snapshot: snapshot, options: explicit)
+            let contents = try SimpleZipArchiveReader.read(withOverview, limits: .backup)
+            #expect(contents.contains { String(decoding: $0.data, as: UTF8.self).contains(project.name) })
+            for (format, text) in [("CSV", csv), ("HTML", html), ("PDF", pdfText), ("Excel", excel)] {
                 #expect(text.contains("AUDITCANARY") == includesAudit, "\(format): \(text)")
                 #expect(text.contains("PROJECTCANARY") == includesAudit, "\(format): \(text)")
             }
@@ -159,6 +169,12 @@ struct ExportDateFilterTests {
 
     // 全模块日期字段验证
     @Test func allModulesWithDateFieldsAreFilterable() {
+        checkFieldActivityDates()
+        checkFinanceAndDocumentDates()
+        checkDrawingInventoryAndNoteDates()
+    }
+
+    private func checkFieldActivityDates() {
         // LaborRecord - date
         let labor = LaborRecord(date: BusinessDateValue(legacyText: "2025-04-01"), workers: NumericInputSupport.quantity("1"), hours: NumericInputSupport.quantity("8"), unitRate: NumericInputSupport.money("100"), workType: "瓦工", teamName: "A组", note: "", projectId: nil)
         #expect(Formatters.date.date(from: labor.date) != nil)
@@ -179,7 +195,9 @@ struct ExportDateFilterTests {
         // SiteTodo - dueDate
         let todo = SiteTodo(title: "test", dueDate: BusinessDateValue(legacyText: "2025-04-05"), priority: .medium, issueType: .quality, projectId: nil)
         #expect(Formatters.date.date(from: todo.dueDate) != nil)
+    }
 
+    private func checkFinanceAndDocumentDates() {
         // ProjectFinancialRecord - date
         let finRecord = ProjectFinancialRecord(
             projectId: UUID(),
@@ -213,7 +231,9 @@ struct ExportDateFilterTests {
         // QuoteItem - customerConfirmedDate
         let quote = QuoteItem(name: "test", unitPrice: NumericInputSupport.money("100"), quantity: NumericInputSupport.quantity("1"), unit: "个", notes: "", taxRate: NumericInputSupport.quantity("0"), discountRate: NumericInputSupport.quantity("1"), versionName: "", customerConfirmedDate: BusinessDateValue(legacyText: "2025-04-08"), contractAmount: NumericInputSupport.money("100"), projectId: nil)
         #expect(Formatters.date.date(from: quote.customerConfirmedDate) != nil)
+    }
 
+    private func checkDrawingInventoryAndNoteDates() {
         // ProjectDrawing - importedAt
         let drawing = ProjectDrawing(
             projectId: UUID(),
@@ -288,5 +308,36 @@ struct ExportDateFilterTests {
         let encoded = try JSONEncoder().encode(snapshot)
         let encodedText = String(data: encoded, encoding: .utf8) ?? ""
         #expect(!encodedText.contains("paymentRecords"))
+    }
+}
+
+extension ExportDateFilterTests {
+    @Test func progressOverlapUsesExclusiveNextDayAndIgnoresAbsentDates() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let day = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8)))
+        let next = try #require(calendar.date(byAdding: .day, value: 1, to: day))
+        let filter = ExportSnapshotFilter(version: UUID(), projectID: nil, enableDateFilter: true, filterStart: day, filterEnd: day,
+                                          calendar: calendar, auditRevision: nil)
+        var invalid = 0
+        let late = BusinessDateValue.instant(next.addingTimeInterval(-1))
+        let midnight = BusinessDateValue.instant(next)
+        let included = filter.isOverlappingDateRange(startDate: late, endDate: midnight, invalidDateCount: &invalid)
+        let tomorrow = filter.isOverlappingDateRange(startDate: midnight, endDate: midnight, invalidDateCount: &invalid)
+        let noStart = filter.isOverlappingDateRange(startDate: .empty, endDate: midnight, invalidDateCount: &invalid)
+        let noDate = filter.isWithinDateRange(.empty, invalidDateCount: &invalid)
+        #expect(included)
+        #expect(!tomorrow && !noStart && !noDate)
+        #expect(invalid == 0)
+        let bad = filter.isWithinDateRange(.unresolved("invalid"), invalidDateCount: &invalid)
+        #expect(!bad && invalid == 1)
+    }
+
+    @Test func diagnosticExportExcludesFreeTextAndPaths() throws {
+        let entry = OperationAuditEntry(id: UUID(), timestamp: 1, action: .delete, outcome: .failed,
+                                        summary: "private", detail: "/private/name", source: "private")
+        let redacted = entry.redactedForExport
+        #expect(!String(decoding: try JSONEncoder().encode(redacted), as: UTF8.self).contains("private"))
+        #expect(redacted.outcome == .failed && redacted.action == .delete && redacted.id == entry.id)
     }
 }

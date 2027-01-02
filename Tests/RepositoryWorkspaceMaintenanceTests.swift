@@ -2,7 +2,35 @@ import Foundation
 import Testing
 @testable import sitekeeper
 
+@Suite(.serialized, SharedSandbox())
 struct RepositoryWorkspaceMaintenanceTests {
+    @Test func removeResolvesParentAliasesWithoutDeletingTheAlias() async throws {
+        let fixture = try RepositoryTestFixture()
+        defer { fixture.cleanup() }
+        let catalog = RepositoryWorkspaceCatalog()
+        let entry = try await catalog.create(source: fixture.source, assets: fixture.assets)
+        let alias = fixture.directory.appendingPathComponent("parent-alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.directory)
+        try RepositoryWorkspaceMaintenance.remove(entry, beside: alias.appendingPathComponent(fixture.source.lastPathComponent))
+        #expect(!FileManager.default.fileExists(atPath: entry.directory.path))
+        #expect(FileManager.default.fileExists(atPath: alias.path))
+        #expect(try Data(contentsOf: fixture.source) == fixture.raw)
+    }
+
+    @Test func previewRechecksRootWhenDirectoryIsReplacedByLink() async throws {
+        let fixture = try RepositoryTestFixture()
+        defer { fixture.cleanup() }
+        let candidate = try await fixture.candidate()
+        let plan = try RepositoryWorkspaceMaintenance.prepareClear(beside: fixture.source)
+        _ = try plan.root.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        let saved = fixture.directory.appendingPathComponent("saved")
+        try FileManager.default.moveItem(at: plan.root, to: saved)
+        try FileManager.default.createSymbolicLink(at: plan.root, withDestinationURL: saved)
+        #expect(throws: RepositoryWorkspaceMaintenanceError.self) { try plan.removeAll() }
+        #expect(FileManager.default.fileExists(atPath: candidate.directory.path))
+        #expect(try Data(contentsOf: fixture.source) == fixture.raw)
+    }
+
     @Test func clearRemovesAllCandidateArtifactsOnlyBesideSelectedLedger() async throws {
         let fixture = try RepositoryTestFixture()
         let other = try RepositoryTestFixture()

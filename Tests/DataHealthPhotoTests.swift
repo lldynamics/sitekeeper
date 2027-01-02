@@ -3,7 +3,42 @@ import Foundation
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct DataHealthPhotoTests {
+    @Test func repairingMissingSuccessorIsIdempotentAndPreservesVoidedDocuments() {
+        var document = ProjectDocument(projectId: UUID(), title: "Fixture", fileName: "old.pdf")
+        let successor = UUID()
+        document.replacedByDocumentId = successor
+        document.versionState = .superseded
+        document.repairMissingSuccessor(validDocumentIDs: [successor])
+        #expect(document.versionState == .superseded && document.replacedByDocumentId == successor)
+        for _ in 0..<2 {
+            document.repairMissingSuccessor(validDocumentIDs: [])
+            #expect(document.versionState == .current && document.replacedByDocumentId == nil)
+        }
+        document.versionState = .voided
+        document.replacedByDocumentId = successor
+        document.repairMissingSuccessor(validDocumentIDs: [])
+        #expect(document.versionState == .voided && document.replacedByDocumentId == nil)
+    }
+
+    @Test func missingDrawingIsCountedAndCanBeRestoredWithoutRemovingTheRecord() {
+        let project = Project(name: "Example", location: "")
+        let drawing = ProjectDrawing(projectId: project.id, name: "Plan", fileName: "plan.dxf", fileType: "dxf")
+        var input = DataHealthScanInput()
+        input.projects = [project]
+        input.projectDrawings = [drawing]
+        var storage = DataHealthScanStorage()
+        storage.drawingExists = { _ in false }
+        let missing = DataHealthScanner.scan(input: input, reason: .manual, includeSupplementalMetrics: false, storage: storage)
+        #expect(missing.fileSnapshot.missingDrawingFileNames == ["plan.dxf"])
+        #expect(missing.missingDrawingFiles == 1)
+        #expect(missing.storageIssueEntries.isEmpty)
+        storage.drawingExists = { _ in true }
+        let restored = DataHealthScanner.scan(input: input, reason: .manual, includeSupplementalMetrics: false, storage: storage)
+        #expect(restored.missingDrawingFiles == 0)
+        #expect(missing.totalIssues == restored.totalIssues + 1)
+    }
 
     // 待办整改照片缺失检测
     @Test func missingRectificationPhotosAreDetected() throws {
@@ -82,6 +117,37 @@ struct DataHealthPhotoTests {
     }
 
     @Test func scannerSummarizesTriggeredHealthIssues() {
+        let input = scanInputWithBrokenReferences()
+        var storage = DataHealthScanStorage()
+        storage.photoExists = { _ in false }
+        storage.projectDocumentExists = { _ in false }
+        storage.quickNoteAttachmentExists = { _ in true }
+        storage.orphanPhotoFileNames = { _, _, _ in ["orphan-photo.jpg"] }
+        storage.orphanDrawingFileNames = { _ in [] }
+        storage.orphanProjectDocumentFileNames = { _ in [] }
+        storage.orphanQuickNoteAttachmentFileNames = { _, _ in [] }
+
+        let summary = DataHealthScanner.scan(
+            input: input,
+            reason: .dataChanged,
+            scannedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            storage: storage
+        )
+
+        #expect(summary.reason == .dataChanged)
+        #expect(summary.missingPhotoFiles == 2)
+        #expect(summary.missingDocumentFiles == 1)
+        #expect(summary.orphanPhotoFiles == 1)
+        #expect(summary.orphanAttachmentMappings == 1)
+        #expect(summary.orphanWarehouseAttachmentMappings == 1)
+        #expect(summary.danglingDocumentLinks == 1)
+        #expect(summary.invalidProjectRefs == 4)
+        #expect(summary.storageIssues == 1)
+        #expect(summary.totalIssues == 12)
+        #expect(summary.hasIssues)
+    }
+
+    private func scanInputWithBrokenReferences() -> DataHealthScanInput {
         let validProjectId = UUID()
         let invalidProjectId = UUID()
         let missingDocumentId = UUID()
@@ -119,7 +185,7 @@ struct DataHealthPhotoTests {
             projectId: invalidProjectId,
             linkedDocumentIds: [missingDocumentId]
         )
-        let input = DataHealthScanInput(
+        return DataHealthScanInput(
             projects: [Project(id: validProjectId, name: "Project", location: "")],
             dailyLogs: [log],
             siteTodos: [todo],
@@ -129,11 +195,24 @@ struct DataHealthPhotoTests {
             materialItems: [material],
             storageIssues: ["photo.save_failed"]
         )
+    }
+
+    @Test func scannerHandlesDuplicateDocumentAndFinancialIDsWithoutCrashing() {
+        let projectId = UUID()
+        let sharedDocId = UUID()
+        let sharedFinanceId = UUID()
+        let doc1 = ProjectDocument(id: sharedDocId, projectId: projectId, title: "Doc 1", fileName: "a.pdf", linkedFinancialRecordId: sharedFinanceId)
+        let doc2 = ProjectDocument(id: sharedDocId, projectId: projectId, title: "Doc 2", fileName: "b.pdf", linkedFinancialRecordId: sharedFinanceId)
+        let fin1 = ProjectFinancialRecord(id: sharedFinanceId, projectId: projectId, linkedDocumentIds: [sharedDocId])
+        let fin2 = ProjectFinancialRecord(id: sharedFinanceId, projectId: projectId, linkedDocumentIds: [sharedDocId])
+        let input = DataHealthScanInput(
+            projects: [Project(id: projectId, name: "Project", location: "")],
+            projectDocuments: [doc1, doc2],
+            projectFinancialRecords: [fin1, fin2]
+        )
         var storage = DataHealthScanStorage()
-        storage.photoExists = { _ in false }
-        storage.projectDocumentExists = { _ in false }
-        storage.quickNoteAttachmentExists = { _ in true }
-        storage.orphanPhotoFileNames = { _, _ in ["orphan-photo.jpg"] }
+        storage.projectDocumentExists = { _ in true }
+        storage.orphanPhotoFileNames = { _, _, _ in [] }
         storage.orphanDrawingFileNames = { _ in [] }
         storage.orphanProjectDocumentFileNames = { _ in [] }
         storage.orphanQuickNoteAttachmentFileNames = { _, _ in [] }
@@ -141,217 +220,70 @@ struct DataHealthPhotoTests {
         let summary = DataHealthScanner.scan(
             input: input,
             reason: .dataChanged,
-            scannedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            includeSupplementalMetrics: false,
             storage: storage
         )
-
-        #expect(summary.reason == .dataChanged)
-        #expect(summary.missingPhotoFiles == 2)
-        #expect(summary.missingDocumentFiles == 1)
-        #expect(summary.orphanPhotoFiles == 1)
-        #expect(summary.orphanAttachmentMappings == 1)
-        #expect(summary.orphanWarehouseAttachmentMappings == 1)
-        #expect(summary.danglingDocumentLinks == 1)
-        #expect(summary.invalidProjectRefs == 4)
-        #expect(summary.storageIssues == 1)
-        #expect(summary.totalIssues == 12)
-        #expect(summary.hasIssues)
+        #expect(summary.orphanAttachmentMappings == 0)
+        #expect(summary.danglingDocumentLinks == 0)
     }
 }
 
-@MainActor
-struct BackgroundDataHealthTests {
-    nonisolated private static func summary(
-        _ input: DataHealthScanInput, _ reason: DataHealthScanReason, _ includeMetrics: Bool
-    ) -> DataHealthScanSummary {
-        DataHealthScanSummary(
-            scannedAt: Date(), reason: reason,
-            missingPhotoFiles: input.siteTodos.count, missingDocumentFiles: 0,
-            missingQuickNoteAttachmentFiles: 0, orphanPhotoFiles: 0, orphanDrawingFiles: 0,
-            orphanDocumentFiles: 0, orphanQuickNoteAttachmentFiles: 0,
-            orphanAttachmentMappings: 0, orphanWarehouseAttachmentMappings: 0,
-            danglingDocumentLinks: 0, invalidProjectRefs: 0, storageIssues: 0,
-            fileSnapshot: DataHealthScanFileSnapshot(
-                missingPhotoFileNames: [], missingDocumentFileNames: [],
-                missingQuickNoteAttachmentFileNames: [], orphanPhotoFileNames: [],
-                orphanDrawingFileNames: [], orphanDocumentFileNames: [], orphanQuickNoteAttachmentFileNames: []
-            ), storageIssueEntries: [], widgetHealth: nil,
-            storageUsage: includeMetrics ? .zero : nil
-        )
+extension DataHealthPhotoTests {
+    @Test func scannerChecksAcceptancePhotosAndArchivesInTheirOwnProject() {
+        let other = Project(name: "Other", location: "")
+        let foreign = ProjectDocument(projectId: other.id, title: "Foreign", fileName: "foreign.pdf")
+        var project = Project(name: "Acceptance", location: "")
+        let local = ProjectDocument(projectId: project.id, title: "Local", fileName: "local.pdf")
+        project.acceptanceRecords = [
+            ProjectAcceptanceRecord(title: "Missing", photoFileNames: ["missing.jpg", "shared.jpg"], archivedDocumentID: UUID()),
+            ProjectAcceptanceRecord(title: "Foreign", photoFileNames: ["only.jpg"], archivedDocumentID: foreign.id),
+            ProjectAcceptanceRecord(title: "Valid", archivedDocumentID: local.id)
+        ]
+        let todo = SiteTodo(title: "Shared", rectificationBeforePhotoFileName: "shared.jpg", projectId: project.id)
+        let input = DataHealthScanInput(projects: [project, other], siteTodos: [todo], projectDocuments: [local, foreign])
+        var storage = DataHealthScanStorage()
+        storage.photoExists = { $0 != "missing.jpg" }
+        storage.photoFileSize = { $0 == "missing.jpg" ? 0 : 42 }
+        storage.projectDocumentExists = { _ in true }
+        storage.orphanPhotoFileNames = { logs, todos, projects in
+            let references = PhotoStorage.referencedFileNames(logs: logs, todos: todos, projects: projects)
+            return ["ONLY.JPG", "shared.jpg", "free.jpg"].excludingFileAliases(in: references)
+        }
+        storage.cloudBackupBytes = { 0 }
+        let summary = DataHealthScanner.scan(input: input, reason: .manual, storage: storage)
+        #expect(summary.fileSnapshot.missingPhotoFileNames == ["missing.jpg"])
+        #expect(summary.fileSnapshot.orphanPhotoFileNames == ["free.jpg"])
+        #expect(summary.storageUsage?.photoStorageBytes == 84)
+        #expect(summary.invalidProjectRefs == 2)
     }
 
-    private func makeStore(worker: DataHealthScanWorker) async throws -> (DataStore, URL) {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("background-health-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let store = DataStore(storageDirectory: directory, dataHealthWorker: worker)
+    @Test func pendingDraftAndLiveAliasesProtectDelayedPhotoDeletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DataStore(storageDirectory: root)
         await store.awaitInitialLoad()
-        store.invalidateDataHealthScan()
-        return (store, directory)
-    }
-
-    @Test func workerScansOffTheMainThread() async throws {
-        let worker = DataHealthScanWorker { input, reason, includeMetrics in
-            #expect(!Thread.isMainThread)
-            return Self.summary(input, reason, includeMetrics)
-        }
-        let (store, directory) = try await makeStore(worker: worker)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let scanned = await store.scanDataHealthNow()
-        #expect(scanned != nil)
-        #expect(store.latestDataHealthScan == scanned)
-        #expect(store.latestDataHealthSnapshot != nil)
-    }
-
-    @Test func mutationDuringScanRejectsOldResultAndPreservesMetricsRequest() async throws {
-        let started = AsyncStream<Void>.makeStream()
-        let gate = DispatchSemaphore(value: 0)
-        let worker = DataHealthScanWorker { input, reason, includeMetrics in
-            started.continuation.yield(())
-            #expect(gate.wait(timeout: .now() + 5) == .success)
-            return Self.summary(input, reason, includeMetrics)
-        }
-        let (store, directory) = try await makeStore(worker: worker)
-        defer {
-            gate.signal()
-            started.continuation.finish()
-            store.cancelScheduledSave()
-            store.invalidateDataHealthScan()
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let first = Task { await store.scanDataHealthNow() }
-        var events = started.stream.makeAsyncIterator()
-        _ = await events.next()
-        // This MainActor mutation executes while the worker is blocked on its own executor.
-        store.projectStore.setSiteTodos([SiteTodo(title: "new revision")])
-        gate.signal()
-        #expect(await first.value == nil)
-        #expect(store.latestDataHealthScan == nil)
-        gate.signal()
-        let fresh = await store.scanDataHealthNow(reason: .dataChanged, includeSupplementalMetrics: false)
-        #expect(fresh?.missingPhotoFiles == 1)
-        #expect(fresh?.storageUsage != nil)
-    }
-
-    @Test func explicitSaveSchedulingReplacesAnInFlightScan() async throws {
-        let started = AsyncStream<Void>.makeStream()
-        let gate = DispatchSemaphore(value: 0)
-        let worker = DataHealthScanWorker { input, reason, includeMetrics in
-            if reason == .manual {
-                started.continuation.yield(())
-                #expect(gate.wait(timeout: .now() + 5) == .success)
-            }
-            return Self.summary(input, reason, includeMetrics)
-        }
-        let (store, directory) = try await makeStore(worker: worker)
-        defer {
-            gate.signal()
-            started.continuation.finish()
-            store.cancelScheduledSave()
-            store.invalidateDataHealthScan()
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let first = Task { await store.scanDataHealthNow() }
-        var events = started.stream.makeAsyncIterator()
-        _ = await events.next()
-        store.scheduleSave()
-        store.cancelScheduledSave()
-        let replacement = store.dataHealthScanTask
-        gate.signal()
-        #expect(await first.value == nil)
-        #expect(await replacement?.value != nil)
-        #expect(store.latestDataHealthScan?.reason == .dataChanged)
-    }
-
-    @Test func newerRequestWinsWithoutDataMutation() async throws {
-        let started = AsyncStream<Void>.makeStream()
-        let gate = DispatchSemaphore(value: 0)
-        let worker = DataHealthScanWorker { input, reason, includeMetrics in
-            if reason == .scheduled {
-                started.continuation.yield(())
-                #expect(gate.wait(timeout: .now() + 5) == .success)
-            }
-            return Self.summary(input, reason, includeMetrics)
-        }
-        let (store, directory) = try await makeStore(worker: worker)
-        defer {
-            gate.signal()
-            started.continuation.finish()
-            store.invalidateDataHealthScan()
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let first = Task { await store.scanDataHealthNow(reason: .scheduled) }
-        var events = started.stream.makeAsyncIterator()
-        _ = await events.next()
-        store.runDataHealthScanNow(reason: .manual)
-        let newest = store.dataHealthScanTask
-        gate.signal()
-        #expect(await first.value == nil)
-        #expect(await newest?.value != nil)
-        #expect(store.latestDataHealthScan?.reason == .manual)
-    }
-
-    @Test func cancelledCallerDoesNotPublishScan() async throws {
-        let started = AsyncStream<Void>.makeStream()
-        let gate = DispatchSemaphore(value: 0)
-        let worker = DataHealthScanWorker { input, reason, includeMetrics in
-            started.continuation.yield(())
-            #expect(gate.wait(timeout: .now() + 5) == .success)
-            return Self.summary(input, reason, includeMetrics)
-        }
-        let (store, directory) = try await makeStore(worker: worker)
-        defer {
-            gate.signal()
-            started.continuation.finish()
-            store.invalidateDataHealthScan()
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let scan = Task { await store.scanDataHealthNow() }
-        var events = started.stream.makeAsyncIterator()
-        _ = await events.next()
-        scan.cancel()
-        gate.signal()
-        #expect(await scan.value == nil)
-        #expect(store.latestDataHealthScan == nil)
-    }
-
-    @Test func unchangedAutomaticScanKeepsPublishedSnapshotAndUpdatesFreshness() async throws {
-        let worker = DataHealthScanWorker { input, reason, includeMetrics in
-            Self.summary(input, reason, includeMetrics)
-        }
-        let (store, directory) = try await makeStore(worker: worker)
-        defer {
-            store.invalidateDataHealthScan()
-            try? FileManager.default.removeItem(at: directory)
-        }
-        _ = await store.scanDataHealthNow()
-        let published = store.latestDataHealthScan
-        let snapshot = store.latestDataHealthSnapshot
-        let automatic = await store.scanDataHealthNow(reason: .dataChanged, includeSupplementalMetrics: false)
-        #expect(automatic != nil)
-        #expect(store.latestDataHealthScan == published)
-        #expect(store.latestDataHealthSnapshot == snapshot)
-        #expect(store.dataHealthLastCompletedAt == automatic?.scannedAt)
-        store.scheduleDataHealthScanIfStale(maxAge: 60)
-        #expect(store.dataHealthScanTask == nil)
-    }
-
-    @Test func restoreAndFailedLoadDoNotStartScans() async throws {
-        let worker = DataHealthScanWorker { input, reason, includeMetrics in
-            Issue.record("Scan must not start while persistence is unavailable")
-            return Self.summary(input, reason, includeMetrics)
-        }
-        let (store, directory) = try await makeStore(worker: worker)
-        defer {
-            store.invalidateDataHealthScan()
-            try? FileManager.default.removeItem(at: directory)
-        }
-        store.isApplyingBackup = true
-        #expect(await store.scanDataHealthNow() == nil)
-        #expect(store.dataHealthScanTask == nil)
-        store.isApplyingBackup = false
-        store.setLoadState(.failed)
-        #expect(await store.scanDataHealthNow() == nil)
-        #expect(store.dataHealthScanTask == nil)
+        let drafts = BusinessDraftStore.scoped(to: store.storeURL)
+        let id = UUID()
+        let key = BusinessDraftStore.Key.todo(projectID: nil)
+        let name = id.uuidString.lowercased() + ".jpg"
+        try drafts.registerPhotoAttempt(id: id, count: 1, key: key)
+        let input = DataHealthScanInput(store: store)
+        var storage = DataHealthScanStorage()
+        storage.orphanPhotoFileNames = { _, _, _ in [name, "free.jpg"] }
+        let summary = DataHealthScanner.scan(input: input, reason: .manual, includeSupplementalMetrics: false, storage: storage)
+        #expect(summary.fileSnapshot.orphanPhotoFileNames == ["free.jpg"])
+        #expect(store.unreferencedPhotos([name]).isEmpty)
+        try drafts.discard(key: key)
+        #expect(store.unreferencedPhotos([name]) == [name])
+        var todo = SiteTodo(title: "Late reference")
+        todo.rectificationAfterPhotoFileName = name.uppercased()
+        store.appendSiteTodo(todo)
+        #expect(store.unreferencedPhotos([name]).isEmpty)
+        let attachment = QuickNoteAttachment(kind: .video, fileName: "Shared.mov")
+        let alias = QuickNoteAttachment(kind: .video, fileName: "SHARED.MOV")
+        #expect(store.unusedNoteAttachments([attachment], drafts: [alias]).isEmpty)
+        store.insertQuickNoteAtTop(QuickNote(attachments: [alias]))
+        #expect(store.unusedNoteAttachments([attachment], drafts: []).isEmpty)
     }
 }

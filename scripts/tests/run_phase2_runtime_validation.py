@@ -13,9 +13,9 @@ import subprocess
 import sys
 import time
 
-IPHONE = "973C5D68-8743-4DDB-A2C1-5E6E54397141"
+IPHONE = os.environ.get("CODEX_SIM_IPHONE_UDID", "")
 PLAN = (
-    ("import", "sitekeeperTests", 4, ("BackupWorkflowIntegrationTests",)),
+    ("import", "sitekeeperTests", 9, ("BackupWorkflowIntegrationTests",)),
     ("journal", "sitekeeperTests", 2, (
         "BackupRestoreJournalTests/restartRollsBackEachPreMetadataInterruption()",
         "BackupRestoreJournalTests/restartFinalizesCommittedMetadataWithoutRollingBackAttachments()",
@@ -33,13 +33,37 @@ PLAN = (
 def require_lock() -> None:
     if os.environ.get("CODEX_SIM_POOL", "primary") != "primary":
         raise RuntimeError("This plan requires the ordinary primary pool")
-    if os.environ.get("CODEX_SIM_IPHONE_UDID") != IPHONE:
+    if not IPHONE or IPHONE == "booted":
         raise RuntimeError("Run through scripts/release/run_shared_simulator.sh")
     fd = int(os.environ.get("CODEX_SIM_SESSION_FD", "-1"))
+    coordinator = os.environ.get("SITEKEEPER_SIMULATOR_COORDINATOR") or str(Path.home() / ".codex/bin/simulator-session.py")
+    subprocess.run([sys.executable, coordinator, "--check-held", "primary"], pass_fds=(fd,), check=True)
     held = os.fstat(fd)
     expected = (Path.home() / "Library/Caches/CodexSimulatorPool/session.lock").stat()
     if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino):
         raise RuntimeError("The inherited descriptor is not the shared pool lock")
+
+
+def ensure_ready_device() -> None:
+    """Re-enter under the same inherited lock with shell-managed startup and cleanup."""
+    helper = Path(__file__).resolve().parents[1] / "release" / "shared_device.sh"
+    fd = int(os.environ["CODEX_SIM_SESSION_FD"])
+    state = subprocess.check_output(
+        ["bash", "-eu", "-o", "pipefail", "-c",
+         'source "$1"; RESOLVED_SIM_ID="$CODEX_SIM_IPHONE_UDID"; sitekeeper_device_state',
+         "device-state", str(helper)], text=True, pass_fds=(fd,),
+    ).strip()
+    if state == "Booted":
+        return
+    if state != "Shutdown" or os.environ.get("SITEKEEPER_PHASE2_STARTED"):
+        raise RuntimeError("Shared iPhone not ready: " + state)
+    os.set_inheritable(fd, True)
+    os.environ["SITEKEEPER_PHASE2_STARTED"] = "1"
+    os.execvp("bash", [
+        "bash", "-eu", "-o", "pipefail", "-c",
+        'source "$1"; shift; trap sitekeeper_finish_device EXIT; sitekeeper_start_device iphone; "$@"',
+        "phase2", str(helper), sys.executable, "-B", *sys.argv,
+    ])
 
 
 def verify_inputs(candidate: Path, products: Path) -> tuple[str, dict]:
@@ -94,6 +118,9 @@ def main() -> None:
     if args.output is None:
         parser.error("--output is required with --execute")
     output = args.output.resolve()
+    if output.exists():
+        parser.error("output directory already exists")
+    ensure_ready_device()
     output.mkdir(parents=True, exist_ok=False)
     results = []
     for name, target, count, selectors in plan:

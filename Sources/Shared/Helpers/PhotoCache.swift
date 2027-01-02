@@ -6,11 +6,14 @@ final class PhotoCache: Sendable {
     static let shared = PhotoCache()
 
     func key(for fileName: String, maxPixelSize: CGFloat = 512) -> ThumbnailCacheKey {
-        ThumbnailCacheKey(resourceURL: PhotoStorage.fileURL(for: fileName), maxPixelSize: Double(maxPixelSize))
+        ThumbnailCacheKey(
+            canonicalPath: PhotoStorage.cacheCanonicalPath(for: fileName),
+            maxPixelSize: Double(maxPixelSize)
+        )
     }
 
-    func cachedThumbnail(for fileName: String) -> UIImage? {
-        StorageThumbnailCache.cachedImage(for: key(for: fileName))
+    func cachedThumbnail(for fileName: String, maxPixelSize: CGFloat = 512) -> UIImage? {
+        StorageThumbnailCache.cachedImage(for: key(for: fileName, maxPixelSize: maxPixelSize))
     }
 
     func thumbnail(for fileName: String) -> UIImage? {
@@ -20,10 +23,11 @@ final class PhotoCache: Sendable {
     }
 
     func thumbnailAsync(for fileName: String, maxPixelSize: CGFloat = 512) async -> UIImage? {
-        await StorageThumbnailCache.image(
-            for: key(for: fileName, maxPixelSize: maxPixelSize),
-            sourceURL: PhotoStorage.thumbnailURL(for: fileName)
-        )
+        let cacheKey = key(for: fileName, maxPixelSize: maxPixelSize)
+        return await StorageThumbnailCache.image(for: cacheKey) {
+            let sourceURL = PhotoStorage.thumbnailURL(for: fileName)
+            return ThumbnailImageDecoder.decode(at: sourceURL, maxPixelSize: cacheKey.pixelSize)
+        }
     }
 
     func invalidate(fileName: String) {

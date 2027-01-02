@@ -5,7 +5,9 @@ extension DrawingLibraryToolView {
         switch ProjectDetailAssetActions.previewDrawingURL(for: drawing, store: store) {
         case .success(let url):
             recordRecentDrawing(drawing.id)
-            if drawing.fileType.lowercased() == "pdf" {
+            let ext = drawing.fileType.lowercased()
+            if ext == "pdf" || ProjectDetailDrawingHelper.isCADDrawingFile(ext) {
+                previewIdentity = CADPreviewIdentity(drawing)
                 quickLookURL = url
             } else {
                 shareDrawingID = drawing.id
@@ -22,6 +24,17 @@ extension DrawingLibraryToolView {
                     "error_message": message
                 ]
             )
+            operationMessage = message
+        }
+    }
+
+    func openDrawingExternally(_ drawing: ProjectDrawing) {
+        switch ProjectDetailAssetActions.previewDrawingURL(for: drawing, store: store) {
+        case .success(let url):
+            recordRecentDrawing(drawing.id)
+            shareDrawingID = drawing.id
+            shareURL = url
+        case .failure(let message):
             operationMessage = message
         }
     }
@@ -86,18 +99,11 @@ extension DrawingLibraryToolView {
     }
 
     func performImportDrawings(_ urls: [URL], projectId: UUID, strategy: ProjectDrawingImportStrategy) {
-        let result = DrawingImportCoordinator.importDrawings(
-            urls,
-            projectId: projectId,
-            strategy: strategy,
-            store: store,
-            replacementCleanupSummary: "drawingLibrary.importReplacement"
-        )
-        if result.didImport {
-            selectedProjectID = projectId
-            store.scheduleSave()
-        }
-        operationMessage = result.operationMessage
+        drawingWork.start(urls: urls, projectID: projectId, strategy: strategy, store: store,
+                          summary: "drawingLibrary.importReplacement") { result in
+            if result.didImport { selectedProjectID = projectId }
+            operationMessage = result.operationMessage
+        } failed: { operationMessage = $0 }
     }
 
     func scanDrawingFileAvailability() {

@@ -193,6 +193,34 @@ struct SQLiteCandidateMigrationTests {
 }
 
 extension SQLiteCandidateMigrationTests {
+    @Test(arguments: [RepositoryCollection.projectFinancialRecords, .projectWarehouseMovements, .materialItems])
+    func backfillRejectsMismatchedPayloadBeforeUpdatingOrPaging(collection: RepositoryCollection) throws {
+        let dataset = try RepositoryDataset(snapshot: RepositoryTestFixture.sample())
+        let record = try #require(dataset.records[collection]?.first)
+        let queue = try DatabaseQueue()
+        try queue.write { db in
+            try db.execute(sql: """
+                CREATE TABLE \(collection.rawValue) (
+                    id TEXT PRIMARY KEY, project_id TEXT, sort_key TEXT, title TEXT, search_text TEXT,
+                    direction TEXT, payload BLOB NOT NULL
+                )
+                """)
+            try db.execute(sql: "INSERT INTO \(collection.rawValue)(id, payload) VALUES ('!', ?)", arguments: [record.payload])
+        }
+        #expect(throws: RepositoryError.integrityFailure) {
+            try queue.write { db in
+                switch collection {
+                case .projectFinancialRecords: try SQLiteRepositoryQueries.upgradeFinancialColumns(db)
+                case .projectWarehouseMovements: try SQLiteWarehouseQueries.upgrade(db)
+                case .materialItems: try SQLiteMaterialQueries.upgrade(db)
+                default: Issue.record("Unexpected backfill")
+                }
+            }
+        }
+        let columns = try queue.read { db in try db.columns(in: collection.rawValue).count }
+        #expect(columns == 7)
+    }
+
     @Test func cancellationBeforePublicationDoesNotMakeCandidateReady() async throws {
         let fixture = try RepositoryTestFixture()
         defer { fixture.cleanup() }
@@ -215,6 +243,95 @@ extension SQLiteCandidateMigrationTests {
         let sourceLink = fixture.directory.appendingPathComponent("linked.json")
         try FileManager.default.createSymbolicLink(at: sourceLink, withDestinationURL: fixture.source)
         await #expect(throws: RepositoryError.self) { try await SQLiteCandidateBuilder().build(sourceURL: sourceLink) }
+        #expect(try Data(contentsOf: fixture.source) == fixture.raw)
+    }
+}
+
+extension SQLiteCandidateMigrationTests {
+    @Test func acceptanceAssetsAndNewLinksSurviveUpgradeFromV12() async throws {
+        var snapshot = RepositoryTestFixture.sample()
+        snapshot.projects[0].acceptanceRecords = [
+            ProjectAcceptanceRecord(title: "Inspection", photoFileNames: ["inspection.jpg", "shared.jpg"], archivedDocumentID: snapshot.projectDocuments[0].id)
+        ]
+        snapshot.projectDrawings[0].pdfWorkspace = PDFBlueprintWorkspace(issuePins: [
+            PDFBlueprintIssuePin(pageIndex: 0, point: .init(x: 0.5, y: 0.5), todoID: snapshot.siteTodos[0].id)
+        ])
+        snapshot.laborRecords[0].linkedFinancialRecordID = snapshot.projectFinancialRecords[2].id
+        snapshot.laborRecords[0].advanceDeduction = 7
+        snapshot.projectFinancialRecords[2].origin = BusinessRecordOrigin(laborRecordIDs: [snapshot.laborRecords[0].id])
+        let fixture = try RepositoryTestFixture(snapshot: snapshot)
+        defer { fixture.cleanup() }
+        let candidate = try await fixture.candidate()
+        let assets = try JSONDecoder().decode([SQLiteCandidateAsset].self, from: CandidateFiles.readRegularFile(candidate.directory.appendingPathComponent("assets.json")))
+        #expect(assets.filter { $0.family == .photos }.map(\.fileName) == ["inspection.jpg", "shared.jpg"])
+        let database = candidate.directory.appendingPathComponent("candidate.sqlite")
+        let pool = try SQLiteRepositorySchema.makePool(at: database, create: false)
+        defer { try? pool.close() }
+        try await pool.write { db in
+            try db.execute(sql: """
+                DELETE FROM grdb_migrations WHERE identifier = 'candidate-v13-acceptance-pdf-labor';
+                ALTER TABLE laborRecords DROP COLUMN advance_deduction;
+                DELETE FROM record_links WHERE field IN ('acceptanceRecords.archivedDocumentID','pdfWorkspace.issuePins.todoID','linkedFinancialRecordID');
+                DELETE FROM record_origins WHERE field = 'origin.laborRecordIDs';
+                DELETE FROM attachment_references WHERE owner_collection = 'projects';
+                """)
+        }
+        let repository = try SQLiteBusinessRepository(candidateDirectory: candidate.directory)
+        let refs = try await repository.attachments(owner: .projects, id: fixture.snapshot.projects[0].id)
+        #expect(refs.map(\.fileName) == ["inspection.jpg", "shared.jpg"])
+        let expected = try RepositoryDataset(snapshot: fixture.snapshot)
+        try await pool.read { db in try SQLiteRepositoryRows.verifyDataset(expected, in: db) }
+        try await repository.close()
+    }
+
+    @Test func staleFileMetadataCannotHideSymlinkWithIdenticalContent() async throws {
+        let fixture = try RepositoryTestFixture()
+        defer { fixture.cleanup() }
+        let source = fixture.source
+        let copy = fixture.directory.appendingPathComponent("saved.json")
+        _ = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        let options = SQLiteCandidateOptions(fault: { point in
+            guard point == .beforeReady else { return }
+            try FileManager.default.moveItem(at: source, to: copy)
+            try FileManager.default.createSymbolicLink(at: source, withDestinationURL: copy)
+        })
+        await #expect(throws: RepositoryError.self) { try await fixture.candidate(options: options) }
+        #expect(throws: RepositoryError.self) { try CandidateFiles.readRegularFile(source) }
+        #expect(try Data(contentsOf: copy) == fixture.raw)
+    }
+
+    @Test func publicationRequiresUnchangedBuildingStateAndExclusiveTransition() async throws {
+        let fixture = try RepositoryTestFixture()
+        defer { fixture.cleanup() }
+        let root = RepositoryWorkspaceMaintenance.root(beside: fixture.source)
+        let options = SQLiteCandidateOptions(fault: { point in
+            guard point == .beforeReady else { return }
+            let directories = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            let directory = try #require(directories.first)
+            #expect(throws: RepositoryWorkspaceMaintenanceError.self) { try RepositoryWorkspaceLease(root: directory, exclusive: true) }
+            let pool = try SQLiteRepositorySchema.makePool(at: directory.appendingPathComponent("candidate.sqlite"), create: false)
+            defer { try? pool.close() }
+            try pool.write { db in try db.execute(sql: "UPDATE repository_state SET disposition = 'rolledBack'") }
+        })
+        await #expect(throws: RepositoryError.invalidCandidate) { try await fixture.candidate(options: options) }
+        let failed = try candidateDirectories(fixture)[0]
+        #expect(try CandidateFiles.manifest(in: failed).phase == .failed)
+        #expect(throws: RepositoryError.invalidCandidate) { try SQLiteBusinessRepository(candidateDirectory: failed) }
+    }
+
+    @Test func preSchemaFailureCanBeRolledBackButNotWhileTransitionIsInUse() async throws {
+        let fixture = try RepositoryTestFixture()
+        defer { fixture.cleanup() }
+        await #expect(throws: CocoaError.self) { try await fixture.candidate(options: SQLiteCandidateOptions(availableBytes: { _ in 0 })) }
+        let failed = try candidateDirectories(fixture)[0]
+        try Data().write(to: failed.appendingPathComponent("candidate.sqlite"))
+        do {
+            let transition = try RepositoryWorkspaceLease(root: failed, exclusive: true)
+            defer { withExtendedLifetime(transition) {} }
+            await #expect(throws: RepositoryWorkspaceMaintenanceError.self) { try await SQLiteCandidateBuilder().rollback(candidateDirectory: failed) }
+        }
+        try await SQLiteCandidateBuilder().rollback(candidateDirectory: failed)
+        #expect(try CandidateFiles.manifest(in: failed).phase == .rolledBack)
         #expect(try Data(contentsOf: fixture.source) == fixture.raw)
     }
 }

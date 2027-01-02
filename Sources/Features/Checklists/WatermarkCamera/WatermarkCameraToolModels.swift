@@ -59,6 +59,19 @@ struct WatermarkCapturedPhoto: Identifiable, Sendable {
         throw WatermarkDraftImageError.missingImage
     }
 
+    func imageForComposition(maxPixelSize: CGFloat) throws -> UIImage {
+        let image: UIImage?
+        if let watermarkedURL {
+            image = ImageDownsampleService.downsampledImage(at: watermarkedURL, maxPixelSize: maxPixelSize)
+        } else if let pendingWatermarkedData {
+            image = ImageDownsampleService.downsampledImage(pendingWatermarkedData, maxPixelSize: maxPixelSize)
+        } else {
+            image = fallbackWatermarkedImage
+        }
+        guard let image else { throw WatermarkDraftImageError.missingImage }
+        return image
+    }
+
     func jpegDataForDelivery(compression: CGFloat) throws -> Data {
         guard let data = try imageForDelivery().jpegData(compressionQuality: compression) else {
             throw WatermarkDraftImageError.encodingFailed
@@ -138,12 +151,12 @@ enum WatermarkToastStyle {
     case success
     case error
 
-    var tint: Color {
+    var tone: StatusChipTone {
         switch self {
         case .success:
-            return .appSuccess
+            return .success
         case .error:
-            return .appRisk
+            return .risk
         }
     }
 
@@ -174,12 +187,12 @@ struct WatermarkToastView: View {
                 .font(.callout)
                 .lineLimit(2)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(toast.style.tone.onProminentForeground)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(
             Capsule()
-                .fill(toast.style.tint.opacity(0.92))
+                .fill(toast.style.tone.tint)
         )
     }
 }

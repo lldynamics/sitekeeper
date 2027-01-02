@@ -2,10 +2,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension BackupView {
-    var usesWideLayout: Bool {
-        horizontalSizeClass == .regular
-    }
-
     var body: some View {
         Group {
             if showsNavigationTitle {
@@ -17,27 +13,44 @@ extension BackupView {
         }
     }
 
+    @ViewBuilder
+    private func backupContent(width: CGFloat) -> some View {
+        // The app sidebar and the clear-data sheet both reduce the space available to this pane.
+        let canSplit = horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
+            && width >= max(680, minimumSplitWidth)
+        // Two independent scroll views must not resize their shared header as either pane scrolls.
+        if canSplit {
+            HStack(alignment: .top, spacing: 14) {
+                backupSidebar
+                    .frame(minWidth: 260, maxWidth: 320)
+                backupDetailContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            Form {
+                if !dynamicTypeSize.isAccessibilitySize, let onMobileScrollOffsetChange {
+                    DataManagementMobileScrollProbeRow(onOffsetChange: onMobileScrollOffsetChange)
+                        .listRowBackground(Color.clear)
+                        .accessibilityHidden(true)
+                }
+                Section { backupSummary }
+                if selectedBackupSection == .cloud { cloudBackupSection }
+                backupLocalSection
+                backupMicroGuideSection
+                if selectedBackupSection != .cloud { cloudBackupSection }
+                backupQuickStartSection
+                backupEstimateSection
+                backupStatusSection
+            }
+            .accessibilityIdentifier("backup-local-form")
+            .contentMargins(.bottom, bottomContentInset, for: .scrollContent)
+        }
+    }
+
     var backupSurface: some View {
         ZStack {
-            if usesWideLayout {
-                HStack(alignment: .top, spacing: 14) {
-                    backupSidebar
-                        .frame(minWidth: 260, maxWidth: 320)
-                    backupDetailContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            } else {
-                Form {
-                    DataManagementMobileScrollProbeRow(onOffsetChange: onMobileScrollOffsetChange)
-                    backupQuickStartSection
-                    backupLocalSection
-                    cloudBackupSection
-                    backupMicroGuideSection
-                    backupEstimateSection
-                    backupStatusSection
-                }
-                .accessibilityIdentifier("backup-local-form")
-                .contentMargins(.bottom, bottomContentInset, for: .scrollContent)
+            GeometryReader { geometry in
+                backupContent(width: geometry.size.width)
             }
             if isExportingArchive || cloudState.isUploadingCloudBackup {
                 ZStack {
@@ -52,14 +65,21 @@ extension BackupView {
                 }
             }
         }
+        .interactiveDismissDisabled(applyingImport)
         .sheet(isPresented: $showExporter) {
             AppPreparedFileExporterSheet(fileURL: exportFileURL) { result in
                 if case .success = result {
-                    setStatus(exportSummary.isEmpty ? AppLocalization.string("导出成功") : exportSummary)
-                    localBackupLastSuccessAt = Date().timeIntervalSince1970
-                    hasCompletedBackupExportTask = true
-                    lastExportSucceeded = true
+                    recordBackupExport()
+                    if verifiedExportVersion != nil {
+                        setStatus(exportSummary.isEmpty ? AppLocalization.string("导出成功") : exportSummary)
+                        hasCompletedBackupExportTask = true
+                        lastExportSucceeded = true
+                    } else {
+                        setStatus(AppLocalization.string("本次导出的 ZIP 缺少部分原件，仅可合并恢复。"))
+                        lastExportSucceeded = false
+                    }
                     lastImportSucceeded = false
+                    store.publishWidgetData()
                 }
                 showExporter = false
                 cleanupExportArchiveIfNeeded()
@@ -77,6 +97,11 @@ extension BackupView {
                     summary: String(format: AppLocalization.string("未能读取所选文件：%@"), error.localizedDescription),
                     source: "BackupView"
                 )
+            }
+        }
+        .sheet(isPresented: $showIncrementalBackup) {
+            IncrementalBackupSheetView { preparedArchiveURL in
+                startPreviewImportFromPreparedFile(preparedArchiveURL)
             }
         }
         .sheet(isPresented: $showPreview) {
@@ -111,6 +136,11 @@ extension BackupView {
         .onAppear {
             normalizeCloudBackupSettings()
             refreshBackupEstimateIfNeeded(force: true)
+            if let initialPreparedArchiveURL, !didAutoOpenImporter {
+                didAutoOpenImporter = true
+                startPreviewImportFromPreparedFile(initialPreparedArchiveURL)
+                return
+            }
             refreshCloudBackups()
             guard autoOpenImporter, !didAutoOpenImporter else { return }
             didAutoOpenImporter = true
@@ -152,7 +182,7 @@ extension BackupView {
                             HStack(spacing: 8) {
                                 Image(systemName: section.systemImage)
                                     .font(.caption.weight(.semibold))
-                                    .frame(width: 16)
+                                    .frame(minWidth: 16)
                                 Text(section.displayName)
                                     .font(.subheadline.weight(.medium))
                                 Spacer()
@@ -186,6 +216,7 @@ extension BackupView {
                     } label: {
                         Label(AppLocalization.string("生成本地备份 ZIP"), systemImage: "archivebox")
                             .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.bordered)
                     .tint(.appSuccess)
@@ -196,6 +227,7 @@ extension BackupView {
                     } label: {
                         Label(AppLocalization.string("读取恢复备份 ZIP"), systemImage: "square.and.arrow.down")
                             .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.bordered)
                     .disabled(isBusy)
@@ -205,6 +237,7 @@ extension BackupView {
                     } label: {
                         Label(AppLocalization.string("同步备份到 iCloud"), systemImage: "icloud.and.arrow.up")
                             .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.bordered)
                     .tint(.appPrimaryAction)
@@ -222,11 +255,6 @@ extension BackupView {
                 Spacer()
             }
             .padding(.vertical, 2)
-            .background(alignment: .top) {
-                if onMobileScrollOffsetChange != nil {
-                    DataManagementMobileScrollProbeRow(onOffsetChange: onMobileScrollOffsetChange)
-                }
-            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Color.clear.frame(height: bottomContentInset)
@@ -234,33 +262,23 @@ extension BackupView {
     }
 
     var backupDetailContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                DataSafetyStatusStrip(items: backupStatusItems)
-                switch selectedBackupSection {
-                case .local:
-                    backupQuickStartSection
-                    backupLocalSection
-                    backupMicroGuideSection
-                case .cloud:
-                    cloudBackupSection
-                case .overview:
-                    backupEstimateSection
-                    backupMicroGuideSection
-                }
-                backupStatusSection
+        Form {
+            Section { backupSummary }
+            switch selectedBackupSection {
+            case .local:
+                backupLocalSection
+                backupMicroGuideSection
+                backupQuickStartSection
+            case .cloud:
+                cloudBackupSection
+            case .overview:
+                backupEstimateSection
+                backupMicroGuideSection
             }
-            .padding(4)
-            .background(alignment: .top) {
-                if onMobileScrollOffsetChange != nil {
-                    DataManagementMobileScrollProbeRow(onOffsetChange: onMobileScrollOffsetChange)
-                }
-            }
+            backupStatusSection
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Color.clear.frame(height: bottomContentInset)
-        }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .accessibilityIdentifier("backup-local-form")
+        .contentMargins(.bottom, bottomContentInset, for: .scrollContent)
     }
 }
 

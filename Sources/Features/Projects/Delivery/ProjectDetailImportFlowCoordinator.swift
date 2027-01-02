@@ -18,6 +18,7 @@ private struct ProjectDetailImportFlowCoordinatorModifier: ViewModifier {
     let onImportPhotoItem: (PhotosPickerItem) async -> Void
 
     @Binding var quickLookURL: URL?
+    let previewIdentity: CADPreviewIdentity?
     @Binding var scanTarget: ProjectScanTarget?
     let onSaveScannedDocument: (ProjectScanTarget, Data, Int) -> Void
     let onPresentImportError: (String) -> Void
@@ -33,49 +34,14 @@ private struct ProjectDetailImportFlowCoordinatorModifier: ViewModifier {
                 allowedContentTypes: drawingImportTypes,
                 allowsMultipleSelection: true
             ) { result in
-                switch result {
-                case .success(let urls):
-                    onImportDrawings(urls)
-                case .failure(let error):
-                    StorageIssueLog.recordEvent(
-                        "project.drawing.import_failed",
-                        category: .fileStorage,
-                        details: ["source": "ProjectDetailImportFlowCoordinator.fileImporter.drawing"],
-                        error: error
-                    )
-                    onPresentImportError(
-                        String(
-                            format: AppLocalization.string("图纸导入失败：%@"),
-                            error.localizedDescription
-                        )
-                    )
-                }
+                receiveDrawings(result)
             }
             .fileImporter(
                 isPresented: $showDocumentFileImporter,
                 allowedContentTypes: documentImportTypes,
                 allowsMultipleSelection: true
             ) { result in
-                switch result {
-                case .success(let urls):
-                    pendingDocumentImportRequest = ProjectDocumentImportConfirmationRequest(
-                        urls: urls,
-                        defaultSettings: ProjectDocumentImportLedgerSettings(category: .constructionRecord)
-                    )
-                case .failure(let error):
-                    StorageIssueLog.recordEvent(
-                        "project.document.import_failed",
-                        category: .fileStorage,
-                        details: ["source": "ProjectDetailImportFlowCoordinator.fileImporter.document"],
-                        error: error
-                    )
-                    onPresentImportError(
-                        String(
-                            format: AppLocalization.string("资料导入失败：%@"),
-                            error.localizedDescription
-                        )
-                    )
-                }
+                receiveDocuments(result)
             }
             .sheet(item: $pendingDocumentImportRequest) { request in
                 ProjectDocumentImportConfirmationSheet(
@@ -95,39 +61,88 @@ private struct ProjectDetailImportFlowCoordinatorModifier: ViewModifier {
                     }
                 }
             }
-            .appFilePreview($quickLookURL)
+            .appFilePreview($quickLookURL, drawingIdentity: previewIdentity)
             .sheet(item: $scanTarget) { target in
-                if VNDocumentCameraViewController.isSupported {
-                    DocumentScannerView(
-                        onSave: { data, pageCount in
-                            onSaveScannedDocument(target, data, pageCount)
-                            scanTarget = nil
-                        },
-                        onError: { message in
-                            onPresentImportError(message)
-                            scanTarget = nil
-                        }
-                    )
-                } else {
-                    NavigationStack {
-                        ContentUnavailableView(
-                            AppLocalization.string("当前设备不支持扫描"),
-                            systemImage: "camera.viewfinder",
-                            description: Text(AppLocalization.string("请在支持相机扫描的 iPhone 或 iPad 上使用。"))
-                        )
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button(AppLocalization.string("关闭")) { scanTarget = nil }
-                                }
-                            }
-                    }
-                }
+                documentScanner(for: target)
             }
             .alert(importErrorTitle, isPresented: $showImportError) {
                 Button(AppLocalization.string("知道了"), role: .cancel) {}
             } message: {
                 Text(importErrorMessage)
             }
+    }
+
+    private func receiveDrawings(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            onImportDrawings(urls)
+        case .failure(let error):
+            StorageIssueLog.recordEvent(
+                "project.drawing.import_failed",
+                category: .fileStorage,
+                details: ["source": "ProjectDetailImportFlowCoordinator.fileImporter.drawing"],
+                error: error
+            )
+            onPresentImportError(
+                String(
+                    format: AppLocalization.string("图纸导入失败：%@"),
+                    error.localizedDescription
+                )
+            )
+        }
+    }
+
+    private func receiveDocuments(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            pendingDocumentImportRequest = ProjectDocumentImportConfirmationRequest(
+                urls: urls,
+                defaultSettings: ProjectDocumentImportLedgerSettings(category: .constructionRecord)
+            )
+        case .failure(let error):
+            StorageIssueLog.recordEvent(
+                "project.document.import_failed",
+                category: .fileStorage,
+                details: ["source": "ProjectDetailImportFlowCoordinator.fileImporter.document"],
+                error: error
+            )
+            onPresentImportError(
+                String(
+                    format: AppLocalization.string("资料导入失败：%@"),
+                    error.localizedDescription
+                )
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func documentScanner(for target: ProjectScanTarget) -> some View {
+        if VNDocumentCameraViewController.isSupported {
+            DocumentScannerView(
+                onSave: { data, pageCount in
+                    onSaveScannedDocument(target, data, pageCount)
+                    scanTarget = nil
+                },
+                onError: { message in
+                    onPresentImportError(message)
+                    scanTarget = nil
+                },
+                onCancel: { scanTarget = nil }
+            )
+        } else {
+            NavigationStack {
+                ContentUnavailableView(
+                    AppLocalization.string("当前设备不支持扫描"),
+                    systemImage: "camera.viewfinder",
+                    description: Text(AppLocalization.string("请在支持相机扫描的 iPhone 或 iPad 上使用。"))
+                )
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(AppLocalization.string("关闭")) { scanTarget = nil }
+                        }
+                    }
+            }
+        }
     }
 }
 
@@ -142,6 +157,7 @@ extension View {
         selectedPhotoItem: Binding<PhotosPickerItem?>,
         onImportPhotoItem: @escaping (PhotosPickerItem) async -> Void,
         quickLookURL: Binding<URL?>,
+        previewIdentity: CADPreviewIdentity?,
         scanTarget: Binding<ProjectScanTarget?>,
         onSaveScannedDocument: @escaping (ProjectScanTarget, Data, Int) -> Void,
         onPresentImportError: @escaping (String) -> Void,
@@ -160,6 +176,7 @@ extension View {
                 selectedPhotoItem: selectedPhotoItem,
                 onImportPhotoItem: onImportPhotoItem,
                 quickLookURL: quickLookURL,
+                previewIdentity: previewIdentity,
                 scanTarget: scanTarget,
                 onSaveScannedDocument: onSaveScannedDocument,
                 onPresentImportError: onPresentImportError,

@@ -20,7 +20,6 @@ SPEC.loader.exec_module(helpers)
 PRODUCTION_ID = "com.chengjinfang.sitekeeper"
 IDENTITY_FILES = (
     "project.yml", "Sources/Resources/sitekeeper.entitlements", "Widget/WidgetExtension.entitlements",
-    "Sources/Shared/Services/Widgets/WidgetSharedModels.swift",
     "Sources/Shared/Services/Backups/Cloud/CloudBackupService.swift",
 )
 
@@ -56,15 +55,33 @@ def install_thumbnail_fixture(output: Path, manifest: dict) -> None:
                       "Add synthetic UI fixture only to the isolated copy", manifest)
 
 
+def copy_inputs(source: Path, output: Path, initial: dict) -> None:
+    for name in initial:
+        original, target = source / name, helpers.ensure_owned(output, Path(name))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if original.is_symlink():
+            os.symlink(os.readlink(original), target)
+        else:
+            with target.open("xb") as handle:
+                handle.write(original.read_bytes())
+            target.chmod(stat.S_IMODE(original.stat().st_mode))
+        if helpers.fingerprint(target) != initial[name]:
+            raise RuntimeError("Source changed during copy: " + name)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--xcodegen", type=Path, required=True)
     parser.add_argument("--suffix", required=True)
+    parser.add_argument("--full-regression", action="store_true",
+                        help="Use Debug with the isolated app and thumbnail UI fixture.")
     parser.add_argument("--backup-integration-only", action="store_true",
                         help="Prepare a Debug test host for the isolated backup suite.")
     args = parser.parse_args()
+    if args.full_regression and args.backup_integration_only:
+        parser.error("Choose one validation scope")
     source, output = args.source.resolve(), args.output.resolve()
     if output.exists() or output == source or output in source.parents:
         parser.error("output must be a new directory, never an input or its ancestor")
@@ -81,30 +98,29 @@ def main() -> None:
     output.mkdir(parents=True)
     manifest = {"schema": 1, "source": str(source), "output": str(output), "selection": selection,
                 "copied_files": initial, "transformations": [], "identity": identity,
-                "configuration": ("Debug with isolated backup tests enabled" if args.backup_integration_only
+                "configuration": ("Debug with isolated backup tests enabled" if args.backup_integration_only or args.full_regression
                                   else "optimized Debug with DEBUG and testability retained"),
                 "scope": "source preparation only; no device or application data access", "success": False}
     try:
-        for name in initial:
-            original, target = source / name, helpers.ensure_owned(output, Path(name))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if original.is_symlink():
-                os.symlink(os.readlink(original), target)
-            else:
-                target.write_bytes(original.read_bytes())
-                target.chmod(stat.S_IMODE(original.stat().st_mode))
-            if helpers.fingerprint(target) != initial[name]:
-                raise RuntimeError("Source changed during copy: " + name)
+        # The host's single copy slot covers only the in-process tree copy.
+        # Release it before fixture transforms, XcodeGen, builds or device admission.
+        if os.getenv("CODEX_COPY_OWNER_PID"):
+            copy_inputs(source, output, initial)
+        else:
+            coordinator = Path.home() / ".codex/bin/copy-session.py"
+            subprocess.run([str(coordinator), "--", sys.executable, "-B", str(Path(__file__).resolve()),
+                            "--copy-inputs", str(source), str(output)],
+                           input=json.dumps(initial), text=True, check=True)
         if not args.backup_integration_only:
             install_thumbnail_fixture(output, manifest)
-        for name in IDENTITY_FILES:
+        for name in (*IDENTITY_FILES, str(helpers.widget_identity_path(output))):
             text = (output / name).read_text()
             if PRODUCTION_ID not in text:
                 raise RuntimeError("Missing expected identity in " + name)
             helpers.transform(output, Path(name), text.replace(PRODUCTION_ID, identity).encode(),
                               "Isolate app, extension, group and iCloud identities", manifest)
         spec = (output / "project.yml").read_text()
-        if not args.backup_integration_only:
+        if not args.backup_integration_only and not args.full_regression:
             if any(key + ":" in spec for key in ("SWIFT_OPTIMIZATION_LEVEL", "SWIFT_COMPILATION_MODE", "ENABLE_TESTABILITY")):
                 raise RuntimeError("Review existing optimization/testability before overriding")
             spec, count = re.subn(r"(?m)^settings:\s*$", 'settings:\n  ENABLE_TESTABILITY: YES\n'
@@ -116,6 +132,19 @@ def main() -> None:
         test_environment = r'\1\n      environmentVariables:\n        UITEST_VALIDATION_ISOLATED: "1"'
         if not args.backup_integration_only:
             test_environment += r'\n        SITEKEEPER_PHASE2_UI_FIXTURE: "1"'
+        if args.full_regression:
+            # Xcode's test runner only receives explicitly declared settings.
+            # Keep production transitions by default and for animation checks.
+            # Opt into the nominal content size without changing the shared device's settings.
+            # Cases requesting accessibility sizes always supply their own override.
+            if os.environ.get("UITEST_STANDARD_CONTENT_SIZE") == "large":
+                test_environment += r'\n        UITEST_STANDARD_CONTENT_SIZE: "large"'
+            if os.environ.get("UITEST_RUN_EXTENDED_SCENARIOS") == "1":
+                test_environment += r'\n        UITEST_RUN_EXTENDED_SCENARIOS: "1"'
+            if os.environ.get("UITEST_REQUIRE_ANIMATIONS") == "1":
+                test_environment += r'\n        UITEST_REQUIRE_ANIMATIONS: "1"'
+            elif os.environ.get("UITEST_DISABLE_ANIMATIONS") == "1":
+                test_environment += r'\n        UITEST_DISABLE_ANIMATIONS: "1"'
         spec, count = re.subn(r"(?m)^(    test:)\s*$", test_environment, spec)
         if count != 2:
             raise RuntimeError("Expected the two existing test schemes")
@@ -138,4 +167,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--copy-inputs"]:
+        if not os.getenv("CODEX_COPY_OWNER_PID"):
+            raise SystemExit("Source copying requires the shared copy session")
+        copy_inputs(Path(sys.argv[2]), Path(sys.argv[3]), json.load(sys.stdin))
+    else:
+        main()

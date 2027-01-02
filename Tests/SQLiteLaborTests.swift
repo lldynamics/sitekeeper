@@ -130,7 +130,7 @@ struct SQLiteLaborTests {
         let committed = DispatchSemaphore(value: 0)
         let armed = OSAllocatedUnfairLock(initialState: false)
         let reader = try SQLiteBusinessRepository(candidateDirectory: candidate.directory, statementObserver: { sql in
-            if sql.hasPrefix("SELECT workers, hours, unit_rate, workload_unit, is_settled FROM"), armed.withLock({ value in let old = value
+            if sql.hasPrefix("SELECT workers, hours, unit_rate, workload_unit, is_settled, advance_deduction FROM"), armed.withLock({ value in let old = value
             value = false
             return old }) {
                 entered.signal()

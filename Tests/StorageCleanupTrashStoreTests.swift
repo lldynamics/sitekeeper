@@ -3,6 +3,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct StorageCleanupTrashStoreTests {
     @Test func storageCleanupTrashRestoresFiles() throws {
         let quickNoteFile = "storage-cleanup-restore-\(UUID().uuidString).bin"
@@ -345,5 +346,97 @@ extension StorageCleanupTrashStoreTests {
             try StorageCleanupTrashStore.restore(batch)
             #expect(QuickNoteAttachmentStorage.data(for: firstName) == originalData)
         }
+    }
+}
+
+extension StorageCleanupTrashStoreTests {
+    @Test func interruptedRestoreRetainsCopyUntilOriginalIsSafe() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let name = UUID().uuidString + ".pdf"
+        let original = DrawingStorage.fileURL(for: name)
+        let data = Data("restore".utf8)
+        defer {
+            StorageCleanupTrashTestSupport.removeFileIfExists(original)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try StorageCleanupTrashTestSupport.write(data, to: original)
+        try StorageCleanupTrashStore.withRootURLForTesting(root) {
+            let plan = DeferredProjectFileCleanupPlan(drawingFileNames: [name])
+            let source = try #require(StorageCleanupTrashStore.trashSources(for: plan).first)
+            let planned = try StorageCleanupTrashStore.plannedFile(source)
+            let file = try #require(planned)
+            let batch = StorageCleanupTrashBatch(id: UUID(), summary: "interrupted", createdAt: Date(),
+                expiresAt: Date(), snapshot: StorageCleanupTrashTestSupport.emptyUndoSnapshot(), files: [file], interrupted: true)
+            let directory = try #require(StorageCleanupTrashStore.rootURL).appendingPathComponent(batch.id.uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try StorageCleanupTrashStore.writeRecoveryBatch(batch)
+            try StorageCleanupTrashStore.moveToTrash(file, batchID: batch.id)
+            let prepared = try StorageCleanupTrashStore.prepareRestore(batch)
+            #expect(StorageCleanupTrashStore.hasActiveRestore)
+            StorageCleanupTrashStore.purgeAll()
+            #expect(StorageCleanupTrashStore.loadBatches().first?.id == batch.id)
+            #expect(throws: StorageCleanupTrashError.self) { _ = try StorageCleanupTrashStore.prepareRestore(batch) }
+            #expect(throws: StorageCleanupTrashError.self) { try StorageCleanupTrashStore.permanentlyDelete(batch) }
+            try Data("different".utf8).write(to: original)
+            #expect(throws: StorageCleanupTrashError.self) { try StorageCleanupTrashStore.finishRestore(prepared) }
+            #expect(StorageCleanupTrashStore.loadBatches().first?.interrupted == true)
+            try FileManager.default.removeItem(at: original)
+            let retry = try StorageCleanupTrashStore.prepareRestore(batch)
+            try StorageCleanupTrashStore.finishRestore(retry)
+            #expect(try Data(contentsOf: original) == data)
+            #expect(StorageCleanupTrashStore.loadBatches().isEmpty)
+        }
+    }
+
+    @Test func interruptedMoveBeforeManifestSurvivesExpiryAndRestoresBothFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let names = [UUID().uuidString + ".pdf", UUID().uuidString + ".pdf"]
+        let data = Data("staged".utf8)
+        defer {
+            for name in names { StorageCleanupTrashTestSupport.removeFileIfExists(DrawingStorage.fileURL(for: name)) }
+            try? FileManager.default.removeItem(at: root)
+        }
+        for name in names { try StorageCleanupTrashTestSupport.write(data, to: DrawingStorage.fileURL(for: name)) }
+        try StorageCleanupTrashStore.withRootURLForTesting(root) {
+            let plan = DeferredProjectFileCleanupPlan(drawingFileNames: Set(names))
+            let files = try StorageCleanupTrashStore.trashSources(for: plan).compactMap { try StorageCleanupTrashStore.plannedFile($0) }
+            let id = UUID()
+            let batch = StorageCleanupTrashBatch(id: id, summary: "interrupted", createdAt: Date(),
+                expiresAt: Date(), snapshot: StorageCleanupTrashTestSupport.emptyUndoSnapshot(), files: files, interrupted: true)
+            let directory = try #require(StorageCleanupTrashStore.rootURL).appendingPathComponent(id.uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try StorageCleanupTrashStore.writeRecoveryBatch(batch)
+            try StorageCleanupTrashStore.moveToTrash(try #require(files.first), batchID: id)
+            #expect(StorageCleanupTrashStore.purgeExpiredBatches(now: .distantFuture) == 0)
+            let pending = try #require(StorageCleanupTrashStore.loadBatches().first { $0.id == id })
+            #expect(throws: StorageCleanupTrashError.self) {
+                try StorageCleanupExecutionService.permanentlyDeleteCleanupTrash(pending)
+            }
+            var stale = pending
+            stale.interrupted = nil
+            #expect(throws: StorageCleanupTrashError.self) { try StorageCleanupTrashStore.permanentlyDelete(stale) }
+            #expect(StorageCleanupTrashStore.loadBatches().first?.interrupted == true)
+            try StorageCleanupTrashStore.restore(pending)
+            for name in names { #expect(DrawingStorage.data(for: name) == data) }
+        }
+    }
+}
+
+extension StorageCleanupTrashStoreTests {
+    @Test func quarantineLeafBoundsUTF8AndClearOnlyTargetsOwnedCopies() throws {
+        let limit = String(repeating: "测", count: 72) + "ab"
+        let long = limit + "c"
+        #expect(FileQuarantineStore.quarantineLeaf(limit).utf8.count == 255)
+        #expect(UUID(uuidString: FileQuarantineStore.quarantineLeaf(long)) != nil)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let damaged = root.appendingPathComponent("sitekeeper_corrupt_\(UUID().uuidString).json")
+        let unrelated = root.appendingPathComponent("sitekeeper_corrupt_other.json")
+        try Data("a".utf8).write(to: damaged)
+        try Data("b".utf8).write(to: unrelated)
+        try DataStoreDeferredFileCleanup.removePrivateCopies(in: root)
+        #expect(!FileManager.default.fileExists(atPath: damaged.path))
+        #expect(try Data(contentsOf: unrelated) == Data("b".utf8))
     }
 }

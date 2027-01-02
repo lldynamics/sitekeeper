@@ -40,6 +40,7 @@ struct WatermarkLocationSnapshot: Codable, Equatable, Sendable {
 final class WatermarkCameraLocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var locationText = ""
     @Published var statusText = ""
+    private var coordinateGeneration: UUID?
     @Published private(set) var snapshot: WatermarkLocationSnapshot?
     @Published private(set) var isRequesting = false
     @Published private(set) var requestError: String?
@@ -61,15 +62,22 @@ final class WatermarkCameraLocationManager: NSObject, ObservableObject, CLLocati
         requestTimeout?.cancel()
         requestTimeout = nil
         requestError = nil
-        geocodingGeneration = UUID()
+        let generation = UUID()
+        geocodingGeneration = generation
         geocoder.cancelGeocode()
         pendingExplicitRequest = true
         isRequesting = true
-        guard CLLocationManager.locationServicesEnabled() else {
-            finishRequest(message: AppLocalization.string("wm_camera_location_service_disabled"))
-            return
+        Task {
+            let servicesEnabled = await Task.detached(priority: .userInitiated) {
+                CLLocationManager.locationServicesEnabled()
+            }.value
+            guard pendingExplicitRequest, geocodingGeneration == generation else { return }
+            guard servicesEnabled else {
+                finishRequest(message: AppLocalization.string("wm_camera_location_service_disabled"))
+                return
+            }
+            continueExplicitRequest()
         }
-        continueExplicitRequest()
     }
 
     func cancelRequest() {
@@ -104,10 +112,16 @@ final class WatermarkCameraLocationManager: NSObject, ObservableObject, CLLocati
         guard requestTimeout == nil else { return }
         let generation = geocodingGeneration
         requestTimeout = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: 15_000_000_000) }
-            catch { return }
+            do {
+                try await Task.sleep(nanoseconds: 15_000_000_000)
+            } catch {
+                return
+            }
             guard let self, self.geocodingGeneration == generation, self.isRequesting else { return }
-            self.finishRequest(message: AppLocalization.string("定位超时，请重试；已保留原位置。"))
+            let message = self.coordinateGeneration == generation
+                ? AppLocalization.string("地址解析超时，已保留本次坐标。")
+                : AppLocalization.string("定位超时，请重试；已保留原位置。")
+            self.finishRequest(message: message)
         }
     }
 
@@ -148,6 +162,7 @@ final class WatermarkCameraLocationManager: NSObject, ObservableObject, CLLocati
             finishRequest(message: AppLocalization.string("定位结果无效，请重新定位"))
             return
         }
+        coordinateGeneration = generation
         snapshot = fix
         locationText = fix.text
         statusText = AppLocalization.string("正在获取位置地址…")

@@ -5,7 +5,7 @@ final class RepositoryQuoteUITests: RepositoryUITestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     func testQuotePagingVersionEditRestartAndOriginalIsolation() {
-        let app = launch(reset: true)
+        let app = launch(reset: true, disableAnimations: true)
         openLauncher(app)
         app.buttons["repository-workspace-create"].tap()
         openQuotes(app)
@@ -112,9 +112,9 @@ final class RepositoryQuoteUITests: RepositoryUITestCase {
         XCTAssertTrue(navigation.waitForExistence(timeout: 5))
     }
 
-    private func launch(reset: Bool, app: XCUIApplication = XCUIApplication()) -> XCUIApplication {
+    private func launch(reset: Bool, app: XCUIApplication = XCUIApplication(), disableAnimations: Bool = false) -> XCUIApplication {
         app.launchArguments = ["-uitest-skip-onboarding", "-languageCode", "zh-Hans", "-AppleLanguages", "(zh-Hans)"]
-        app.launchEnvironment = ["UITEST_SKIP_ONBOARDING": "1"]
+        configureRepositoryLaunch(app, disableAnimations: disableAnimations)
         if reset { app.launchEnvironment.merge(["UITEST_RESET_STATE": "1", "UITEST_REPOSITORY_FIXTURE": "1", "UITEST_REPOSITORY_QUOTE_FIXTURE": "1"]) { _, new in new } }
         app.launch()
         return app

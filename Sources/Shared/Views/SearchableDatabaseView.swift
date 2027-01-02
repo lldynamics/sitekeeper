@@ -7,11 +7,11 @@ struct SearchableDatabaseDeleteConfig {
     var pluralMessage: (Int, String) -> String
 
     init(
-        title: String = "确认删除？",
-        itemNoun: String = "记录",
-        singularMessage: String = "删除后不可撤销。",
+        title: String = AppLocalization.string("确认删除？"),
+        itemNoun: String = AppLocalization.string("记录"),
+        singularMessage: String = AppLocalization.string("删除后不可撤销。"),
         pluralMessage: @escaping (Int, String) -> String = { count, noun in
-            "将删除 \(count) 条\(noun)，此操作不可撤销。"
+            String(format: AppLocalization.string("将删除 %lld 条%@，此操作不可撤销。"), Int64(count), noun)
         }
     ) {
         self.title = title

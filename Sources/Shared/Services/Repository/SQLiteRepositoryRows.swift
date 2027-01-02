@@ -23,10 +23,10 @@ enum SQLiteRepositoryRows {
             updates = ", contact_role=excluded.contact_role, company=excluded.company, phone=excluded.phone"
             arguments += [contact.role.rawValue, contact.company, contact.phone]
         } else if let labor = record.labor {
-            columns = ", workers, hours, unit_rate, workload_unit, team_name, work_type, is_settled"
-            placeholders = ", ?, ?, ?, ?, ?, ?, ?"
-            updates = ", workers=excluded.workers, hours=excluded.hours, unit_rate=excluded.unit_rate, workload_unit=excluded.workload_unit, team_name=excluded.team_name, work_type=excluded.work_type, is_settled=excluded.is_settled"
-            arguments += [labor.workers, labor.hours, labor.unitRate, labor.workloadUnit.rawValue, labor.teamName, labor.workType, labor.isSettled]
+            columns = ", workers, hours, unit_rate, workload_unit, team_name, work_type, is_settled, advance_deduction"
+            placeholders = ", ?, ?, ?, ?, ?, ?, ?, ?"
+            updates = ", workers=excluded.workers, hours=excluded.hours, unit_rate=excluded.unit_rate, workload_unit=excluded.workload_unit, team_name=excluded.team_name, work_type=excluded.work_type, is_settled=excluded.is_settled, advance_deduction=excluded.advance_deduction"
+            arguments += [labor.workers, labor.hours, labor.unitRate, labor.workloadUnit.rawValue, labor.teamName, labor.workType, labor.isSettled, labor.advanceDeduction]
         } else if let quote = record.quote {
             columns = ", quantity, unit_price, unit, tax_rate, discount_rate, version_name, quote_status"
             placeholders = ", ?, ?, ?, ?, ?, ?, ?"
@@ -53,16 +53,24 @@ enum SQLiteRepositoryRows {
             ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, sort_key=excluded.sort_key,
                 title=excluded.title, amount=excluded.amount, direction=excluded.direction, payload=excluded.payload, search_text=excluded.search_text\(updates)
             """, arguments: arguments)
+        try SQLiteRepositorySearchIndex.syncFTS(for: record, in: db)
     }
 
     static func relate(_ record: RepositoryRecord, in db: Database) throws {
-        try db.execute(sql: "DELETE FROM record_links WHERE owner_collection = ? AND owner_id = ?", arguments: [record.collection.rawValue, record.id])
+        let owner: StatementArguments = [record.collection.rawValue, record.id]
+        try db.execute(sql: "DELETE FROM record_links WHERE owner_collection = ? AND owner_id = ?", arguments: owner)
+        try db.execute(sql: "DELETE FROM record_origins WHERE owner_collection = ? AND owner_id = ?", arguments: owner)
         for link in try RepositoryDataset.links(for: record) {
-            guard let target = try Row.fetchOne(db, sql: "SELECT project_id FROM record_keys WHERE collection = ? AND id = ?", arguments: [link.target.rawValue, link.targetID]) else {
+            let target = try Row.fetchOne(db, sql: "SELECT project_id FROM record_keys WHERE collection = ? AND id = ?",
+                                          arguments: [link.target.rawValue, link.targetID])
+            if let target {
+                try RepositoryDataset.checkProjectScope(owner: record, targetProjectID: target["project_id"], link: link)
+            } else if !link.isHistorical {
                 throw RepositoryError.danglingReference(link.field)
             }
-            try RepositoryDataset.checkProjectScope(owner: record, targetProjectID: target["project_id"], link: link)
-            try db.execute(sql: "INSERT INTO record_links VALUES (?, ?, ?, ?, ?)", arguments: [link.owner.rawValue, link.ownerID, link.field, link.target.rawValue, link.targetID])
+            let table = link.isHistorical ? "record_origins" : "record_links"
+            try db.execute(sql: "INSERT INTO \(table) VALUES (?, ?, ?, ?, ?)",
+                           arguments: [link.owner.rawValue, link.ownerID, link.field, link.target.rawValue, link.targetID])
         }
         try db.execute(sql: "DELETE FROM attachment_references WHERE owner_collection = ? AND owner_id = ?", arguments: [record.collection.rawValue, record.id])
         for attachment in try RepositoryDataset.attachments(for: record) {
@@ -71,9 +79,16 @@ enum SQLiteRepositoryRows {
     }
 
     static func validateIncoming(to record: RepositoryRecord, in db: Database) throws {
-        guard record.collection != .projects, record.collection != .constructionMethods else { return }
+        guard record.collection != .projects, record.collection != .constructionMethods,
+              record.collection != .materialPriceEntries else { return }
+        if record.collection == .materialItems && record.projectID == nil { return }
         let owners = try Row.fetchAll(db, sql: """
-            SELECT k.project_id FROM record_links l JOIN record_keys k
+            SELECT CASE WHEN l.owner_collection = 'projects' THEN k.id ELSE k.project_id END AS project_id
+            FROM (
+                SELECT owner_collection, owner_id, target_collection, target_id FROM record_links
+                UNION ALL
+                SELECT owner_collection, owner_id, target_collection, target_id FROM record_origins
+            ) l JOIN record_keys k
             ON k.collection = l.owner_collection AND k.id = l.owner_id
             WHERE l.target_collection = ? AND l.target_id = ?
             """, arguments: [record.collection.rawValue, record.id])
@@ -131,7 +146,7 @@ enum SQLiteRepositoryRows {
                 expectedAssets += try RepositoryDataset.attachments(for: original)
             }
         }
-        let links = try Row.fetchAll(db, sql: "SELECT * FROM record_links").map { row -> RepositoryLink in
+        let links = try Row.fetchAll(db, sql: "SELECT * FROM record_links UNION ALL SELECT * FROM record_origins").map { row -> RepositoryLink in
             let owner: String = row["owner_collection"]
             let target: String = row["target_collection"]
             guard let owner = RepositoryCollection(rawValue: owner), let target = RepositoryCollection(rawValue: target) else {

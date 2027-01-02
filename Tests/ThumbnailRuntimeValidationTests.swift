@@ -4,7 +4,7 @@ import UIKit
 @testable import sitekeeper
 
 @Suite(
-    .serialized,
+    .serialized, SharedSandbox(),
     .enabled(
         if: ProcessInfo.processInfo.environment["UITEST_VALIDATION_ISOLATED"] == "1"
             && Bundle.main.bundleIdentifier?.contains(".validation.followup.") == true,
@@ -13,6 +13,25 @@ import UIKit
 )
 @MainActor
 struct ThumbnailRuntimeValidationTests {
+    @Test func removingMiddleAndEndpointsKeepsEvictionOrderAndExactBytes() {
+        let cache = BudgetedResourceCache<Int, Int>(costLimit: 8, countLimit: 4) { $0 }
+        for key in 1...4 { _ = cache.synchronousValue(for: key) { 2 } }
+        #expect(cache.cachedValue(for: 1) == 2)
+        cache.invalidate { $0 == 3 }
+        _ = cache.synchronousValue(for: 5) { 5 }
+        #expect(cache.cachedValue(for: 2) == nil)
+        #expect(cache.cachedValue(for: 4) == nil)
+        #expect(cache.cachedValue(for: 1) == 2)
+        #expect(cache.statistics.retainedCost == 7)
+        cache.invalidate { $0 == 1 || $0 == 5 }
+        #expect(cache.statistics.retainedCost == 0)
+        _ = cache.synchronousValue(for: 6) { 8 }
+        cache.purgeRetainedValues()
+        _ = cache.synchronousValue(for: 7) { 8 }
+        #expect(cache.statistics.entryCount == 1)
+        #expect(cache.cachedValue(for: 7) == 8)
+    }
+
     @Test func photoStorageReplacementDeletionAndRestoreInvalidatePixels() async throws {
         let files = try RuntimeThumbnailFiles()
         let name = "runtime-photo-\(UUID().uuidString).jpg"

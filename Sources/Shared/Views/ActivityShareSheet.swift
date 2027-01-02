@@ -12,12 +12,14 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
             activityItems: activityItems,
             applicationActivities: applicationActivities
         )
-        controller.excludedActivityTypes = excludedActivityTypes
-        controller.completionWithItemsHandler = { _, completed, _, _ in
-            onComplete?(completed)
-        }
+        updateUIViewController(controller, context: context)
         return controller
     }
 
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {
+        uiViewController.excludedActivityTypes = excludedActivityTypes
+        uiViewController.completionWithItemsHandler = { [onComplete] _, completed, _, _ in
+            onComplete?(completed)
+        }
+    }
 }

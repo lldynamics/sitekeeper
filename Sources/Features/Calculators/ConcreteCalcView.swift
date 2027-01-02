@@ -1,14 +1,38 @@
 import SwiftUI
 
 struct ConcreteCalcView: View {
-    @State private var length = "10"
-    @State private var width = "8"
+    @State private var length: String
+    @State private var width: String
     @State private var thickness = "12"
     @State private var waste = "5"
     @State private var gradeRawValue = ConcreteGrade.c25.rawValue
     @State private var resultModel: CalculationResult?
     @State private var didAttemptSubmit = false
+    @State private var measuredArea: Double?
+
+    private var areaNotice: String? {
+        measuredArea.map { String(format: AppLocalization.string("cad.area.source"), CalculatorFormatting.squareMeters($0)) }
+    }
+
     @FocusState private var isInputFocused: Bool
+
+    init(prefill: CADCalculatorPrefill? = nil) {
+        _measuredArea = State(initialValue: prefill?.areaSquareMeters.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+        if let l = prefill?.lengthMeters, let w = prefill?.widthMeters, l > 0, w > 0 {
+            _length = State(initialValue: NSDecimalNumber(value: l).stringValue)
+            _width = State(initialValue: NSDecimalNumber(value: w).stringValue)
+        } else if let area = prefill?.areaSquareMeters, area.isFinite, area > 0 {
+            let side = sqrt(area)
+            _length = State(initialValue: NSDecimalNumber(value: side).stringValue)
+            _width = State(initialValue: NSDecimalNumber(value: side).stringValue)
+        } else if let l = prefill?.lengthMeters, l > 0 {
+            _length = State(initialValue: NSDecimalNumber(value: l).stringValue)
+            _width = State(initialValue: "8")
+        } else {
+            _length = State(initialValue: "10")
+            _width = State(initialValue: "8")
+        }
+    }
 
     private var grade: ConcreteGrade {
         StringEnumFallback.value(gradeRawValue, default: ConcreteGrade.c25)
@@ -19,7 +43,7 @@ struct ConcreteCalcView: View {
             length,
             kind: .quantity,
             requirement: .requiredPositive,
-            min: 0.1,
+            min: measuredArea == nil ? 0.1 : 0,
             max: 10_000,
             rangeMessage: CalculatorCopy.concreteLengthRange
         )
@@ -30,7 +54,7 @@ struct ConcreteCalcView: View {
             width,
             kind: .quantity,
             requirement: .requiredPositive,
-            min: 0.1,
+            min: measuredArea == nil ? 0.1 : 0,
             max: 10_000,
             rangeMessage: CalculatorCopy.concreteLengthRange
         )
@@ -47,13 +71,9 @@ struct ConcreteCalcView: View {
         )
     }
 
-    private var wasteValidation: NumericInputFieldValidation {
-        InputValidator.validateField(
-            waste,
-            kind: .quantity,
-            requirement: .requiredNonNegative,
-            min: 0,
-            max: 40,
+    private var wasteRule: CalculatorNumericFieldRule {
+        CalculatorNumericFieldRule(
+            kind: .quantity, requirement: .requiredNonNegative, min: 0, max: 40,
             rangeMessage: CalculatorCopy.concreteWasteRange
         )
     }
@@ -61,6 +81,7 @@ struct ConcreteCalcView: View {
     var body: some View {
         CalculatorForm(title: CalculatorCopy.concreteTool, focus: $isInputFocused) {
             Section(CalculatorCopy.concreteDimensionSection) {
+                if let areaNotice { CalculatorInlineNotice(message: areaNotice) }
                 CalculatorInputField(
                     title: CalculatorCopy.concreteLength,
                     placeholder: "10",
@@ -69,7 +90,7 @@ struct ConcreteCalcView: View {
                     rule: CalculatorNumericFieldRule(
                         kind: .quantity,
                         requirement: .requiredPositive,
-                        min: 0.1,
+                        min: measuredArea == nil ? 0.1 : 0,
                         max: 10_000,
                         rangeMessage: CalculatorCopy.concreteLengthRange
                     ),
@@ -85,7 +106,7 @@ struct ConcreteCalcView: View {
                     rule: CalculatorNumericFieldRule(
                         kind: .quantity,
                         requirement: .requiredPositive,
-                        min: 0.1,
+                        min: measuredArea == nil ? 0.1 : 0,
                         max: 10_000,
                         rangeMessage: CalculatorCopy.concreteLengthRange
                     ),
@@ -114,13 +135,7 @@ struct ConcreteCalcView: View {
                     placeholder: "5",
                     unit: "%",
                     text: $waste,
-                    rule: CalculatorNumericFieldRule(
-                        kind: .quantity,
-                        requirement: .requiredNonNegative,
-                        min: 0,
-                        max: 40,
-                        rangeMessage: CalculatorCopy.concreteWasteRange
-                    ),
+                    rule: wasteRule,
                     showWhenEmpty: didAttemptSubmit,
                     focus: $isInputFocused
                 )
@@ -141,17 +156,22 @@ struct ConcreteCalcView: View {
                 CalculatorResultPanel(cardTitle: CalculatorCopy.concreteResultTitle, result: resultModel)
             }
         }
+        .onChange(of: [length, width]) { _, _ in measuredArea = nil }
+        .liveCalculator([measuredArea.map { String($0) } ?? "", length, width, thickness, waste, gradeRawValue], result: resultModel, focus: $isInputFocused, parameters: [
+            .raw(.concreteGrade, $gradeRawValue, ConcreteGrade.c25),
+            .number(.concreteWaste, $waste, "5", wasteRule)
+        ], calculate: calc)
     }
 
     private func calc() {
         guard let l = lengthValidation.doubleValue,
               let w = widthValidation.doubleValue,
               let t = thicknessValidation.doubleValue,
-              let ws = wasteValidation.doubleValue else {
+              let ws = wasteRule.validate(waste).doubleValue else {
             resultModel = nil
             return
         }
-        let net = l * w * t / 100
+        let net = (measuredArea ?? (l * w)) * t / 100
         let total = net * (1 + ws / 100)
         let cement = total * grade.cementKgPerM3
         let sand = total * grade.sandM3PerM3
@@ -171,26 +191,46 @@ struct ConcreteCalcView: View {
                 ),
                 CalculationResult.item(
                     CalculatorResultLabel.sand,
-                    CalculatorFormatting.cubicMeters(sand)
+                    CalculatorFormatting.materialVolumeText(sand)
                 ),
                 CalculationResult.item(
                     CalculatorResultLabel.gravel,
-                    CalculatorFormatting.cubicMeters(gravel)
+                    CalculatorFormatting.materialVolumeText(gravel)
                 ),
             ]
         )
+        populateDrafts(total: total, cement: cement, sand: sand, gravel: gravel)
+    }
+
+    private func populateDrafts(total: Double, cement: Double, sand: Double, gravel: Double) {
+        let cementBags = (cement / 50.0).rounded(.up)
+        resultModel?.structuredMaterialItems = [
+            CalculatorMaterialDraft(
+                name: CalculatorResultLabel.cement,
+                quantity: NumericInputSupport.quantity(String(format: "%.0f", cementBags)),
+                unit: calculatorLoc("袋")
+            ),
+            CalculatorMaterialDraft(
+                name: CalculatorResultLabel.sand,
+                quantity: CalculatorFormatting.materialVolume(sand).quantity,
+                unit: CalculatorFormatting.materialVolume(sand).unit
+            ),
+            CalculatorMaterialDraft(
+                name: CalculatorResultLabel.gravel,
+                quantity: CalculatorFormatting.materialVolume(gravel).quantity,
+                unit: CalculatorFormatting.materialVolume(gravel).unit
+            )
+        ]
         resultModel?.historyDraft = .init(
             tool: CalculatorCopy.concreteTool,
-            input: CalculatorHistoryCopy.concreteInput(
+            input: (areaNotice.map { $0 + "\n" } ?? "") + CalculatorHistoryCopy.concreteInput(
                 length: length,
                 width: width,
                 thickness: thickness,
+                waste: waste,
                 grade: grade.displayName
             ),
-            result: CalculatorHistoryCopy.volumeResult(
-                prefix: CalculatorResultLabel.netVolume,
-                value: net
-            )
+            result: CalculatorResultCopy.concreteHeadline(total: total)
         )
     }
 }

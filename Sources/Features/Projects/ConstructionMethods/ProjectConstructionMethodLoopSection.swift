@@ -71,7 +71,7 @@ struct ProjectConstructionMethodLoopSectionView: View {
                     Label(AppLocalization.string("一键生成待办、质检清单、交底资料"), systemImage: "bolt.fill")
                 }
                 .buttonStyle(.appProminent())
-                .disabled(selectedMethods.isEmpty)
+                .disabled(selectedMethods.isEmpty || !store.canEditBusinessData)
             }
         }
         .operationToast(notice: $operationNotice)
@@ -120,7 +120,7 @@ private extension ProjectConstructionMethodLoopSectionView {
     }
 
     var recommendedMethodRows: some View {
-        ForEach(recommendedMethods.prefix(12)) { method in
+        ForEach(recommendedMethods) { method in
             Button {
                 toggleMethodSelection(method.id)
             } label: {
@@ -210,6 +210,7 @@ private extension ProjectConstructionMethodLoopSectionView {
 
     @MainActor
     func generateLoopBundle() {
+        guard store.canEditBusinessData, store.projects.contains(where: { $0.id == project.id }) else { return }
         let methodsToGenerate = selectedMethods
         guard !methodsToGenerate.isEmpty else {
             operationNotice = .info(AppLocalization.string("请先选择至少一条工艺"))
@@ -221,28 +222,31 @@ private extension ProjectConstructionMethodLoopSectionView {
             stage: stage,
             project: project
         )
-        if !todos.isEmpty {
-            store.replaceSiteTodos(todos + store.siteTodos)
+        .filter { proposed in
+            !store.siteTodos.contains {
+                $0.projectId == proposed.projectId && $0.linkedConstructionMethodIDs == proposed.linkedConstructionMethodIDs &&
+                $0.title == proposed.title && $0.note == proposed.note
+            }
         }
 
         do {
-            let documents = try ProjectConstructionMethodLoopChecklistBuilder.makeGeneratedDocuments(
+            let newDocuments = try ProjectConstructionMethodLoopChecklistBuilder.makeGeneratedDocuments(
                 from: methodsToGenerate,
                 stage: stage,
                 project: project,
                 tradeFilter: tradeFilter,
-                allTradesToken: Self.allTradesToken
+                allTradesToken: Self.allTradesToken,
+                existingDocuments: store.projectDocuments
             )
-            if !documents.isEmpty {
-                store.appendProjectDocuments(documents)
-            }
+            if !todos.isEmpty { store.replaceSiteTodos(todos + store.siteTodos) }
+            if !newDocuments.isEmpty { store.appendProjectDocuments(newDocuments) }
             store.scheduleSave()
             AppHaptics.success()
             operationNotice = .info(
                 String(
                     format: AppLocalization.string("已生成 %1$lld 条待办、%2$lld 份资料"),
                     Int64(todos.count),
-                    Int64(documents.count)
+                    Int64(newDocuments.count)
                 )
             )
         } catch {

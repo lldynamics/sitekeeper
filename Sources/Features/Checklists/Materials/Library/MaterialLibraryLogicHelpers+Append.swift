@@ -22,15 +22,21 @@ extension MaterialLibraryLogicHelpers {
                 nextPendingDraftID: targetDraftID
             )
         }
+        let prices = contexts.map(unitPriceResolver)
+        guard prices.allSatisfy({ InputValidator.validate($0, kind: .amount, requirement: .optionalNonNegative).isValid }) else {
+            return .failure(message: AppLocalization.string("金额待核对"), nextPendingTargetMode: targetMode, nextPendingDraftID: targetDraftID)
+        }
         let validQuantity = NSDecimalNumber(decimal: quantity).stringValue
         let note = contexts.count == 1 ? noteText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        let draftItems = contexts.map { context in
+        let draftItems = zip(contexts, prices).map { context, price in
             MaterialSheetDraftItem(
                 name: context.name,
                 specification: context.specification,
                 unit: context.unit,
                 quantity: NumericInputSupport.quantity(validQuantity),
-                unitPrice: NumericInputSupport.money(unitPriceResolver(context).trimmingCharacters(in: .whitespacesAndNewlines)),
+                unitPrice: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(price, kind: .amount)),
+                brand: context.defaultBrand.isEmpty ? nil : context.defaultBrand,
+                source: context.source,
                 supplier: context.defaultSupplier,
                 note: note
             )
@@ -50,9 +56,9 @@ extension MaterialLibraryLogicHelpers {
     ) -> AppendComputationResult {
         var mutableDrafts = drafts
         guard let targetDraftID,
-              let draftIndex = mutableDrafts.firstIndex(where: { $0.id == targetDraftID }) else {
+              let draftIndex = mutableDrafts.firstIndex(where: { $0.id == targetDraftID && !$0.isArchived }) else {
             return .failure(
-                message: "未找到可用材料单，请切换到“新建材料单”后重试",
+                message: AppLocalization.string("未找到可用材料单，请切换到“新建材料单”后重试"),
                 nextPendingTargetMode: .create,
                 nextPendingDraftID: nil
             )

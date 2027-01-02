@@ -1,3 +1,4 @@
+import SitekeeperCalc
 import SwiftUI
 
 struct SlopeHeightCalcView: View {
@@ -93,7 +94,12 @@ struct SlopeHeightCalcView: View {
                 CalculatorResultPanel(cardTitle: calculatorLoc("坡度与高差"), result: resultModel)
             }
         }
-        .onChange(of: inputSnapshot) { _, _ in resultModel = nil }
+        .liveCalculator(inputSnapshot, result: resultModel, focus: $isInputFocused, parameters: [
+            .flag(.slopeMode, $calculatesHeight, true),
+            .unit(.slopeDistanceUnit, $distanceUnit, .meters),
+            .unit(.slopeHeightUnit, $heightUnit, .millimeters),
+            .unit(.slopeUnit, $slopeUnit, .percent)
+        ], calculate: calculate)
     }
 
     private func calculate() {

@@ -5,9 +5,12 @@ struct QuickNoteFilePreviewController: View {
     let url: URL
 
     var body: some View {
-        if AppFilePreviewRoute.route(for: url) == .pdf {
+        switch AppFilePreviewRoute.route(for: url) {
+        case .pdf:
             AppPDFDocumentView(url: url)
-        } else {
+        case .cad:
+            AppCADDocumentView(url: url)
+        case .quickLook:
             QuickNoteQuickLookController(url: url)
         }
     }

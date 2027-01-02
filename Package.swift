@@ -1,22 +1,13 @@
 // swift-tools-version: 6.0
-import Foundation
 import PackageDescription
 
-// A host-only validation package. The iOS app continues compiling these same
-// complete files through project.yml; no production code is copied or rewritten.
-let calculationSources = ["EngineeringCalculations.swift", "CalculationValidator.swift", "SlopeHeightCalculation.swift"]
-let existingUnitTests = ["UnitConverterTests.swift"]
-
-func otherEntries(in directory: String, keeping names: [String]) throws -> [String] {
-    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    return try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(directory).path)
-        .filter { !names.contains($0) }
-        .sorted()
-}
+// The app and the host contracts exercise the same production libraries.
+let calculations = Target.Dependency.product(name: "SitekeeperCalc", package: "Core")
 
 let package = Package(
     name: "SitekeeperCalculationValidation",
     platforms: [.macOS(.v14)],
+    dependencies: [.package(path: "Sources/Shared/Core")],
     targets: [
         .target(
             name: "ThumbnailCacheCore",
@@ -24,31 +15,26 @@ let package = Package(
         ),
         .target(
             name: "BackupWorkflowCore",
-            path: "Sources/Features/Profile/Backups",
-            exclude: try otherEntries(in: "Sources/Features/Profile/Backups", keeping: ["BackupImportWorkflow.swift"]),
-            sources: ["BackupImportWorkflow.swift"]
+            path: "Sources/Features/Profile/Backups/Workflow"
         ),
-        .target(
-            name: "sitekeeper",
-            path: "Sources/Shared/Helpers",
-            exclude: try otherEntries(in: "Sources/Shared/Helpers", keeping: calculationSources),
-            sources: calculationSources
+        .testTarget(
+            name: "WidgetModelContractTests",
+            dependencies: [.product(name: "SitekeeperModel", package: "Core")],
+            path: "HostTests/WidgetModel"
         ),
         .testTarget(
             name: "ExistingUnitConverterTests",
-            dependencies: ["sitekeeper"],
-            path: "Tests",
-            exclude: try otherEntries(in: "Tests", keeping: existingUnitTests),
-            sources: existingUnitTests
+            dependencies: [calculations],
+            path: "Tests/UnitConversion"
         ),
         .testTarget(
             name: "UnitConversionContractTests",
-            dependencies: ["sitekeeper"],
+            dependencies: [calculations],
             path: "HostTests/UnitConversion"
         ),
         .testTarget(
             name: "SlopeHeightContractTests",
-            dependencies: ["sitekeeper"],
+            dependencies: [calculations],
             path: "HostTests/SlopeHeight"
         ),
         .testTarget(

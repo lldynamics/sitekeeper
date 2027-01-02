@@ -67,7 +67,7 @@ struct DataManagementSecondaryFlowShortcutGrid: View {
                     Image(systemName: card.icon)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(card.tone.tint)
-                        .frame(width: 20, height: 20)
+                        .frame(minWidth: 20, minHeight: 20)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(card.title)
                             .font(.caption.weight(.semibold))
@@ -96,7 +96,7 @@ struct DataManagementSecondaryFlowShortcutGrid: View {
                 Image(systemName: card.icon)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(card.tone.tint)
-                    .frame(width: 16, height: 16)
+                    .frame(minWidth: 16, minHeight: 16)
                 Text(card.title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)

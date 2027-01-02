@@ -3,14 +3,17 @@
 # SITEKEEPER_SEARCH_BACKEND=grep also exercises the stock macOS fallback in CI.
 policy_search() {
   local backend="${SITEKEEPER_SEARCH_BACKEND:-auto}"
-  if [[ "$backend" != grep ]] && command -v rg >/dev/null 2>&1; then
+  local manifest="${SCRIPT_INPUT_FILE_LIST_0:-}"
+  if [[ -z "$manifest" && "$backend" != grep ]] && command -v rg >/dev/null 2>&1; then
     local rg_status
-    if rg "$@"; then return 0; else rg_status=$?; fi
+    # Inspect the declared source trees, independently of local Git exclusions.
+    # The Xcode script sandbox does not grant access to repository metadata.
+    if rg --no-config --no-ignore "$@"; then return 0; else rg_status=$?; fi
     if [[ "$rg_status" -gt 1 ]]; then echo '[policy-search] rg failed'; fi
     return "$rg_status"
   fi
 
-  local glob='' explicit_pattern=0 arg path status listing matcher=-E
+  local glob='' explicit_pattern=0 arg path status listing matcher=-E entry found
   local -a options=(-H) patterns=() roots=() files=()
   while [[ $# -gt 0 ]]; do
     arg="$1"
@@ -34,6 +37,28 @@ policy_search() {
   for path in "${roots[@]}"; do
     if [[ -f "$path" ]]; then
       files+=("$path")
+    elif [[ -d "$path" && -n "$manifest" ]]; then
+      # Xcode grants access to the declared files, not to vacated directories
+      # left by moves. Preflight verifies the list and scans the live tree too.
+      if [[ -z "${SRCROOT:-}" || ! -r "$manifest" ]]; then
+        echo '[policy-search] missing Xcode input list or source root'
+        return 2
+      fi
+      found=0
+      while IFS= read -r entry || [[ -n "$entry" ]]; do
+        [[ "$entry" == "$SRCROOT/$path/"* ]] || continue
+        [[ -z "$glob" || "${entry##*/}" == $glob ]] || continue
+        if [[ ! -f "$entry" ]]; then
+          echo "[policy-search] missing declared input: $entry"
+          return 2
+        fi
+        files+=("${entry#"$SRCROOT/"}")
+        found=1
+      done < "$manifest"
+      if [[ "$found" == 0 ]]; then
+        echo "[policy-search] no declared inputs for $path"
+        return 2
+      fi
     elif [[ -d "$path" ]]; then
       listing="$(mktemp "${TMPDIR:-/tmp}/sitekeeper-search.XXXXXX")" || { echo '[policy-search] cannot create file list'; return 2; }
       if ! find "$path" -type f -name "${glob:-*}" -print0 > "$listing"; then
@@ -63,4 +88,14 @@ policy_search() {
     if [[ "$status" -gt 1 ]]; then echo '[policy-search] grep failed'; fi
     return "$status"
   fi
+}
+
+# A clean no-match (1) is distinct from an unreadable input or broken matcher.
+policy_matches() {
+  local status
+  policy_search "$@" && return 0
+  status=$?
+  if [[ "$status" -eq 1 ]]; then return 0; fi
+  echo "[policy-search] failed with status $status" >&2
+  return "$status"
 }

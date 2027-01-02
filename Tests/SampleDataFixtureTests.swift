@@ -5,6 +5,7 @@ import PDFKit
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct SampleDataFixtureTests {
     @Test func syntheticFixtureIsDeterministicAndRoundTrips() throws {
         let encoder = JSONEncoder()

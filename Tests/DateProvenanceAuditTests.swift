@@ -177,6 +177,65 @@ struct DateProvenanceAuditTests {
         #expect(try audit(in: url).map(\.provenance) == loaded.legacyDateProvenance)
     }
 
+    @Test func cancellationAfterInlineCommitKeepsDeletionRevisionAndPreviousCopy() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("sitekeeper.json")
+        let before = try JSONEncoder().encode(legacySnapshot())
+        try before.write(to: url)
+        let actor = DataStorePersistenceActor(storeURL: url, writeDateProvenance: { data, target in
+            try BackupArchiveSecurity.writeProtectedAtomically(data, to: target)
+            withUnsafeCurrentTask { $0?.cancel() }
+        })
+        let original = try #require(try await actor.loadSnapshot())
+        var deleted = original
+        deleted.projects = []
+        let write = Task { [deleted] in
+            try await actor.persist(snapshot: deleted, versions: [:], epoch: 1, revision: 2)
+        }
+        #expect(try await write.value)
+        #expect(write.isCancelled)
+        #expect(try await actor.persist(snapshot: original, epoch: 1, revision: 1) == false)
+        let inline = try JSONDecoder().decode(BackupSnapshot.self, from: Data(contentsOf: url))
+        #expect(inline.projects.isEmpty)
+        #expect(!inline.legacyDateProvenance.isEmpty)
+        #expect(inline.legacyDateProvenance == original.legacyDateProvenance)
+        #expect(try Data(contentsOf: url.appendingPathExtension("prev")) == before)
+        let restarted = DataStorePersistenceActor(storeURL: url)
+        let loaded = try #require(try await restarted.loadSnapshot())
+        #expect(loaded.projects.isEmpty)
+        try await restarted.persist(snapshot: loaded)
+        #expect(try JSONDecoder().decode(BackupSnapshot.self, from: Data(contentsOf: url)).legacyDateProvenance.isEmpty)
+    }
+
+    @Test func compactionFailureCannotHideDamageToInlineCommitOrFailedInitialWrite() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("sitekeeper.json")
+        let before = try JSONEncoder().encode(legacySnapshot())
+        try before.write(to: url)
+        let blocked = DataStorePersistenceActor(storeURL: url, writeMigrationBackup: { _, _ in
+            throw CocoaError(.fileWriteOutOfSpace)
+        })
+        let original = try #require(try await blocked.loadSnapshot())
+        await #expect(throws: CocoaError.self) {
+            _ = try await blocked.persist(snapshot: original, epoch: 1, revision: 1)
+        }
+        #expect(try Data(contentsOf: url) == before)
+        #expect(!FileManager.default.fileExists(atPath: DateProvenanceAuditFile.fileURL(forStore: url).path))
+        let damaged = Data("changed externally".utf8)
+        let actor = DataStorePersistenceActor(storeURL: url, writeDateProvenance: { data, target in
+            try BackupArchiveSecurity.writeProtectedAtomically(data, to: target)
+            try damaged.write(to: url, options: .atomic)
+            withUnsafeCurrentTask { $0?.cancel() }
+        })
+        _ = try await actor.loadSnapshot()
+        let write = Task { try await actor.persist(snapshot: original, epoch: 1, revision: 2) }
+        await #expect(throws: CancellationError.self) { _ = try await write.value }
+        #expect(try Data(contentsOf: url) == damaged)
+        #expect(try Data(contentsOf: url.appendingPathExtension("prev")) == before)
+    }
+
     @Test func restoreAddsToTheAuditUntilTheNextOrdinarySaveReplacesIt() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

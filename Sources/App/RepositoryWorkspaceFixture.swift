@@ -37,6 +37,13 @@ enum RepositoryWorkspaceFixture {
         prepareQuotes(store: store, projects: projects)
         prepareLabor(store: store, projects: projects)
         prepareContacts(store: store, projects: projects)
+        if ProcessInfo.processInfo.environment["UITEST_DUO_REMINDERS"] == "1" {
+            // Exercise the real health scan without deleting any attachment.
+            let missing = QuickNoteAttachmentStorage.makeFileName(extension: "pdf")
+            store.appendQuickNote(QuickNote(content: "Missing attachment fixture", projectId: projects[0].id, attachments: [
+                QuickNoteAttachment(kind: .file, fileName: missing, originalName: "Missing.pdf")
+            ]))
+        }
         do { try await store.flushSaveOrThrow() } catch { assertionFailure("Repository UI fixture: \(error)") }
     }
     private static func prepareContacts(store: DataStore, projects: [Project]) {

@@ -1,5 +1,5 @@
 import Testing
-@testable import sitekeeper
+import SitekeeperCalc
 
 // Preserve CalculationCoreTests' unit-conversion contracts. The original iOS
 // tests remain in place; this suite adds host coverage without the App host.

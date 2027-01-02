@@ -1,5 +1,13 @@
 import SwiftUI
 
+private final class RepositoryPreparedExport: Identifiable {
+    let fileURL: URL
+
+    init(_ fileURL: URL) { self.fileURL = fileURL }
+
+    deinit { ExportFileURLPreparer.cleanup(fileURL: fileURL) }
+}
+
 struct RepositoryWorkspaceLauncher: View {
     @Environment(DataStore.self) private var store
     @State private var entries: [RepositoryWorkspaceEntry] = []
@@ -9,8 +17,8 @@ struct RepositoryWorkspaceLauncher: View {
     @State private var errorMessage: String?
     @State private var pendingDeletion: RepositoryWorkspaceEntry?
     @State private var showDeleteConfirmation = false
-    @State private var exportFileURL: URL?
-    @State private var showExporter = false
+    @State private var exportRequest: RepositoryWorkspaceEntry?
+    @State private var preparedExport: RepositoryPreparedExport?
     @State private var exportSummary = ""
     private let catalog = RepositoryWorkspaceCatalog()
 
@@ -25,8 +33,15 @@ struct RepositoryWorkspaceLauncher: View {
                     .disabled(isBusy || store.loadState != .ready || store.isApplyingBackup)
             }
             Section(AppLocalization.string("继续使用已有副本")) {
-                ForEach(entries) { entry in
+                ForEach(entries.filter { $0.phase == .ready }) { entry in
                     entryRow(entry)
+                }
+            }
+            if entries.contains(where: { $0.phase != .ready }) {
+                Section(AppLocalization.string("管理试用副本")) {
+                    ForEach(entries.filter { $0.phase != .ready }) { entry in
+                        entryRow(entry)
+                    }
                 }
             }
             if isBusy { ProgressView().accessibilityLabel(AppLocalization.string("正在准备副本")) }
@@ -35,14 +50,17 @@ struct RepositoryWorkspaceLauncher: View {
         }
         .navigationTitle(AppLocalization.string("项目与日志试用副本"))
         .task { await refresh() }
+        .task(id: exportRequest?.id) {
+            if let exportRequest { await export(exportRequest) }
+        }
         .refreshable { await refresh() }
         .fullScreenCover(isPresented: Binding(get: { session != nil }, set: { if !$0 { closeSession() } })) {
             if let session { RepositoryWorkspaceView(session: session) }
         }
-        .sheet(isPresented: $showExporter, onDismiss: cleanupExport) {
-            AppPreparedFileExporterSheet(fileURL: exportFileURL) { result in
+        .sheet(item: $preparedExport) { file in
+            AppPreparedFileExporterSheet(fileURL: file.fileURL) { result in
                 if case .failure(let error) = result { errorMessage = error.localizedDescription }
-                showExporter = false
+                preparedExport = nil
             }
         }
         .alert(AppLocalization.string("删除试用副本"), isPresented: $showDeleteConfirmation, presenting: pendingDeletion) { entry in
@@ -62,12 +80,19 @@ struct RepositoryWorkspaceLauncher: View {
                     Text(String(entry.id.uuidString.prefix(8))).font(.caption).foregroundStyle(.secondary)
                     Text(ByteCountFormatter.string(fromByteCount: entry.byteCount, countStyle: .file))
                         .font(.caption).foregroundStyle(.secondary)
+                    if entry.phase != .ready {
+                        Text(AppLocalization.string("此副本不可用，原件与现有文件已保留。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .disabled(entry.phase != .ready)
             .accessibilityIdentifier("repository-workspace-open-\(entry.id)")
             Menu {
-                Button(AppLocalization.string("导出副本备份"), systemImage: "square.and.arrow.up") { Task { await export(entry) } }
+                if entry.phase == .ready {
+                    Button(AppLocalization.string("导出副本备份"), systemImage: "square.and.arrow.up") { exportRequest = entry }
+                }
                 Button(AppLocalization.string("删除试用副本"), systemImage: "trash", role: .destructive) {
                     pendingDeletion = entry
                     showDeleteConfirmation = true
@@ -84,24 +109,23 @@ struct RepositoryWorkspaceLauncher: View {
     }
 
     private func export(_ entry: RepositoryWorkspaceEntry) async {
+        defer { exportRequest = nil }
         guard !isBusy else { return }
         isBusy = true
         errorMessage = nil
-        cleanupExport()
+        exportSummary = ""
         defer { isBusy = false }
         do {
             let outcome = try await store.withBackupExport {
                 try await RepositoryWorkspaceExport.prepare(entry, catalog: catalog)
             }
-            exportFileURL = outcome.preparedFileURL
+            let file = RepositoryPreparedExport(outcome.preparedFileURL)
+            try Task.checkCancellation()
+            preparedExport = file
             exportSummary = outcome.summary
-            showExporter = true
-        } catch { errorMessage = RepositoryUserMessage.describe(error) }
-    }
-
-    private func cleanupExport() {
-        if let exportFileURL { ExportFileURLPreparer.cleanup(fileURL: exportFileURL) }
-        exportFileURL = nil
+        } catch {
+            if !Task.isCancelled { errorMessage = RepositoryUserMessage.describe(error) }
+        }
     }
 
     private func delete(_ entry: RepositoryWorkspaceEntry) async {
@@ -117,7 +141,7 @@ struct RepositoryWorkspaceLauncher: View {
     }
 
     private func refresh() async {
-        do { entries = try await catalog.entries(beside: store.storeURL) } catch { errorMessage = RepositoryUserMessage.describe(error) }
+        do { entries = try await catalog.entries(beside: store.storeURL, includingUnavailable: true) } catch { errorMessage = RepositoryUserMessage.describe(error) }
     }
 
     private func closeSession() {
@@ -166,6 +190,9 @@ struct RepositoryWorkspaceLauncher: View {
             }
             await refresh()
             present(try await catalog.open(entry))
-        } catch { errorMessage = RepositoryUserMessage.describe(error) }
+        } catch {
+            errorMessage = RepositoryUserMessage.describe(error)
+            await refresh()
+        }
     }
 }

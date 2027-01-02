@@ -12,6 +12,9 @@ struct WatermarkCameraCaptureView: View {
     let onCapture: @MainActor @Sendable ([UIImage], Date) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @Environment(AppLockCoordinator.self) private var appLock
+    @Environment(DataStore.self) private var store
     @StateObject private var camera = WatermarkCameraSession()
     @State private var isCapturing = false
     @State private var captureError = ""
@@ -88,10 +91,14 @@ struct WatermarkCameraCaptureView: View {
         .onAppear {
             isVisible = true
             flashMode = flashEnabled ? .on : .off
-            startCamera()
+            updateCameraAccess()
         }
+        .onChange(of: phase) { _, _ in updateCameraAccess() }
+        .onChange(of: appLock.blocksContent) { _, _ in updateCameraAccess() }
+        .onChange(of: store.canEditBusinessData) { _, _ in updateCameraAccess() }
         .onDisappear {
             isVisible = false
+            isCapturing = false
             appearanceID = UUID()
             camera.stop()
         }
@@ -157,8 +164,9 @@ struct WatermarkCameraCaptureView: View {
             }
             HStack(spacing: 8) {
                 Image(systemName: "sun.max")
-                Slider(value: $exposureBias, in: -2...2) { _ in
-                    camera.focus(at: focusPoint, exposureBias: exposureBias)
+                Slider(value: $exposureBias, in: -2...2)
+                .onChange(of: exposureBias) { _, value in
+                    camera.focus(at: focusPoint, exposureBias: value)
                 }
                 .accessibilityLabel(AppLocalization.string("曝光补偿"))
                 .accessibilityValue(String(format: "%+.1f", exposureBias))
@@ -202,8 +210,27 @@ struct WatermarkCameraCaptureView: View {
         default: return AppLocalization.string("关")
         }
     }
+}
+
+extension WatermarkCameraCaptureView {
+    private var canOperateCamera: Bool {
+        isVisible && phase == .active && store.canEditBusinessData && !appLock.blocksContent && WatermarkCameraAccess.isAuthorized
+    }
+
+    private func updateCameraAccess() {
+        guard isVisible else { return }
+        if canOperateCamera {
+            startCamera()
+        } else {
+            camera.stop()
+            if phase == .background || appLock.isLocked || !store.canEditBusinessData || !WatermarkCameraAccess.isAuthorized {
+                dismiss()
+            }
+        }
+    }
 
     private func startCamera() {
+        guard canOperateCamera else { return }
         let currentAppearance = appearanceID
         camera.start { message in
             guard isVisible, appearanceID == currentAppearance else { return }
@@ -215,18 +242,22 @@ struct WatermarkCameraCaptureView: View {
     }
 
     private func capture() {
-        guard !isCapturing else { return }
+        guard canOperateCamera, !isCapturing else { return }
         isCapturing = true
         let currentAppearance = appearanceID
         camera.capture(count: burstCount, flashMode: flashMode) { images, capturedAt, errorMessage in
-            guard isVisible, appearanceID == currentAppearance else { return }
-            isCapturing = false
-            // A later burst member can fail; completed photos must still enter the draft immediately.
+            if appearanceID == currentAppearance {
+                isCapturing = false
+            }
+            // A later burst member or dismissal can interrupt the batch; completed photos must still enter the draft.
             if !images.isEmpty {
-                totalCaptured += images.count
-                recentThumbnail = images.last?.preparingThumbnail(of: CGSize(width: 120, height: 160))
+                if isVisible, appearanceID == currentAppearance {
+                    totalCaptured += images.count
+                    recentThumbnail = images.last?.preparingThumbnail(of: CGSize(width: 120, height: 160))
+                }
                 onCapture(images, capturedAt)
             }
+            guard isVisible, appearanceID == currentAppearance else { return }
             if let errorMessage {
                 captureError = images.isEmpty ? errorMessage : String(format: AppLocalization.string("已保留 %lld 张照片。%@"), Int64(images.count), errorMessage)
                 showError = true

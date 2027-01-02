@@ -38,7 +38,7 @@ def load_summary(result_bundle: str) -> object:
         raise ResultValidationError(f"xcresulttool returned invalid JSON: {error}") from error
 
 
-def validate_summary(summary: object) -> None:
+def validate_summary(summary: object, *, full_suite: bool = False) -> None:
     if not isinstance(summary, dict):
         raise ResultValidationError("test summary must be a JSON object")
 
@@ -63,9 +63,11 @@ def validate_summary(summary: object) -> None:
         errors.append(f"test result is {summary['result']!r}, expected 'Passed'")
     if summary["failedTests"] or summary["testFailures"]:
         errors.append("test summary contains failures")
-    if summary["skippedTests"] or summary["expectedFailures"]:
+    # Full preflight includes device-specific XCTSkipUnless cases. Every selected
+    # smoke and integration case must still execute, including on iPad.
+    if (summary["skippedTests"] and not full_suite) or summary["expectedFailures"]:
         errors.append("all selected tests must execute and pass without expected failures")
-    if summary["totalTestCount"] != summary["passedTests"]:
+    if summary["totalTestCount"] != summary["passedTests"] + summary["skippedTests"]:
         errors.append("not all selected tests passed")
     if summary["totalTestCount"] == 0 or summary["passedTests"] == 0:
         errors.append("no UI tests passed")
@@ -83,15 +85,16 @@ def validate_summary(summary: object) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--result-bundle", required=True, help="Path to the UI test .xcresult bundle")
+    parser.add_argument("--full-suite", action="store_true", help="Report device-specific skips in the unfiltered suite")
     arguments = parser.parse_args(argv)
     try:
         summary = load_summary(arguments.result_bundle)
-        validate_summary(summary)
+        validate_summary(summary, full_suite=arguments.full_suite)
     except ResultValidationError as error:
         print(f"[ui-test-results] FAIL: {error}", file=sys.stderr)
         print(f"Result bundle: {arguments.result_bundle}", file=sys.stderr)
         return 1
-    print(f"[ui-test-results] PASS: {summary['passedTests']} tests passed; no runtime warnings.")
+    print(f"[ui-test-results] PASS: {summary['passedTests']} tests passed, {summary['skippedTests']} skipped; no runtime warnings.")
     return 0
 
 

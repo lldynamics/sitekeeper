@@ -49,6 +49,7 @@ extension QuotationView {
     }
 
     func appendQuote(from material: MaterialItem) {
+        guard store.canEditBusinessData else { return }
         store.appendQuoteItem(MaterialQuoteGenerator.makeQuoteItem(from: material, mode: .leaveUnpriced))
         store.scheduleSave()
     }
@@ -56,6 +57,7 @@ extension QuotationView {
     func openAdd() {
         editingId = nil
         formName = ""
+        formSectionName = ""
         formUnit = AppLocalization.string("项")
         formPrice = ""
         formQty = ""
@@ -66,13 +68,14 @@ extension QuotationView {
         formStatus = .draft
         formCustomerConfirmedDate = .empty
         formContractAmount = ""
-        formProjectId = nil
+        formProjectId = projectFilter ?? store.currentEntryProjectID
         activeSheet = .edit
     }
 
     func openEdit(_ item: QuoteItem) {
         editingId = item.id
         formName = item.name
+        formSectionName = item.sectionName
         formUnit = item.unit
         formPrice = item.unitPrice.wireText
         formQty = item.quantity.wireText
@@ -100,7 +103,8 @@ extension QuotationView {
     }
 
     func saveItem() {
-        guard canSaveQuoteForm else { return }
+        guard !isSavingQuote, canSaveQuoteForm, store.canEditBusinessData else { return }
+        let editing = editingId != nil
         let newItem = QuoteItem(
             id: editingId ?? UUID(),
             name: formName,
@@ -114,23 +118,39 @@ extension QuotationView {
             status: formStatus,
             customerConfirmedDate: formCustomerConfirmedDate,
             contractAmount: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(formContractAmount, kind: .amount)),
-            projectId: formProjectId
+            projectId: formProjectId,
+            sectionName: formSectionName.trimmingCharacters(in: .whitespacesAndNewlines)
         )
-        if editingId != nil, store.updateQuoteItem(newItem) {
-        } else {
-            store.appendQuoteItem(newItem)
+        isSavingQuote = true
+        Task { @MainActor in
+            defer { isSavingQuote = false }
+            do {
+                try await store.commitQuoteForm(newItem, editing: editing)
+                operationNotice = .info(editing ? AppLocalization.string("已更新报价") : AppLocalization.string("已新增报价"))
+                activeSheet = nil
+            } catch {
+                quoteEditError = error.localizedDescription
+            }
         }
-        store.scheduleSave()
-        operationNotice = .info(editingId == nil ? AppLocalization.string("已新增报价") : AppLocalization.string("已更新报价"))
     }
 
     func applyQuotationTemplate(_ template: ProjectTemplate) {
-        guard let line = template.content
-            .split(separator: "\n")
-            .map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty }) else { return }
-        let parsed = NumericInputSupport.parseQuotationTemplateLine(line, defaultPrice: "0")
-        formName = parsed.name.isEmpty ? template.name : parsed.name
+        guard store.canEditBusinessData,
+              discountRateIsWithinBounds(formDiscount),
+              InputValidator.validate(formDiscount, kind: .discountRate, requirement: .requiredNonNegative).isValid,
+              InputValidator.validate(formTax, kind: .taxRate, requirement: .requiredNonNegative).isValid else { return }
+        let lines = QuotationTemplatePolicy.lines(template.content, editing: editingId != nil)
+        guard !lines.isEmpty else { return }
+        if lines.count == 1, let line = lines.first {
+            applySingleTemplateLine(line, fallbackName: template.name)
+            return
+        }
+        importTemplateRows(lines, template: template)
+    }
+
+    private func applySingleTemplateLine(_ line: String, fallbackName: String) {
+        let parsed = NumericInputSupport.parseQuotationTemplateLine(line, defaultPrice: "")
+        formName = parsed.name.isEmpty ? fallbackName : parsed.name
         formPrice = parsed.price
         if let parsedUnit = parsed.unit, !parsedUnit.isEmpty {
             formUnit = parsedUnit
@@ -140,7 +160,45 @@ extension QuotationView {
         if formNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { formNotes = AppLocalization.string("模板导入") }
     }
 
+    private func importTemplateRows(_ lines: [String], template: ProjectTemplate) {
+        let defaultUnit = AppLocalization.string("项")
+        let importNote = formNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? AppLocalization.string("模板导入")
+            : formNotes
+        let trimmedVersion = formVersionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = trimmedVersion.isEmpty ? "V1" : trimmedVersion
+        let rows = lines.map { NumericInputSupport.parseQuotationTemplateLine($0, defaultPrice: "") }
+        guard rows.allSatisfy({
+            InputValidator.validate($0.price, kind: .amount, requirement: .requiredNonNegative).isValid
+        }) else {
+            quoteEditError = AppLocalization.string("金额待核对")
+            return
+        }
+        for parsed in rows {
+            let name = parsed.name.isEmpty ? template.name : parsed.name
+            let unit = (parsed.unit?.isEmpty == false) ? (parsed.unit ?? defaultUnit) : defaultUnit
+            store.appendQuoteItem(QuoteItem(
+                name: name,
+                unitPrice: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(parsed.price, kind: .amount)),
+                quantity: NumericInputSupport.quantity("1"),
+                unit: unit,
+                notes: importNote,
+                taxRate: NumericInputSupport.quantity(NumericInputSupport.normalizedStorageText(formTax, kind: .taxRate)),
+                discountRate: NumericInputSupport.quantity(NumericInputSupport.normalizedStorageText(formDiscount, kind: .discountRate)),
+                versionName: version,
+                status: formStatus,
+                customerConfirmedDate: formCustomerConfirmedDate,
+                contractAmount: .empty,
+                projectId: formProjectId
+            ))
+        }
+        store.scheduleSave()
+        activeSheet = nil
+        operationNotice = .info(String(format: AppLocalization.string("已按模板导入 %lld 条报价"), Int64(lines.count)))
+    }
+
     func generateQuoteItems() {
+        guard canGenerateQuoteForm, store.canEditBusinessData else { return }
         let materials = store.materialItems.filter { $0.projectId == generateProjectId }
         let labor = store.laborRecords.filter { $0.projectId == generateProjectId }
         guard materials.isEmpty || materialQuotePriceMode != nil else { return }
@@ -165,7 +223,7 @@ extension QuotationView {
         for record in labor {
             guard let quote = LaborQuoteGenerator.makeQuoteItem(
                 from: record,
-                defaultRate: NumericInputSupport.money(defaultLaborRate),
+                defaultRate: record.workloadUnit == .workday ? NumericInputSupport.money(defaultLaborRate) : .empty,
                 taxRate: NumericInputSupport.quantity(generateTax),
                 discountRate: NumericInputSupport.quantity(generateDiscount)
             ) else { continue }
@@ -175,9 +233,7 @@ extension QuotationView {
         operationNotice = .info(AppLocalization.string("已从材料/人工生成报价"))
     }
 
-    func exportQuotationPDF() {
-        let meta = quotationDocumentMeta()
-        let data = ReportBuilder.makeQuotationPDF(title: AppLocalization.string("报价单"), items: filtered, projects: store.projects, meta: meta)
+    func exportQuotationPDF(_ data: Data) {
         exportPayload = ExportPayload(data: data, contentType: .pdf, defaultFilename: AppLocalization.string("报价单.pdf"))
         AppHaptics.impact(.light)
         showExporter = true
@@ -197,14 +253,15 @@ extension QuotationView {
             customerName: quoteCustomerName.isEmpty ? AppLocalization.string("未填写") : quoteCustomerName,
             projectAddress: quoteProjectAddress.isEmpty ? AppLocalization.string("未填写") : quoteProjectAddress,
             validUntil: validUntil,
-            signerName: quoteSignerName.isEmpty ? AppLocalization.string("项目负责人") : quoteSignerName
+            signerName: quoteSignerName.isEmpty ? AppLocalization.string("项目负责人") : quoteSignerName,
+            termsText: quoteTermsTemplate,
+            bankAccountInfo: quoteBankAccountInfo
         )
     }
 
     func openQuotationExportSheet() {
-        if let project = singleProjectInFiltered() {
-            quoteProjectAddress = project.location
-        }
+        let scopes = QuotationExportScope.choices(filtered)
+        selectExportScope(scopes.count == 1 ? scopes.first : nil)
         if quoteSignerName.isEmpty {
             quoteSignerName = AppLocalization.string("项目负责人")
         }
@@ -240,7 +297,7 @@ extension QuotationView {
     }
 
     @discardableResult
-    func applyContractWritePlan(versionName: String) -> Bool {
+    func applyContractWritePlan(versionName: String) async -> Bool {
         guard let projectId = projectFilter,
               let projectIndex = store.projects.firstIndex(where: { $0.id == projectId }) else { return false }
         guard let currentPlan = QuotationContractWritePlanner.makePlan(
@@ -259,10 +316,12 @@ extension QuotationView {
             return false
         }
         guard currentPlan.canApply else { return false }
-        var project = store.projects[projectIndex]
-        project.contractAmount = currentPlan.newAmount
-        guard store.updateProject(project) else { return false }
-        store.scheduleSave()
+        do {
+            try await ProjectBusinessQuoteSelectionService.writeContract(currentPlan, store: store)
+        } catch {
+            contractWriteRefreshMessage = error.localizedDescription
+            return false
+        }
         operationNotice = .info(AppLocalization.string("已同步到项目合同金额"))
         contractWritePlan = nil
         contractWriteRefreshMessage = ""
@@ -270,6 +329,7 @@ extension QuotationView {
     }
 
     func deleteQuotesWithUndo(ids: [UUID]) {
+        guard store.canEditBusinessData else { return }
         let idSet = Set(ids)
         guard !idSet.isEmpty else { return }
 

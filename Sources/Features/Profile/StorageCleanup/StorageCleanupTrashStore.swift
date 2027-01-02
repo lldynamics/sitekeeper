@@ -1,95 +1,5 @@
 import Foundation
-
-struct StorageCleanupTrashBatch: Identifiable, Codable, Sendable {
-    let id: UUID
-    let summary: String
-    let createdAt: Date
-    let expiresAt: Date
-    let snapshot: StorageCleanupUndoSnapshot
-    let files: [StorageCleanupTrashFile]
-
-    var fileCount: Int { files.count }
-}
-
-struct StorageCleanupTrashFile: Identifiable, Codable, Sendable {
-    let id: UUID
-    let kind: StorageCleanupTrashFileKind
-    let originalFileName: String
-    let trashedFileName: String
-}
-
-enum StorageCleanupTrashFileKind: String, Codable, Sendable {
-    case photoOriginal
-    case photoThumbnail
-    case drawing
-    case quickNoteAttachment
-    case projectDocument
-
-    func validatedOriginalURL(for fileName: String) throws -> URL {
-        switch self {
-        case .photoOriginal: try PhotoStorage.validatedFileURL(for: fileName)
-        case .photoThumbnail: try PhotoStorage.validatedThumbnailFileURL(for: fileName)
-        case .drawing: try DrawingStorage.validatedFileURL(for: fileName)
-        case .quickNoteAttachment: try QuickNoteAttachmentStorage.validatedFileURL(for: fileName)
-        case .projectDocument: try ProjectDocumentStorage.validatedFileURL(for: fileName)
-        }
-    }
-
-    func originalURL(for fileName: String) -> URL {
-        switch self {
-        case .photoOriginal:
-            return PhotoStorage.fileURL(for: fileName)
-        case .photoThumbnail:
-            return PhotoStorage.thumbnailStorageURL(for: fileName)
-        case .drawing:
-            return DrawingStorage.fileURL(for: fileName)
-        case .quickNoteAttachment:
-            return QuickNoteAttachmentStorage.fileURL(for: fileName)
-        case .projectDocument:
-            return ProjectDocumentStorage.fileURL(for: fileName)
-        }
-    }
-
-    func invalidateCache(for fileName: String) {
-        switch self {
-        case .photoOriginal, .photoThumbnail:
-            PhotoCache.shared.invalidate(fileName: fileName)
-        case .quickNoteAttachment:
-            StorageThumbnailCache.invalidate(resourceURL: originalURL(for: fileName))
-        case .drawing, .projectDocument:
-            break
-        }
-    }
-}
-
-enum StorageCleanupTrashError: LocalizedError {
-    case rootUnavailable
-    case manifestWriteFailed
-    case manifestReadFailed
-    case noFilesToTrash
-    case moveToTrashFailed(String)
-    case restoreFailed(String)
-    case permanentDeleteFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .rootUnavailable:
-            return AppLocalization.string("无法访问清理回收站目录。")
-        case .manifestWriteFailed:
-            return AppLocalization.string("无法保存清理回收站清单。")
-        case .manifestReadFailed:
-            return AppLocalization.string("清理回收站清单读取失败，已停止修改并保留原文件。请先恢复清单后重试。")
-        case .noFilesToTrash:
-            return AppLocalization.string("没有可移入清理回收站的文件。")
-        case let .moveToTrashFailed(fileName):
-            return String(format: AppLocalization.string("无法移入清理回收站：%@"), fileName)
-        case let .restoreFailed(fileName):
-            return String(format: AppLocalization.string("无法恢复清理回收站文件：%@"), fileName)
-        case let .permanentDeleteFailed(fileName):
-            return String(format: AppLocalization.string("无法永久删除清理回收站文件：%@"), fileName)
-        }
-    }
-}
+import os
 
 enum StorageCleanupTrashStore {
     private final class RollbackFailureState: @unchecked Sendable {
@@ -114,6 +24,10 @@ enum StorageCleanupTrashStore {
     private static let rootDirectoryName = "StorageCleanupTrash"
     private static let manifestFileName = "manifest.json"
     static let recoveryFileName = "recovery.json"
+    private static let transactionLock = NSRecursiveLock()
+    // Maintenance guards on the main actor must not wait on a large file copy.
+    private static let restoreTokens = OSAllocatedUnfairLock(initialState: [UUID: UUID]())
+    private static var activeRestores: [UUID: UUID] { restoreTokens.withLock { $0 } }
     private static let rollbackFailureState = RollbackFailureState()
 
     static var rootURL: URL? {
@@ -155,6 +69,8 @@ enum StorageCleanupTrashStore {
     }
 
     static func loadBatches() -> [StorageCleanupTrashBatch] {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
         var batches: [StorageCleanupTrashBatch] = []
         do {
             batches = try RecoverableDeletionStorage.loadManifest(
@@ -193,12 +109,35 @@ enum StorageCleanupTrashStore {
         }
     }
 
+    /// Only the primary store may reconcile shared attachments. An isolated test
+    /// store must also supply a private trash directory beside its metadata.
+    static func recoverPendingCleanup(for snapshot: BackupSnapshot, storeURL: URL) {
+        let directory = storeURL.deletingLastPathComponent().standardizedFileURL
+        let expected = RecoverableDeletionStorage.rootOverrideForTesting(named: rootDirectoryName)?
+            .deletingLastPathComponent() ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard storeURL.lastPathComponent == "sitekeeper.json", directory == expected?.standardizedFileURL,
+              let rootURL, FileManager.default.fileExists(atPath: rootURL.path) else { return }
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        let pending = loadBatches().filter { $0.awaitingStoreCommit == true && $0.interrupted == true }
+        guard !pending.isEmpty else { return }
+
+        // A crash after the move but before the store commit leaves old references.
+        // Copy only missing, referenced originals. Never replace a newer file, drop
+        // the recovery copy or resurrect records absent from the durable snapshot.
+        recoverReferencedFiles(in: pending, snapshot: snapshot, activeRestores: activeRestores)
+    }
+}
+
+extension StorageCleanupTrashStore {
     static func quarantine(
         plan: DeferredProjectFileCleanupPlan,
         snapshot: StorageCleanupUndoSnapshot,
         summary: String,
         retentionDays: Int
     ) throws -> StorageCleanupTrashBatch {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
         let sources = trashSources(for: plan)
         for source in sources { _ = try source.kind.validatedOriginalURL(for: source.fileName) }
         do {
@@ -215,48 +154,111 @@ enum StorageCleanupTrashStore {
             to: createdAt
         ) ?? createdAt.addingTimeInterval(TimeInterval(max(retentionDays, 1) * 24 * 60 * 60))
 
-        var movedFiles: [StorageCleanupTrashFile] = []
+        let files = try sources.compactMap { try plannedFile($0) }
+        guard !files.isEmpty else { throw StorageCleanupTrashError.noFilesToTrash }
+        var batch = StorageCleanupTrashBatch(id: batchID, summary: summary, createdAt: createdAt,
+            expiresAt: expiresAt, snapshot: snapshot, files: files, interrupted: true,
+            awaitingStoreCommit: snapshot.delta == nil ? nil : true)
+        try batch.captureSharedAcceptancePhotos()
+        guard let directory = rootURL?.appendingPathComponent(batchID.uuidString, isDirectory: true) else {
+            throw StorageCleanupTrashError.rootUnavailable
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         do {
-            for source in sources {
-                if let file = try moveToTrash(source, batchID: batchID) {
-                    movedFiles.append(file)
-                }
-            }
-            guard !movedFiles.isEmpty else {
-                throw StorageCleanupTrashError.noFilesToTrash
-            }
-
-            let batch = StorageCleanupTrashBatch(
-                id: batchID,
-                summary: summary,
-                createdAt: createdAt,
-                expiresAt: expiresAt,
-                snapshot: snapshot,
-                files: movedFiles
-            )
-            var batches = try loadBatchesForMutation()
-            batches.removeAll { $0.id == batch.id }
-            batches.append(batch)
+            // Recovery can retry even when only a prefix of these moves completed.
             try writeRecoveryBatch(batch)
+            for file in files { try moveToTrash(file, batchID: batchID) }
+            var batches = try loadBatchesForMutation()
+            batches.removeAll { $0.id == batchID }
+            // File-only batches have no business metadata to commit. A project cleanup
+            // remains protected from expiry and deletion through the DataStore flush.
+            if batch.awaitingStoreCommit != true { batch.interrupted = nil }
+            batches.append(batch)
             try saveBatches(batches)
+            saveRecoveryBatch(batch)
             return batch
         } catch {
-            rollback(
-                batch: StorageCleanupTrashBatch(
-                    id: batchID,
-                    summary: summary,
-                    createdAt: createdAt,
-                    expiresAt: expiresAt,
-                    snapshot: snapshot,
-                    files: movedFiles
-                )
-            )
+            batch.interrupted = true
+            rollback(batch: batch)
             throw error
         }
     }
 
-    static func restore(_ batch: StorageCleanupTrashBatch) throws {
+    @MainActor
+    static func withAsyncRootURLForTesting<T>(_ rootURL: URL, perform body: @MainActor () async throws -> T) async rethrows -> T {
+        try await RecoverableDeletionStorage.withAsyncRootURLForTesting(rootURL, rootDirectoryName: rootDirectoryName, perform: body)
+    }
+
+    static func copyBackAfterFailedCleanup(_ batch: StorageCleanupTrashBatch) {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        guard batch.interrupted == true, batch.awaitingStoreCommit == true else { return }
+        for file in batch.files {
+            do {
+                try restore(file: file, batchID: batch.id, keepCopy: true)
+            } catch {
+                StorageIssueLog.recordEvent("storage_cleanup.copy_back_failed", category: .fileStorage,
+                    details: ["batch_id": batch.id.uuidString], error: error)
+            }
+        }
+    }
+
+    static func finishCleanup(_ batch: StorageCleanupTrashBatch) throws -> StorageCleanupTrashBatch {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
         var batches = try loadBatchesForMutation()
+        let matches = batches.indices.filter { batches[$0].id == batch.id }
+        guard activeRestores[batch.id] == nil, matches.count == 1, let index = matches.first,
+              batches[index].files == batch.files, batches[index].interrupted == true,
+              batches[index].awaitingStoreCommit == true else {
+            throw StorageCleanupTrashError.manifestWriteFailed
+        }
+        batches[index].interrupted = nil
+        batches[index].awaitingStoreCommit = nil
+        try saveBatches(batches)
+        saveRecoveryBatch(batches[index])
+        return batches[index]
+    }
+
+    struct PreparedRestore: Sendable {
+        fileprivate let batch: StorageCleanupTrashBatch
+        fileprivate let token: UUID
+    }
+
+    static func prepareRestore(_ batch: StorageCleanupTrashBatch) throws -> PreparedRestore {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        var batches = try loadBatchesForMutation()
+        let matching = batches.indices.filter { batches[$0].id == batch.id }
+        guard activeRestores[batch.id] == nil, matching.count == 1,
+              let index = matching.first, batches[index].files == batch.files else {
+            throw StorageCleanupTrashError.restoreFailed(batch.summary)
+        }
+        try validateFiles(in: batch)
+        if batches[index].interrupted != true {
+            batches[index].interrupted = true
+            try saveBatches(batches)
+            try writeRecoveryBatch(batches[index])
+        }
+        for file in batch.files {
+            try restore(file: file, batchID: batch.id, keepCopy: true)
+        }
+        let prepared = PreparedRestore(batch: batches[index], token: UUID())
+        restoreTokens.withLock { $0[batch.id] = prepared.token }
+        return prepared
+    }
+
+    static func releaseRestore(_ prepared: PreparedRestore) {
+        restoreTokens.withLock { tokens in
+            if tokens[prepared.batch.id] == prepared.token { tokens[prepared.batch.id] = nil }
+        }
+    }
+
+    static func restore(_ batch: StorageCleanupTrashBatch) throws {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        var batches = try loadBatchesForMutation()
+        guard activeRestores[batch.id] == nil else { throw StorageCleanupTrashError.restoreFailed(batch.summary) }
         // An invalid later recovery entry must not partially move earlier files.
         try validateFiles(in: batch)
         for file in batch.files {
@@ -267,19 +269,34 @@ enum StorageCleanupTrashStore {
         try saveBatches(batches)
     }
 
-    static func permanentlyDelete(_ batch: StorageCleanupTrashBatch) throws {
-        try validateFiles(in: batch)
-        var batches = try loadBatchesForMutation()
+    static var hasActiveRestore: Bool { !activeRestores.isEmpty }
+
+    static func purgeAll() {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        guard activeRestores.isEmpty, let rootURL else { return }
         do {
-            try removeBatchDirectory(batch.id)
-            batches.removeAll { $0.id == batch.id }
-            try saveBatches(batches)
+            _ = try FileOps.removeIfExists(
+                at: rootURL,
+                strategy: .permanent,
+                context: .init(
+                    event: "storage_cleanup.purge_all",
+                    category: .fileStorage,
+                    source: "StorageCleanupTrashStore.purgeAll"
+                )
+            )
         } catch {
-            throw StorageCleanupTrashError.permanentDeleteFailed(batch.summary)
+            StorageIssueLog.recordEvent(
+                "storage_cleanup.purge_all_failed",
+                category: .dataStore,
+                error: error
+            )
         }
     }
 
     static func purgeExpiredBatches(now: Date) -> Int {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
         let batches: [StorageCleanupTrashBatch]
         do {
             batches = try loadBatchesForMutation()
@@ -287,41 +304,22 @@ enum StorageCleanupTrashStore {
             StorageIssueLog.recordEvent("storage_cleanup.trash_manifest_read_failed", category: .dataStore, error: error)
             return 0
         }
-        let purge = RecoverableDeletionStorage.purgeExpiredItems(
-            batches,
-            now: now,
-            expiresAt: \.expiresAt
-        ) { batch in
-            try validateFiles(in: batch)
-            try removeBatchDirectory(batch.id)
-        } onDeleteFailure: { batch, error in
-            StorageIssueLog.recordEvent(
-                "storage_cleanup.trash_expired_delete_failed",
-                category: .dataStore,
-                details: [
-                    "source": "StorageCleanupTrashStore.purgeExpiredBatches",
-                    "batch_id": batch.id.uuidString,
-                    "summary": batch.summary
-                ],
-                error: error
-            )
+        var removed = 0
+        for batch in batches where activeRestores[batch.id] == nil && batch.expiresAt <= now && batch.interrupted != true {
+            do {
+                // Persist removal first. A manifest failure must leave all recovery files intact.
+                try permanentlyDelete(batch)
+                removed += 1
+            } catch {
+                StorageIssueLog.recordEvent(
+                    "storage_cleanup.trash_expired_delete_failed",
+                    category: .dataStore,
+                    details: ["batch_id": batch.id.uuidString],
+                    error: error
+                )
+            }
         }
-        guard purge.purgedCount > 0 else { return 0 }
-
-        do {
-            try saveBatches(purge.remaining)
-        } catch {
-            StorageIssueLog.recordEvent(
-                "storage_cleanup.trash_manifest_update_failed",
-                category: .dataStore,
-                details: [
-                    "source": "StorageCleanupTrashStore.purgeExpiredBatches",
-                    "expired_count": "\(purge.purgedCount)"
-                ],
-                error: error
-            )
-        }
-        return purge.purgedCount
+        return removed
     }
 
     private static func validateFiles(in batch: StorageCleanupTrashBatch) throws {
@@ -345,6 +343,56 @@ enum StorageCleanupTrashStore {
             throw StorageCleanupTrashError.rootUnavailable
         } catch {
             throw StorageCleanupTrashError.manifestWriteFailed
+        }
+    }
+}
+
+extension StorageCleanupTrashStore {
+    static func permanentlyDelete(_ batch: StorageCleanupTrashBatch) throws {
+        guard batch.interrupted != true else {
+            throw StorageCleanupTrashError.permanentDeleteFailed(batch.summary)
+        }
+        try removeBatch(batch, afterRestore: false)
+    }
+
+    // Only the restore path obtains this receipt. Keep the recovery copy until the store save succeeds.
+    static func finishRestore(_ prepared: PreparedRestore) throws {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        let batch = prepared.batch
+        guard activeRestores[batch.id] == prepared.token else { throw StorageCleanupTrashError.restoreFailed(batch.summary) }
+        defer { releaseRestore(prepared) }
+        try removeBatch(batch, afterRestore: true)
+    }
+
+    private static func removeBatch(_ batch: StorageCleanupTrashBatch, afterRestore: Bool) throws {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        var batches = try loadBatchesForMutation()
+        let matching = batches.filter { $0.id == batch.id }
+        guard matching.count == 1, let current = matching.first, current.files == batch.files,
+              afterRestore || (activeRestores[batch.id] == nil && current.interrupted != true) else {
+            throw StorageCleanupTrashError.permanentDeleteFailed(batch.summary)
+        }
+        try validateFiles(in: current)
+        if afterRestore && current.interrupted == true {
+            // A different operation may have changed the originals while persistence was suspended.
+            for file in current.files {
+                let original = try file.kind.validatedOriginalURL(for: file.originalFileName)
+                guard let copy = trashURL(batchID: current.id, kind: file.kind, trashedFileName: file.trashedFileName),
+                      FileManager.default.fileExists(atPath: original.path),
+                      !FileManager.default.fileExists(atPath: copy.path)
+                        || FileManager.default.contentsEqual(atPath: original.path, andPath: copy.path) else {
+                    throw StorageCleanupTrashError.restoreFailed(file.originalFileName)
+                }
+            }
+        }
+        do {
+            batches.removeAll { $0.id == batch.id }
+            try saveBatches(batches)
+            try removeBatchDirectory(batch.id)
+        } catch {
+            throw StorageCleanupTrashError.permanentDeleteFailed(batch.summary)
         }
     }
 }

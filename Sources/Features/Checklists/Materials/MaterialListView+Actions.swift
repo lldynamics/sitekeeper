@@ -27,6 +27,7 @@ extension MaterialListView {
     }
 
     func confirmDeleteMaterials(_ plan: PendingMaterialDeletePlan) {
+        guard store.canEditBusinessData else { return }
         let targets = store.materialItems.filter { plan.ids.contains($0.id) }
         guard !targets.isEmpty else {
             pendingDeletePlan = nil
@@ -75,6 +76,7 @@ extension MaterialListView {
     }
 
     func clearAllMaterials() {
+        guard store.canEditBusinessData else { return }
         let ids = Set(store.materialItems.map(\.id))
         guard !ids.isEmpty else { return }
         let deletion = store.removeMaterialItems(
@@ -114,6 +116,7 @@ extension MaterialListView {
     }
 
     func applyBulkProject() {
+        guard store.canEditBusinessData else { return }
         store.replaceMaterialItems(store.materialItems.map { item in
             var updated = item
             if selection.contains(item.id) {
@@ -170,25 +173,59 @@ extension MaterialListView {
     }
 
     var canAddMaterial: Bool {
-        !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        store.canEditBusinessData && !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !newUnit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         InputValidator.validate(newQty, kind: .quantity, requirement: .requiredNonNegative).isValid &&
         InputValidator.validate(newUnitPrice, kind: .amount, requirement: .optionalNonNegative).isValid
     }
 
     func applyMaterialTemplate(_ template: ProjectTemplate) {
-        guard let line = template.content
+        guard store.canEditBusinessData else { return }
+        let lines = template.content
             .split(separator: "\n")
-            .map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty }) else { return }
-        let parsed = NumericInputSupport.parseMaterialTemplateLine(
-            line,
-            defaultNumber: "1",
-            defaultUnit: AppLocalization.string("材料默认单位")
-        )
-        newName = parsed.name.isEmpty ? template.name : parsed.name
-        newQty = parsed.quantity
-        newUnit = parsed.unit
-        operationMessage = AppLocalization.string("已套用材料模板")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return }
+        let defaultUnit = AppLocalization.string("材料默认单位")
+        if lines.count == 1, let line = lines.first {
+            let parsed = NumericInputSupport.parseMaterialTemplateLine(
+                line,
+                defaultNumber: "1",
+                defaultUnit: defaultUnit
+            )
+            newName = parsed.name.isEmpty ? template.name : parsed.name
+            newQty = parsed.quantity
+            newUnit = parsed.unit
+            operationMessage = AppLocalization.string("已套用材料模板")
+            return
+        }
+        let rows = lines.map {
+            NumericInputSupport.parseMaterialTemplateLine($0, defaultNumber: "1", defaultUnit: defaultUnit)
+        }
+        guard rows.allSatisfy({
+            InputValidator.validate($0.quantity, kind: .quantity, requirement: .requiredNonNegative).isValid
+        }) else {
+            operationMessage = AppLocalization.string("数量格式不正确")
+            return
+        }
+        for parsed in rows {
+            store.appendMaterialItem(
+                MaterialItem(
+                    name: parsed.name.isEmpty ? template.name : parsed.name,
+                    quantity: NumericInputSupport.quantity(parsed.quantity),
+                    unit: parsed.unit,
+                    unitPrice: .zero,
+                    specification: "",
+                    brand: "",
+                    supplier: "",
+                    purchaseStatus: newPurchaseStatus,
+                    arrivalDate: newArrivalDate,
+                    projectId: newProjectId
+                )
+            )
+        }
+        store.scheduleSave()
+        showAdd = false
+        operationMessage = String(format: AppLocalization.string("已按模板导入 %lld 条材料"), Int64(lines.count))
     }
 }

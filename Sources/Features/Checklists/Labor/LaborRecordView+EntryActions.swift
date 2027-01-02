@@ -8,12 +8,9 @@ extension LaborRecordView {
         if !savedWorkTypes.isEmpty {
             LabeledContent(AppLocalization.string("工种")) {
                 HStack(spacing: 8) {
-                    TextField(AppLocalization.string("工种（例如电工）"), text: $newWorkType)
+                    TextField(AppLocalization.string("工种（例如电工）"), text: Binding(get: { newWorkType }, set: { selectWorkType($0) }))
                         .multilineTextAlignment(.trailing)
                         .accessibilityIdentifier("labor-work-type-input")
-                        .onChange(of: newWorkType) { _, newVal in
-                            autoFillRate(for: newVal)
-                        }
                     Menu {
                         ForEach(savedWorkTypes, id: \.self) { type in
                             Button(type) {
@@ -27,11 +24,8 @@ extension LaborRecordView {
                 }
             }
         } else {
-            TextField(AppLocalization.string("工种（例如电工）"), text: $newWorkType)
+            TextField(AppLocalization.string("工种（例如电工）"), text: Binding(get: { newWorkType }, set: { selectWorkType($0) }))
                 .accessibilityIdentifier("labor-work-type-input")
-                .onChange(of: newWorkType) { _, newVal in
-                    autoFillRate(for: newVal)
-                }
         }
     }
 
@@ -61,70 +55,31 @@ extension LaborRecordView {
         }
     }
 
+    func openNewLaborRecord() {
+        if [newWorkers, newDays, newTeamName, newWorkType, newUnitRate, newAdvanceDeduction, newNote].allSatisfy({ $0.isEmpty }),
+           !newIsSettled, pendingUnitRates.values.allSatisfy({ $0.isEmpty }) {
+            newProjectId = projectFilter ?? store.currentEntryProjectID
+        }
+        showAdd = true
+    }
+
     private func selectWorkType(_ type: String) {
+        cacheRate(project: newProjectId, trade: newWorkType, unit: newWorkloadUnit)
         newWorkType = type
-        autoFillRate(for: type)
+        refreshRate()
     }
 
-    private func autoFillRate(for workType: String) {
-        let cleaned = workType.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return }
-        let pairs = savedRatePairs()
-        if let rate = pairs[cleaned], newUnitRate.isEmpty {
-            newUnitRate = rate
-        }
+    static func rateKey(project: UUID?, trade: String, unit: LaborWorkloadUnit) -> String {
+        "\(project?.uuidString ?? "-")|\(unit.rawValue)|\(trade.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
-    private var rateStorageKey: String {
-        if let pid = newProjectId { return "\(UserPreferenceKeys.laborRatePrefix)\(pid.uuidString)" }
-        return "\(UserPreferenceKeys.laborRatePrefix)_global"
+    func cacheRate(project: UUID?, trade: String, unit: LaborWorkloadUnit) {
+        pendingUnitRates[Self.rateKey(project: project, trade: trade, unit: unit)] = newUnitRate
     }
 
-    private func savedRatePairs() -> [String: String] {
-        let raw = UserPreferencesStore.shared.string(
-            rateStorageKey,
-            default: "",
-            trimWhitespace: false
-        )
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("{"),
-           let data = trimmed.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
-            var cleaned = [String: String]()
-            for (key, value) in decoded {
-                let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !k.isEmpty, !v.isEmpty { cleaned[k] = v }
-            }
-            return cleaned
-        }
-        var result = [String: String]()
-        for pair in raw.split(separator: ",") {
-            let parts = pair.split(separator: ":", maxSplits: 1)
-            if parts.count == 2 {
-                let key = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let val = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !key.isEmpty && !val.isEmpty { result[key] = val }
-            }
-        }
-        return result
-    }
-
-    private func saveRatePair(workType: String, rate: String) {
-        let cleanedType = workType.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanedRate = rate.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanedType.isEmpty, !cleanedRate.isEmpty else { return }
-        var pairs = savedRatePairs()
-        pairs[cleanedType] = cleanedRate
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let raw: String
-        if let data = try? encoder.encode(pairs), let text = String(data: data, encoding: .utf8) {
-            raw = text
-        } else {
-            raw = pairs.map { "\($0):\($1)" }.joined(separator: ",")
-        }
-        UserPreferencesStore.shared.set(raw, for: rateStorageKey)
+    func refreshRate() {
+        let key = Self.rateKey(project: newProjectId, trade: newWorkType, unit: newWorkloadUnit)
+        newUnitRate = pendingUnitRates[key] ?? LaborRateMemory(projectID: newProjectId, unit: newWorkloadUnit).rate(for: newWorkType) ?? ""
     }
 
     private func saveTeamName(_ name: String) {
@@ -148,6 +103,10 @@ extension LaborRecordView {
         let workersText = r.workers.isEmpty ? "" : String(format: AppLocalization.string("%@人"), r.workers.wireText)
         let workloadText = r.hours.isEmpty ? "" : "\(r.hours)\(r.workloadUnit.displayName)"
         let meta = [r.workType, r.teamName, workersText, workloadText, r.date.storageText].filter { !$0.isEmpty }.joined(separator: " · ")
+        let deduction = ReportBuilder.laborAdvanceDeduction(r)
+        let hasLinkedFinance = r.linkedFinancialRecordID.map { id in
+            store.projectFinancialRecords.contains { $0.id == id }
+        } == true
         return HStack(alignment: .top, spacing: AppSpacing.normal) {
             RoundedRectangle(cornerRadius: 2)
                 .fill(r.isSettled ? Color.appSuccess : Color.appFinance)
@@ -158,7 +117,7 @@ extension LaborRecordView {
                         .font(.body.weight(.medium))
                         .lineLimit(1)
                     Spacer(minLength: AppSpacing.tight)
-                    Text(ReportBuilder.money(ReportBuilder.laborLineTotal(r)))
+                    Text(LaborSettlementScope.displayMoney(LaborSettlementScope.amount(r)))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.appFinance)
                         .monospacedDigit()
@@ -166,6 +125,19 @@ extension LaborRecordView {
                 Text(meta)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if deduction.isPositive || !deduction.isValid || hasLinkedFinance {
+                    HStack(spacing: 8) {
+                        if deduction.isPositive || !deduction.isValid {
+                            Text("\(AppLocalization.string("labor.advance.short")) -\(LaborSettlementScope.displayMoney(deduction)) · \(AppLocalization.string("labor.netPayable.short")) \(LaborSettlementScope.displayMoney(ReportBuilder.laborNetPayable(r)))")
+                                .foregroundStyle(Color.appWarning)
+                        }
+                        if hasLinkedFinance {
+                            Label(AppLocalization.string("labor.settleFinance.linkedTag"), systemImage: "checkmark.seal")
+                                .foregroundStyle(Color.appSuccess)
+                        }
+                    }
+                    .font(.caption2)
+                }
                 if !r.note.isEmpty {
                     Text(r.note)
                         .font(.caption2)
@@ -183,24 +155,28 @@ extension LaborRecordView {
             date: .day(CalendarDay(date: newDate)),
             workers: NumericInputSupport.quantity(NumericInputSupport.normalizedStorageText(newWorkers, kind: .quantity)),
             hours: NumericInputSupport.quantity(NumericInputSupport.normalizedStorageText(newDays, kind: .days)),
-            workloadUnit: .workday,
+            workloadUnit: newWorkloadUnit,
             unitRate: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newUnitRate, kind: .laborRate)),
             workType: newWorkType,
             teamName: newTeamName,
             isSettled: newIsSettled,
             note: newNote,
-            projectId: newProjectId
+            projectId: newProjectId,
+            advanceDeduction: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newAdvanceDeduction, kind: .amount))
         ))
         saveTeamName(newTeamName)
         saveWorkType(newWorkType)
         if !newWorkType.isEmpty && !newUnitRate.isEmpty {
-            saveRatePair(workType: newWorkType, rate: newUnitRate)
+            LaborRateMemory(projectID: newProjectId, unit: newWorkloadUnit).save(workType: newWorkType, rate: newUnitRate)
         }
         store.scheduleSave()
         operationNotice = .info(AppLocalization.string("已新增人工记录"))
         newWorkers = ""
         newDays = ""
+        pendingUnitRates = [:]
+        newWorkloadUnit = .workday
         newUnitRate = ""
+        newAdvanceDeduction = ""
         newWorkType = ""
         newTeamName = ""
         newIsSettled = false
@@ -209,19 +185,81 @@ extension LaborRecordView {
     }
 
     var canSave: Bool {
+        store.canEditBusinessData &&
         InputValidator.validate(newWorkers, kind: .quantity, requirement: .requiredNonNegative).isValid &&
         InputValidator.validate(newDays, kind: .days, requirement: .requiredNonNegative).isValid &&
-        InputValidator.validate(newUnitRate, kind: .laborRate, requirement: .optionalNonNegative).isValid
+        InputValidator.validate(newUnitRate, kind: .laborRate, requirement: .optionalNonNegative).isValid &&
+        InputValidator.validate(newAdvanceDeduction, kind: .amount, requirement: .optionalNonNegative).isValid
     }
 
     var newLaborTotal: MoneyValue {
         let totalDays = NumericInputSupport.quantity(newDays)
         let workers = NumericInputSupport.quantity(newWorkers)
         let totalWorkDays = workers * totalDays
-        return totalWorkDays * NumericInputSupport.money(newUnitRate)
+        let rate = NumericInputSupport.money(newUnitRate)
+        guard rate.isValid, workers.isValid, totalDays.isValid else { return MoneyValue(.nan) }
+        return totalWorkDays * rate
+    }
+
+    var newLaborNetPayable: MoneyValue {
+        let gross = newLaborTotal
+        let deduction = NumericInputSupport.money(newAdvanceDeduction)
+        guard gross.isValid, deduction.isEmpty || deduction.isValid,
+              let g = gross.optionalDecimal else { return MoneyValue(.nan) }
+        let d = deduction.isEmpty ? .zero : (deduction.optionalDecimal ?? .zero)
+        return MoneyValue(DecimalMath.subtract(g, d))
+    }
+
+    @ViewBuilder
+    func addAdvanceDeductionRow(focusedField: FocusState<LaborFormField?>.Binding) -> some View {
+        LabeledContent(AppLocalization.string("labor.advance.column")) {
+            VStack(alignment: .trailing, spacing: 2) {
+                TextField("0", text: $newAdvanceDeduction.numericInput(.amount))
+                    .formNumericKeyboard().multilineTextAlignment(.trailing)
+                    .accessibilityIdentifier("labor-advance-input")
+                    .focused(focusedField, equals: .advanceDeduction)
+                    .frame(minWidth: 88, alignment: .trailing)
+                NumericInputValidationHint(
+                    validation: InputValidator.validate(
+                        newAdvanceDeduction,
+                        kind: .amount,
+                        requirement: .optionalNonNegative
+                    )
+                )
+            }
+        }
+        .id(LaborFormField.advanceDeduction)
+        if !newAdvanceDeduction.isEmpty {
+            LabeledContent(AppLocalization.string("labor.netPayable.column")) {
+                Text(AppPrivacyMask.displayMoney(newLaborNetPayable))
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color.appSuccess)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    func isCurrentLaborRecord(_ record: LaborRecord) -> Bool {
+        guard store.canEditBusinessData, let current = store.laborRecords.first(where: { $0.id == record.id }),
+              current.matchesSettlementSnapshot(record) else {
+            operationNotice = .info(AppLocalization.string("记录已变化，请重新打开核对。"))
+            return false
+        }
+        return true
     }
 
     func deleteLaborRecordsWithUndo(ids: [UUID]) {
+        guard store.canEditBusinessData else { return }
+        undoableDeletion.deleteLabor(ids, from: store, notice: $operationNotice)
+    }
+
+    func flushPendingLaborDeletionIfNeeded() {
+        undoableDeletion.flushPendingCommit()
+    }
+}
+
+extension UndoableDeletionCoordinator {
+    func deleteLabor(_ ids: [UUID], from store: DataStore, notice: Binding<OperationToastNotice?>) {
         let idSet = Set(ids)
         guard !idSet.isEmpty else { return }
 
@@ -237,8 +275,8 @@ extension LaborRecordView {
         )
         guard !deletion.isEmpty else { return }
 
-        undoableDeletion.queue(
-            notice: $operationNotice,
+        queue(
+            notice: notice,
             message: String(format: AppLocalization.string("已删除 %lld 条人工记录"), Int64(deletion.deletedCount)),
             commit: {
                 store.scheduleSave()
@@ -250,8 +288,41 @@ extension LaborRecordView {
             audit: deletion.audit.map(UndoableDeletionAuditContext.init)
         )
     }
+}
 
-    func flushPendingLaborDeletionIfNeeded() {
-        undoableDeletion.flushPendingCommit()
+/// Old per-project prices have no unit. Preserve them but never infer a daily/hourly rate.
+struct LaborRateMemory {
+    let projectID: UUID?
+    let unit: LaborWorkloadUnit
+    var preferences = UserPreferencesStore.shared
+
+    private var key: String {
+        UserPreferenceKeys.laborRatePrefix + (projectID?.uuidString ?? "_global") + "." + unit.rawValue
+    }
+
+    private var rates: [String: String] {
+        let data = Data(preferences.string(key).utf8)
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    func updatedRate(_ current: String, from old: String, to new: String) -> String {
+        guard current.isEmpty || current == rate(for: old) else { return current }
+        return rate(for: new) ?? ""
+    }
+
+    func rate(for workType: String) -> String? {
+        guard unit != .legacyUnspecified else { return nil }
+        return rates[workType.trimmingCharacters(in: .whitespacesAndNewlines)]
+    }
+
+    func save(workType: String, rate: String) {
+        let name = workType.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard unit != .legacyUnspecified, !name.isEmpty,
+              InputValidator.validate(rate, kind: .laborRate, requirement: .requiredNonNegative).isValid else { return }
+        var values = rates
+        values[name] = NumericInputSupport.normalizedStorageText(rate, kind: .laborRate)
+        if let data = try? JSONEncoder().encode(values) {
+            preferences.set(String(decoding: data, as: UTF8.self), for: key)
+        }
     }
 }

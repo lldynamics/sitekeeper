@@ -147,6 +147,10 @@ extension ProjectFinancialRecord {
         normalizedStatus == .active
     }
 
+    var isUnsettledFinancial: Bool {
+        countsInBusinessMetrics && !dueDate.isEmpty && normalizedReminderStatus != .done
+    }
+
     var isCollectionIncome: Bool {
         normalizedDirection == .income && (normalizedCategory == .collection || normalizedCategory == .receipt)
     }

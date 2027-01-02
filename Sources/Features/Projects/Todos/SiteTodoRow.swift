@@ -9,16 +9,17 @@ struct SiteTodoRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if let onToggle {
                     Button(action: onToggle) {
                         Image(systemName: todo.isDone ? "checkmark.circle.fill" : isOverdue ? "exclamationmark.circle.fill" : "circle")
                             .font(.title3)
                             .foregroundStyle(todo.isDone ? Color.appSuccess : isOverdue ? .appRisk : Color.appWarning)
-                            .frame(minWidth: 32, minHeight: 32)
+                            .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .padding(.leading, -10)
                     .accessibilityLabel(todo.review?.status == .awaitingReview ? AppLocalization.string("记录复验") :
                         todo.review != nil && !todo.isDone ? AppLocalization.string("提交复验") :
                         todo.isDone ? AppLocalization.string("标记未完成") : AppLocalization.string("标记完成"))
@@ -26,7 +27,7 @@ struct SiteTodoRow: View {
                     Image(systemName: todo.isDone ? "checkmark.circle.fill" : isOverdue ? "exclamationmark.circle.fill" : "circle")
                         .font(.title3)
                         .foregroundStyle(todo.isDone ? Color.appSuccess : isOverdue ? .appRisk : Color.appWarning)
-                        .frame(minWidth: 32, minHeight: 32)
+                        .frame(minWidth: 28, minHeight: 28)
                 }
                 Text(todo.title.isEmpty ? AppLocalization.string("未命名事项") : todo.title)
                     .font(.body.weight(.semibold))
@@ -46,22 +47,12 @@ struct SiteTodoRow: View {
                 }
                 priorityBadge(todo.priority)
             }
-            HStack(spacing: 8) {
-                Text(Formatters.displayRelativeOrShortDate(todo.dueDate))
-                Text(todo.issueType.displayName)
-                if !todo.owner.isEmpty { Text(todo.owner) }
-                if !projectName.isEmpty { Text(projectName).foregroundStyle(Color.appDoc) }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            todoMetadataLine
             if let review = todo.review {
-                Text(review.status.displayName)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(review.status == .closed ? Color.appSuccess : Color.appWarning)
-                    .accessibilityIdentifier("todo.review.status")
+                reviewStatusBadge(review)
             }
-            if !todo.note.isEmpty {
-                Text(todo.note)
+            if !todo.readableNote.isEmpty {
+                Text(todo.visibleNote(masked: AppPrivacyMask.isEnabledForDisplay))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -98,6 +89,76 @@ struct SiteTodoRow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private var todoMetadataLine: some View {
+        let overdueDate = isOverdue && !todo.isDone
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                dueDateTag(isOverdue: overdueDate)
+                issueTypeTag
+                if !todo.owner.isEmpty {
+                    ownerTag
+                }
+                if !projectName.isEmpty {
+                    projectTag
+                }
+            }
+            .lineLimit(1)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    dueDateTag(isOverdue: overdueDate)
+                    issueTypeTag
+                    if !todo.owner.isEmpty {
+                        ownerTag
+                    }
+                }
+                if !projectName.isEmpty {
+                    projectTag
+                }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private func dueDateTag(isOverdue: Bool) -> some View {
+        Label(Formatters.displayRelativeOrShortDate(todo.dueDate), systemImage: "calendar")
+            .labelStyle(.titleAndIcon)
+            .foregroundStyle(isOverdue ? Color.appRisk : .secondary)
+            .fontWeight(isOverdue ? .semibold : .regular)
+    }
+
+    private var issueTypeTag: some View {
+        Text(todo.issueType.displayName)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+    }
+
+    private var ownerTag: some View {
+        Label(todo.owner, systemImage: "person")
+            .foregroundStyle(.secondary)
+    }
+
+    private var projectTag: some View {
+        Label(projectName, systemImage: "folder")
+            .foregroundStyle(Color.appDoc)
+    }
+
+    private func reviewStatusBadge(_ review: SiteTodoReview) -> some View {
+        let tint: Color = review.status == .closed ? Color.appSuccess : Color.appWarning
+        let icon = review.status == .closed ? "checkmark.seal.fill" : "clock.badge.exclamationmark"
+        return Label(review.status.displayName, systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(tint.opacity(0.12), in: Capsule())
+            .accessibilityIdentifier("todo.review.status")
     }
 
     private var drawingIssueTags: [String] {

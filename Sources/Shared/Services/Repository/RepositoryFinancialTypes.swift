@@ -43,9 +43,13 @@ struct RepositoryFinancialAccumulator {
             return
         }
         let result = DecimalMath.add(direction == .income ? income : expense, value)
-        if result.isNaN { hasPrecisionError = true }
-        else if direction == .income { income = result }
-        else { expense = result }
+        if result.isNaN {
+            hasPrecisionError = true
+        } else if direction == .income {
+            income = result
+        } else {
+            expense = result
+        }
     }
 
     func result() -> RepositoryFinancialSummary {
@@ -75,6 +79,11 @@ enum RepositoryMoney {
         let value = NumericInputSupport.normalizeSeparators(in: text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.lowercased().contains("e"), let amount = parse(value), amount > .zero else { return nil }
         return amount
+    }
+
+    @MainActor
+    static func displayAmount(_ amount: Decimal) -> String {
+        AppPrivacyMask.isEnabledForDisplay ? AppPrivacyMask.placeholder : display(amount)
     }
 
     static func display(_ amount: Decimal) -> String {

@@ -1,0 +1,4 @@
+module CAcadRustBridge {
+    header "CAcadRustBridge.h"
+    export *
+}

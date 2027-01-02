@@ -15,10 +15,10 @@ struct MaterialSheetReviewView: View {
                         Text(item.specification).font(.subheadline).foregroundStyle(.secondary)
                     }
                     LabeledContent(AppLocalization.string("数量"), value: "\(item.quantity) \(item.unit)")
-                    LabeledContent(AppLocalization.string("估价"), value: item.unitPrice.isEmpty ? AppLocalization.string("未填写") : item.unitPrice)
-                    LabeledContent(AppLocalization.string("材料估价"), value: ReportBuilder.money(MaterialSheetLogicHelpers.lineTotalValue(for: item)))
+                    LabeledContent(AppLocalization.string("估价"), value: item.unitPrice.isEmpty ? AppLocalization.string("未填写") : AppPrivacyMask.displayMoney(item.unitPrice))
+                    LabeledContent(AppLocalization.string("材料估价"), value: AppPrivacyMask.displayMoney(MaterialSheetLogicHelpers.lineTotalValue(for: item)))
                     if !item.laborCost.isEmpty {
-                        LabeledContent(AppLocalization.string("人工费"), value: item.laborCost)
+                        LabeledContent(AppLocalization.string("人工费"), value: AppPrivacyMask.displayMoney(item.laborCost))
                     }
                     if !item.usageLocation.isEmpty {
                         LabeledContent(AppLocalization.string("使用部位"), value: item.usageLocation)
@@ -46,7 +46,7 @@ struct MaterialSheetReviewTotal: View {
             Text(AppLocalization.string("总计")).font(.headline)
             Text(totals.grandText).font(.headline).monospacedDigit()
                 .foregroundStyle(Color.appPrimaryAction)
-            Text(String(format: AppLocalization.string("%d 项"), items.count))
+            Text(String(format: AppLocalization.string("%lld 项"), Int64(items.count)))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

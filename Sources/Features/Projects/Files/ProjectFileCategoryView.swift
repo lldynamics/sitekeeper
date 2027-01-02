@@ -5,6 +5,7 @@ struct ProjectFileCategoryView: View {
     @State private var searchText = ""
     @State private var healthFilter: ProjectFileHealthFilter = .all
     @State private var previewURL: URL?
+    @State private var previewIdentity: CADPreviewIdentity?
     let project: Project
     private let summaryColumns: [GridItem] = [
         GridItem(.flexible(minimum: 80), spacing: 8, alignment: .leading),
@@ -20,15 +21,14 @@ struct ProjectFileCategoryView: View {
         ProjectFileSummary(projectId: project.id, projectStore: projectStore)
     }
 
-    private var recentItems: [ProjectFileItem] {
-        let all = ProjectFileCollector.allItems(for: project.id, projectStore: projectStore)
-            .filter { healthFilter.matches($0) }
-            .sorted { $0.sortDate > $1.sortDate }
-            .prefix(8)
-        return SearchMatcher.filter(Array(all), keyword: searchText)
-    }
+    @State private var scan: ProjectFileScan?
 
     var body: some View {
+        let key = ProjectFileScanKey(projectID: project.id, version: projectStore.fileSearchVersion)
+        let summary = self.summary
+        let recentItems = ProjectFileItem.recent(
+            scan?.key == key ? scan?.items ?? [] : [], health: healthFilter, keyword: searchText
+        )
         List {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
@@ -101,15 +101,21 @@ struct ProjectFileCategoryView: View {
                 Section(AppLocalization.string("最近文件")) {
                     ForEach(recentItems) { item in
                         ProjectFileItemRow(item: item) {
+                            previewIdentity = item.drawingIdentity
                             previewURL = item.url
                         }
                     }
                 }
             }
         }
+        .task(id: key) {
+            let files = ProjectFileCollectionSnapshot(projectId: key.projectID, projectStore: projectStore)
+            guard let result = try? await ProjectFileScan.load(files, key: key), !Task.isCancelled else { return }
+            scan = result
+        }
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "搜索本项目的文件")
-        .appFilePreview($previewURL)
+        .searchable(text: $searchText, prompt: AppLocalization.string("搜索本项目的文件"))
+        .appFilePreview($previewURL, drawingIdentity: previewIdentity)
     }
 }

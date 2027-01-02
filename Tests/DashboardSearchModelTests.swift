@@ -3,6 +3,112 @@ import Testing
 @testable import sitekeeper
 
 struct DashboardSearchModelTests {
+    @Test @MainActor func dashboardAcceptsOnlyTheDisplayedResultAndKeepsItsSearchScope() async {
+        let selection = DashboardSearchSelection()
+        let projectID = UUID()
+        selection.text = "  Review\n"
+        selection.projectID = projectID
+        selection.category = .note
+        let request = DashboardSearchRequest(keyword: "Review", projectID: projectID, category: .note)
+        let row = suggestion("Review")
+        let model = DashboardSearchModel { _, _ in [row] }
+        #expect(!selection.accept(row, displayedFor: request, current: request, model: model))
+        await model.refresh(snapshot: .init(), request: request, debounce: .zero)
+        let differentRow = suggestion("Review")
+        #expect(!selection.accept(differentRow, displayedFor: request, current: request, model: model))
+        #expect(selection.text == "  Review\n")
+        #expect(selection.accept(row, displayedFor: request, current: request, model: model))
+        #expect(selection.text.isEmpty)
+        #expect(selection.projectID == projectID)
+        #expect(selection.category == .note)
+        #expect(!selection.accept(row, displayedFor: request, current: request, model: model))
+    }
+
+    @Test @MainActor func staleDashboardTapCannotClearNewSearchOrOpenAnotherLibrarysRecord() async {
+        let selection = DashboardSearchSelection()
+        selection.text = "Review"
+        let original = DashboardSearchRequest(keyword: "Review", collectionVersions: [4], libraryEpoch: 1, masked: false)
+        let row = suggestion("Review")
+        let model = DashboardSearchModel { _, _ in [row] }
+        await model.refresh(snapshot: .init(), request: original, debounce: .zero)
+        var restored = original
+        restored.libraryEpoch += 1
+        var changed = original
+        changed.collectionVersions = [5]
+        var masked = original
+        masked.masked = true
+        for current in [restored, changed, masked] {
+            #expect(!selection.accept(row, displayedFor: original, current: current, model: model))
+            #expect(selection.text == "Review")
+            #expect(model.suggestions(for: current).isEmpty)
+        }
+        selection.projectID = UUID()
+        #expect(!selection.accept(row, displayedFor: original, current: original, model: model))
+        selection.projectID = nil
+        selection.category = .financial
+        #expect(!selection.accept(row, displayedFor: original, current: original, model: model))
+        selection.category = nil
+        selection.text = "New search"
+        #expect(!selection.accept(row, displayedFor: original, current: original, model: model))
+        #expect(selection.text == "New search")
+    }
+
+    @Test @MainActor func pendingSearchIsDistinctFromCompletedEmptyResults() async {
+        let model = DashboardSearchModel { _, _ in [] }
+        let request = DashboardSearchRequest(keyword: "not found", collectionVersions: [1])
+        #expect(!model.isSearching(for: .init(keyword: "   ")))
+        #expect(model.isSearching(for: request))
+        await model.refresh(snapshot: .init(), request: request, debounce: .zero)
+        #expect(!model.isSearching(for: request))
+        #expect(model.suggestions(for: request).isEmpty)
+        var changed = request
+        changed.collectionVersions = [2]
+        #expect(model.isSearching(for: changed))
+        changed.limit = 0
+        #expect(!model.isSearching(for: changed))
+    }
+
+    @Test func projectListSearchFindsCustomersManagersAndPinyinInTheFilteredScope() {
+        let a = Project(name: "万科中心机电改造", location: "上海浦东", customerName: "新城建设", managerName: "张建国")
+        let b = Project(name: "Café", location: "新区", status: .paused, customerName: "第二公司")
+        func find(_ term: String, in source: [Project]) -> ProjectListSearchResult {
+            ProjectListSearchResult(request: .init(keyword: term, generation: 1, locale: .current), source: source)
+        }
+        for keyword in ["新城", "张建国", "WKZX", "wanke", "万科 浦东", "zjg"] {
+            let result = find(keyword, in: [b, a])
+            #expect(result.projects.map(\.id) == [a.id])
+            #expect(result.suggestions.map(\.entityId) == [a.id])
+        }
+        let filtered = find("张建国", in: [b])
+        #expect(filtered.projects.isEmpty && filtered.suggestions.isEmpty)
+        #expect(find("cafe", in: [a, b]).projects.map(\.id) == [b.id])
+    }
+
+    @Test func projectCompletionsAreBoundedButRowsKeepSortOrderAndAllMatches() {
+        var projects = (0..<80).reversed().map { index in
+            Project(name: "Site \(index % 13)", location: "", status: index.isMultiple(of: 3) ? .completed : .active)
+        }
+        let exact = Project(name: "Site", location: "")
+        projects.append(exact)
+        let result = ProjectListSearchResult(
+            request: .init(keyword: "Site", generation: 1, locale: .current), source: projects
+        )
+        let all = RealtimeSearchSuggestionBuilder.suggestions(keyword: "Site", categories: [.project], projects: projects, limit: 200)
+        #expect(result.projects.map(\.id) == projects.map(\.id))
+        #expect(result.suggestions == Array(all.prefix(6)))
+        #expect(result.suggestions.first?.entityId == exact.id)
+        for limit in [1, 6, 64, 65] {
+            let ranked = RealtimeSearchSuggestionBuilder.suggestions(keyword: "Site", categories: [.project], projects: projects, limit: limit)
+            #expect(ranked == Array(all.prefix(limit)))
+        }
+        let limited = RealtimeSearchSuggestionBuilder.suggestions(
+            keyword: "Site", categories: [.project], projects: projects, projectID: projects[0].id
+        )
+        #expect(limited.map(\.entityId) == [projects[0].id])
+    }
+}
+
+extension DashboardSearchModelTests {
     @Test func boundedRankingMatchesFullSortForEveryTieBreakAndLimit() {
         let categories = RealtimeSearchSuggestion.Category.allCases
         let titles = ["工地2", "工地10", "alpha", "Alpha", "éclair", "同名"]
@@ -231,4 +337,31 @@ struct DashboardSearchModelTests {
 private actor DashboardSearchCalls {
     private(set) var count = 0
     func record() { count += 1 }
+}
+
+extension DashboardSearchModelTests {
+    @Test @MainActor func amountMaskRejectsOldResultsAndExcludesNumericFields() async {
+        let gate = SearchTestGate()
+        let store = DashboardSearchSnapshot(
+            materials: [MaterialPriceEntry(name: "Beam", unit: "m", referencePrice: 97321)],
+            financialRecords: [ProjectFinancialRecord(projectId: UUID(), amount: 97321, counterparty: "Partner")]
+        )
+        let plain = DashboardSearchRequest(keyword: "97321", masked: false)
+        let masked = DashboardSearchRequest(keyword: "97321", masked: true)
+        #expect(store.suggestions(for: plain).count == 2)
+        #expect(store.suggestions(for: masked).isEmpty)
+        let title = store.suggestions(for: .init(keyword: "Partner", masked: true)).first?.title
+        #expect(title?.contains(AppPrivacyMask.placeholder) == true)
+        let model = DashboardSearchModel { snapshot, request in
+            if !request.masked { await gate.suspend() }
+            return snapshot.suggestions(for: request)
+        }
+        let late = Task { await model.refresh(snapshot: store, request: plain, debounce: .zero) }
+        await gate.waitUntilStarted()
+        await model.refresh(snapshot: store, request: masked, debounce: .zero)
+        await gate.release()
+        await late.value
+        #expect(model.suggestions(for: plain).isEmpty)
+        #expect(model.suggestions(for: masked).isEmpty)
+    }
 }

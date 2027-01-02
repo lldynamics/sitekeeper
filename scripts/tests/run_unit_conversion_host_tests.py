@@ -22,15 +22,21 @@ ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE_ROOT = ROOT / "build/unit-conversion-host"
 INPUTS = [
     "Package.swift",
-    "Sources/Shared/Helpers/EngineeringCalculations.swift",
-    "Sources/Shared/Helpers/CalculationValidator.swift",
-    "Tests/UnitConverterTests.swift",
+    "Sources/Shared/Core/Package.swift",
+    "Sources/Shared/Core/Sources/SitekeeperCalc/EngineeringCalculations.swift",
+    "Sources/Shared/Core/Sources/SitekeeperCalc/EngineeringCalculations+Construction.swift",
+    "Sources/Shared/Core/Sources/SitekeeperCalc/SlopeHeightCalculation.swift",
+    "Sources/Shared/Core/Sources/SitekeeperCalc/CalculationValidator.swift",
+    "Tests/UnitConversion/UnitConverterTests.swift",
     "HostTests/UnitConversion/UnitConversionContractTests.swift",
     "scripts/tests/run_unit_conversion_host_tests.py",
 ]
-EXPECTED_TESTS = 9
-EXPECTED_SUITES = {"UnitConverterTests": 5, "UnitConversionContractTests": 4}
+EXPECTED_TESTS = 12
+EXPECTED_SUITES = {"UnitConverterTests": 8, "UnitConversionContractTests": 4}
 EXPECTED_TEST_NAMES = {
+    "extremeValidFactorsCannotProduceAnInfiniteSuccess",
+    "yardAndMetreUseTheInternationalYard",
+    "tileEstimateAvoidsBinaryFloatingPointOverRounding",
     "meterToFeet", "feetToMeter", "muToSquareMeter", "tonToKg", "zeroValue",
     "unitConvertBasic", "unitConvertZero", "unitConvertInvalidFactor",
     "unitConvertValidatedRejectsInvalidFactor",
@@ -82,7 +88,8 @@ def main():
         "--config-path", str(output / "config"),
         "--security-path", str(output / "security"),
         "--disable-automatic-resolution",
-        "--filter", "UnitConverterTests|UnitConversionContractTests",
+        # Match the suite component, not the module which also contains engineering vector tests.
+        "--filter", r"[.](UnitConverterTests|UnitConversionContractTests)/",
     ]
     if args.no_nested_sandbox:
         command.append("--disable-sandbox")

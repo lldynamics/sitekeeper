@@ -227,6 +227,20 @@ struct ProjectReceivableScheduleSummary {
 }
 
 enum ProjectPaymentMetrics {
+    static func hasValidPayableAllocations(project: Project, records: [ProjectFinancialRecord]) -> Bool {
+        let plans = Dictionary(grouping: project.paymentPlans, by: \.id)
+        var seen = Set<UUID>()
+        for record in records where record.projectId == project.id && record.countsInBusinessMetrics {
+            guard let allocation = record.paymentAllocation else { continue }
+            let candidates = plans[allocation.planID] ?? []
+            guard record.direction == .expense || candidates.contains(where: { $0.direction == .expense }) else { continue }
+            guard seen.insert(record.id).inserted, candidates.count == 1, let plan = candidates.first,
+                  plan.direction == .expense, isEligiblePayment(record, for: plan), record.amount.isPositive,
+                  plan.installments.filter({ $0.id == allocation.installmentID }).count == 1 else { return false }
+        }
+        return true
+    }
+
     static func summaries(project: Project, records: [ProjectFinancialRecord]) -> [PaymentPlanSummary] {
         let allocated = Dictionary(grouping: records.filter { $0.projectId == project.id && $0.paymentAllocation != nil }) {
             $0.paymentAllocation!.installmentID

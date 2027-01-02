@@ -33,13 +33,14 @@ struct ProjectFinancialRecordEditSheet: View {
     @State var reminderStatus: ProjectFinancialReminderStatus
     @State var note: String
     @State var showDeleteConfirm = false
-    @State var showOCRImporter = false
+    @State var receipt: DraftReceipt?
     @State var isRecognizingReceipt = false
     @State var ocrPreview: ReceiptOCRResult?
     @State var ocrErrorMessage = ""
     @State var showOCRError = false
     @State var ocrTask: Task<Void, Never>?
-    @State var duplicateConfirmMessage = ""
+    @State var activeOCRToken: UUID?
+    @State var pendingDuplicateWarnings: [ProjectFinancialDuplicateWarning] = []
     @State var pendingDuplicateRecord: ProjectFinancialRecord?
     @State var showDuplicateConfirm = false
     @FocusState var isInputFocused: Bool
@@ -72,16 +73,16 @@ struct ProjectFinancialRecordEditSheet: View {
         _invoiceNumber = State(initialValue: record.invoiceNumber)
         _status = State(initialValue: record.normalizedStatus)
         let originalDueDate = record.dueDate
-        _hasDueDate = State(initialValue: !originalDueDate.isEmpty && record.normalizedReminderStatus != .none)
+        _hasDueDate = State(initialValue: !originalDueDate.isEmpty)
         _dueDate = State(initialValue: originalDueDate.isEmpty ? .day(CalendarDay(date: Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date())) : originalDueDate)
-        _reminderStatus = State(initialValue: record.normalizedReminderStatus == .none ? .pending : record.normalizedReminderStatus)
+        _reminderStatus = State(initialValue: originalDueDate.isEmpty ? .pending : record.normalizedReminderStatus)
         _note = State(initialValue: record.note)
     }
 
     var body: some View {
         AppBusinessEditForm(
             title: AppLocalization.string("编辑账目"),
-            isPrimaryActionDisabled: isSaving || !draftLoaded || pendingRestoration != nil || !InputValidator.validate(amount, kind: .amount, requirement: .requiredPositive).isValid,
+            isPrimaryActionDisabled: isSaving || isRecognizingReceipt || !draftLoaded || pendingRestoration != nil || !NumericInputSupport.validateCurrency(amount).isValid,
             onCancel: { persistDraft()
             if draftError == nil || !draftLoaded { dismiss() } },
             onPrimaryAction: {
@@ -105,13 +106,7 @@ struct ProjectFinancialRecordEditSheet: View {
                     }
                 }
                 Section(AppLocalization.string("智能录入（票据 OCR）")) {
-                    Button {
-                        showOCRImporter = true
-                    } label: {
-                        Label(AppLocalization.string("从图片/PDF识别金额、日期、单位"), systemImage: "text.viewfinder")
-                    }
-                    .disabled(isRecognizingReceipt)
-
+                    receiptControls.disabled(!draftLoaded || pendingRestoration != nil)
                     if linkedAttachmentCount > 0 {
                         Button {
                             startOCRFromLinkedDocuments()
@@ -123,7 +118,7 @@ struct ProjectFinancialRecordEditSheet: View {
                                 systemImage: "doc.text.viewfinder"
                             )
                         }
-                        .disabled(isRecognizingReceipt || linkedOCRCandidates.isEmpty)
+                        .disabled(isRecognizingReceipt || receipt != nil || pendingRestoration != nil || linkedOCRCandidates.isEmpty)
                     }
 
                     if isRecognizingReceipt {
@@ -149,9 +144,19 @@ struct ProjectFinancialRecordEditSheet: View {
                 if !duplicateWarnings.isEmpty {
                     ProjectFinancialDuplicateWarningsSection(warnings: duplicateWarnings)
                 }
+                if status == .draft {
+                    Section {
+                        Button {
+                            status = .active
+                        } label: {
+                            Label(AppLocalization.string("转为正式账目"), systemImage: "checkmark.seal.fill")
+                        }
+                        .buttonStyle(.appProminent())
+                    }
+                }
                 ProjectFinancialEntrySections(
                     date: $date, direction: $direction, category: $category, amount: $amount,
-                    counterparty: $counterparty, invoiceNumber: $invoiceNumber, note: $note,
+                    counterparty: $counterparty, invoiceNumber: $invoiceNumber, status: $status, note: $note,
                     hasDueDate: $hasDueDate, dueDate: $dueDate, reminderStatus: $reminderStatus,
                     focused: $isInputFocused
                 )
@@ -159,7 +164,7 @@ struct ProjectFinancialRecordEditSheet: View {
                     Button(AppLocalization.string("补扫/追加票据")) {
                         onScan(updatedRecord)
                     }
-                    Button(String(format: AppLocalization.string("管理票据附件（%d）"), linkedAttachmentCount)) {
+                    Button(String(format: AppLocalization.string("管理票据附件（%lld）"), Int64(linkedAttachmentCount))) {
                         onManageAttachments(updatedRecord)
                     }
                 }
@@ -167,8 +172,21 @@ struct ProjectFinancialRecordEditSheet: View {
                     showDeleteConfirm = true
                 }
             }
+            .padReview(AppLocalization.string("项目记账"), referenceTitle: AppLocalization.string("review.original"),
+                       hasReference: receipt != nil || !linkedOCRCandidates.isEmpty) {
+                FinancialReceiptReference(receipt: receipt, drafts: draftStore, key: draftKey, linked: linkedOCRCandidates)
+            }
             .onChange(of: direction) { _, newDirection in
                 category = ProjectFinancialCategory.normalized(category, for: newDirection)
+            }
+            .onChange(of: linkedDocuments.map(\.id)) { _, _ in
+                guard let editingBase,
+                      var expected = try? JSONDecoder().decode(ProjectFinancialRecord.self, from: editingBase) else { return }
+                guard let live = store.projectFinancialRecords.first(where: { $0.id == record.id }) else { return }
+                expected.linkedDocumentIds = live.linkedDocumentIds
+                if BusinessDraftStore.fingerprint(expected) == BusinessDraftStore.fingerprint(live) {
+                    self.editingBase = BusinessDraftStore.fingerprint(expected)
+                }
             }
             .appKeyboardToolbar {
                 KeyboardDismissToolbar {
@@ -176,19 +194,13 @@ struct ProjectFinancialRecordEditSheet: View {
                 }
             }
         }
+        .reviewSheetSizing()
         .alert(AppLocalization.string("删除这条账目？"), isPresented: $showDeleteConfirm) {
             Button(AppLocalization.string("取消"), role: .cancel) {}
             Button(AppLocalization.string("删除"), role: .destructive) {
                 onDelete(record)
                 dismiss()
             }
-        }
-        .fileImporter(
-            isPresented: $showOCRImporter,
-            allowedContentTypes: ProjectFinancialReceiptOCRSupport.allowedImportTypes,
-            allowsMultipleSelection: false
-        ) { result in
-            handleOCRImportResult(result)
         }
         .alert(AppLocalization.string("票据识别失败"), isPresented: $showOCRError) {
             Button(AppLocalization.string("知道了"), role: .cancel) {}
@@ -203,13 +215,13 @@ struct ProjectFinancialRecordEditSheet: View {
                 }
             }
         } message: {
-            Text(duplicateConfirmMessage)
+            Text(ProjectFinancialReceiptOCRSupport.duplicateConfirmationMessage(from: pendingDuplicateWarnings))
         }
         .onAppear { loadDraft() }
-        .onChange(of: formDraft) { _, _ in persistDraft() }
+        .onChange(of: formDraft) { _, _ in persistDraft(background: true) }
         .onChange(of: scenePhase) { _, phase in if phase != .active { persistDraft() } }
-        .disabled(isSaving)
-        .interactiveDismissDisabled(isSaving || draftError != nil)
+        .disabled(isSaving || isRecognizingReceipt)
+        .interactiveDismissDisabled(isSaving || isRecognizingReceipt || draftError != nil)
         .confirmationDialog(AppLocalization.string("丢弃草稿？"), isPresented: $showDiscardDraft, titleVisibility: .visible) {
             Button(AppLocalization.string("丢弃草稿"), role: .destructive) {
                 do {
@@ -234,7 +246,7 @@ struct ProjectFinancialRecordEditSheet: View {
         )
         guard warnings.isEmpty else {
             pendingDuplicateRecord = pendingRecord
-            duplicateConfirmMessage = ProjectFinancialReceiptOCRSupport.duplicateConfirmationMessage(from: warnings)
+            pendingDuplicateWarnings = warnings
             showDuplicateConfirm = true
             AppHaptics.warning()
             return

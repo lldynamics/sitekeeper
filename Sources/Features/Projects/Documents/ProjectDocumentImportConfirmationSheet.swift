@@ -22,6 +22,10 @@ struct ProjectDocumentImportLedgerSettings: Equatable {
         self.workSection = workSection
     }
 
+    static func formDate(_ existing: BusinessDateValue, today: Date = Date()) -> BusinessDateValue {
+        existing.isEmpty ? .day(CalendarDay(date: today)) : existing
+    }
+
     var normalized: ProjectDocumentImportLedgerSettings {
         ProjectDocumentImportLedgerSettings(
             category: category,
@@ -64,7 +68,7 @@ struct ProjectDocumentImportConfirmationSheet: View {
         _submissionStatus = State(initialValue: defaultSettings.submissionStatus)
         let normalizedFormedAt = defaultSettings.formedAt
         _hasFormedAt = State(initialValue: !normalizedFormedAt.isEmpty)
-        _formedAtDate = State(initialValue: normalizedFormedAt)
+        _formedAtDate = State(initialValue: ProjectDocumentImportLedgerSettings.formDate(normalizedFormedAt))
         _responsiblePerson = State(initialValue: defaultSettings.responsiblePerson)
         _workSection = State(initialValue: defaultSettings.workSection)
     }

@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import os
 import Testing
 @testable import sitekeeper
 
@@ -195,6 +197,82 @@ struct WatermarkCameraTests {
         #expect(defaults.string(forKey: UserPreferenceKeys.watermarkCameraTag) == String(localized: "wm_camera_default_tag"))
         #expect(defaults.string(forKey: UserPreferenceKeys.watermarkCameraExportQualityRaw) == WatermarkExportQuality.standard.rawValue)
         #expect(defaults.integer(forKey: UserPreferenceKeys.watermarkCameraBurstCount) == 5)
+    }
+
+    @Test func repeatedSettingsLoadsDoNotInvalidatePreferencesAfterMigration() throws {
+        let suite = "WatermarkCameraTests.Migration.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = UserPreferencesStore(defaults: defaults)
+        defaults.set("A", forKey: WatermarkCameraPreferenceKeys.workSection)
+        defaults.set("  3  ", forKey: WatermarkCameraPreferenceKeys.floor)
+        defaults.set("Test", forKey: WatermarkCameraPreferenceKeys.process)
+        defaults.set("Synthetic", forKey: UserPreferenceKeys.watermarkCameraLocationText)
+        defaults.set(99, forKey: UserPreferenceKeys.watermarkCameraBurstCount)
+        let settings = WatermarkCameraSettingsStore(preferences: preferences)
+        #expect(settings.workSection == "A" && settings.floor == "3" && settings.process == "Test")
+        #expect(settings.locationSnapshot == .manual(text: "Synthetic"))
+        #expect(defaults.integer(forKey: UserPreferenceKeys.watermarkCameraBurstCount) == 5)
+        let project = UUID()
+        settings.selectedProjectId = project
+        settings.workSection = "B"
+        settings.floor = "5"
+        settings.process = "Inspection"
+
+        let invalidated = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            #expect(preferences.string(WatermarkCameraPreferenceKeys.workSection) == "B")
+        } onChange: {
+            invalidated.withLock { $0 = true }
+        }
+        for _ in 0..<3 {
+            let restored = WatermarkCameraSettingsStore(preferences: preferences)
+            #expect(restored.selectedProjectId == project)
+            #expect(restored.workSection == "B" && restored.floor == "5" && restored.process == "Inspection")
+            #expect(restored.locationSnapshot == .manual(text: "Synthetic"))
+        }
+        #expect(!invalidated.withLock { $0 })
+        settings.floor = "6"
+        #expect(invalidated.withLock { $0 })
+        #expect(WatermarkCameraSettingsStore(preferences: preferences).floor == "6")
+    }
+
+    @Test func switchingProjectPersistsAnEmptyDetailSetAndDoesNotRemigrateStaleValues() throws {
+        let (defaults, preferences) = try makeIsolatedPreferences()
+        let first = UUID(), second = UUID()
+        let settings = WatermarkCameraSettingsStore(preferences: preferences)
+        settings.selectedProjectId = first
+        settings.workSection = "A"
+        settings.floor = "3"
+        settings.process = "Test"
+        settings.selectedProjectId = second
+        #expect(defaults.string(forKey: WatermarkCameraPreferenceKeys.workSection) == "")
+        #expect(defaults.string(forKey: WatermarkCameraPreferenceKeys.floor) == "")
+        #expect(defaults.string(forKey: WatermarkCameraPreferenceKeys.process) == "")
+        defaults.set("stale", forKey: WatermarkCameraPreferenceKeys.workSection)
+        let restored = WatermarkCameraSettingsStore(preferences: preferences)
+        #expect(restored.selectedProjectId == second)
+        #expect(restored.workSection.isEmpty && restored.floor.isEmpty && restored.process.isEmpty)
+        restored.selectedProjectId = first
+        #expect(restored.workSection == "A" && restored.floor == "3" && restored.process == "Test")
+        defaults.set(UUID().uuidString, forKey: UserPreferenceKeys.watermarkCameraSelectedProjectId)
+        #expect(WatermarkCameraSettingsStore(preferences: preferences).workSection.isEmpty)
+    }
+
+    @Test func clearingCapturePreferencesRemovesProjectAndLocationButPreservesUnrelatedPreferences() throws {
+        let (defaults, preferences) = try makeIsolatedPreferences()
+        let settings = WatermarkCameraSettingsStore(preferences: preferences)
+        settings.selectedProjectId = UUID()
+        settings.locationText = "synthetic coordinates"
+        settings.photographer = "synthetic name"
+        settings.workSection = "synthetic area"
+        defaults.set("cables", forKey: UserPreferenceKeys.trayFillCableDraft)
+        defaults.set(true, forKey: UserPreferenceKeys.appLockBiometricEnabled)
+        WatermarkCameraSettingsStore.clearPreferences(preferences)
+        for key in WatermarkCameraSettingsStore.managedPreferenceKeys + [UserPreferenceKeys.trayFillCableDraft] {
+            #expect(defaults.object(forKey: key) == nil)
+        }
+        #expect(defaults.bool(forKey: UserPreferenceKeys.appLockBiometricEnabled))
     }
 
     private func makeIsolatedPreferences() throws -> (defaults: UserDefaults, preferences: UserPreferencesStore) {

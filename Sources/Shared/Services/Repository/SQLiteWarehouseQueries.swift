@@ -11,8 +11,15 @@ enum SQLiteWarehouseQueries {
     static func stockPage(_ query: RepositoryStockQuery, after: RepositoryStockCursor?, limit: Int, in db: Database) throws -> RepositoryStockPage {
         let revision = try Int.fetchOne(db, sql: "SELECT revision FROM repository_state") ?? 0
         try RepositoryStockContract.check(query, after: after, limit: limit, revision: revision)
-        let base = "project_id = ? AND stock_key IS NOT NULL AND instr(stock_search, ?) > 0"
-        var arguments: StatementArguments = [query.projectID.uuidString, query.normalizedSearch]
+        let base: String
+        var arguments: StatementArguments
+        if query.normalizedSearch.isEmpty {
+            base = "project_id = ? AND stock_key IS NOT NULL"
+            arguments = [query.projectID.uuidString]
+        } else {
+            base = "project_id = ? AND stock_key IS NOT NULL AND instr(stock_search, ?) > 0"
+            arguments = [query.projectID.uuidString, query.normalizedSearch]
+        }
         let total = try Int.fetchOne(db, sql: "SELECT count(DISTINCT stock_key) FROM projectWarehouseMovements WHERE \(base)", arguments: arguments) ?? 0
         let unnamed = try Int.fetchOne(db, sql: "SELECT count(*) FROM projectWarehouseMovements WHERE project_id = ? AND stock_key IS NULL", arguments: [query.projectID.uuidString]) ?? 0
         var predicate = base
@@ -51,7 +58,7 @@ enum SQLiteWarehouseQueries {
             guard !rows.isEmpty else { break }
             for row in rows {
                 let record = try RepositoryRecord(collection: .projectWarehouseMovements, payload: row["payload"], position: 0)
-                guard let fields = record.warehouse else { throw RepositoryError.integrityFailure }
+                guard record.id == (row["id"] as String), let fields = record.warehouse else { throw RepositoryError.integrityFailure }
                 try db.execute(sql: "UPDATE projectWarehouseMovements SET title = ?, search_text = ?, material_name = ?, specification = ?, unit = ?, quantity = ?, movement_type = ?, stock_key = ?, stock_search = ? WHERE id = ?",
                     arguments: [record.title, record.searchText, fields.materialName, fields.specification, fields.unit, fields.quantity, fields.movementType.rawValue, fields.stockKey, fields.stockSearch, record.id])
                 lastID = record.id

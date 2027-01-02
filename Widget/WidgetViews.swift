@@ -1,4 +1,5 @@
 import SwiftUI
+import SitekeeperModel
 
 struct SmallWidgetView: View {
     var entry: SitekeeperProvider.Entry
@@ -11,47 +12,44 @@ struct SmallWidgetView: View {
 
     var body: some View {
         let signal = widgetPrimarySignal(for: data)
+        let tapDestination = data.pendingTodos > 0 ? WidgetDeepLinkURL.todos : signal.destination
 
         VStack(alignment: .leading, spacing: 6) {
             WidgetSectionHeader(
                 icon: "checklist",
-                title: widgetText("widget_label_today_todos")
+                title: widgetText("widget_label_todo")
             )
 
-            Link(destination: WidgetDeepLinkURL.todos) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("\(data.pendingTodos)")
-                        .font(.largeTitle.weight(.bold))
-                        .fontDesign(.rounded)
-                        .foregroundStyle(.primary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    Text(widgetText("widget_pending_items_text"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("\(data.pendingTodos)")
+                    .font(.largeTitle.weight(.bold))
+                    .fontDesign(.rounded)
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(widgetText("widget_pending_items_text"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .buttonStyle(.plain)
 
             Spacer(minLength: 0)
 
-            Link(destination: signal.destination) {
-                WidgetCompactSignalRow(
-                    icon: signal.icon,
-                    title: signal.title,
-                    tint: signal.tint
-                )
-            }
-            .buttonStyle(.plain)
+            WidgetCompactSignalRow(
+                icon: signal.icon,
+                title: signal.title,
+                tint: signal.tint
+            )
 
-            Text(widgetLocalizedUpdate("widget_updated_time_format", WidgetDateFormatters.timeOnly.string(from: entry.lastUpdatedDate)))
+            Text(entry.updateLabel)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .privacySensitive()
+        .widgetURL(tapDestination)
     }
 }
 
@@ -110,6 +108,16 @@ struct MediumWidgetView: View {
                                 title: firstRisk.badgeText,
                                 tint: firstRisk.tint
                             )
+                            .privacySensitive()
+                        }
+                        .buttonStyle(.plain)
+                    } else if data.isCurrentDay(at: entry.date), data.missingTodayLogCount > 0 {
+                        Link(destination: WidgetDeepLinkURL.projects) {
+                            WidgetCompactSignalRow(
+                                icon: "book.pages",
+                                title: widgetLocalizedCount("widget_missing_today_log_format", data.missingTodayLogCount),
+                                tint: Color.appWarning
+                            )
                         }
                         .buttonStyle(.plain)
                     }
@@ -117,7 +125,7 @@ struct MediumWidgetView: View {
 
                 Spacer(minLength: 0)
 
-                Text(widgetLocalizedUpdate("widget_updated_time_format", WidgetDateFormatters.timeOnly.string(from: entry.lastUpdatedDate)))
+                Text(entry.updateLabel)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -140,6 +148,7 @@ struct MediumWidgetView: View {
                 } else {
                     ForEach(data.projects.prefix(3), id: \.id) { project in
                         WidgetProjectProgressRow(project: project, showsStatus: false, showsTodo: false)
+                            .privacySensitive()
                     }
                     Spacer(minLength: 0)
                 }
@@ -147,6 +156,7 @@ struct MediumWidgetView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .privacySensitive()
     }
 }
 
@@ -172,7 +182,7 @@ struct LargeWidgetView: View {
                     title: widgetText("widget_label_overview")
                 )
                 Spacer(minLength: 8)
-                Text(widgetLocalizedUpdate("widget_updated_time_format", WidgetDateFormatters.timeOnly.string(from: entry.lastUpdatedDate)))
+                Text(entry.updateLabel)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -201,10 +211,10 @@ struct LargeWidgetView: View {
                 }
                 .buttonStyle(.plain)
 
-                Link(destination: riskTotal > 0 ? (riskLinkItems.first?.destination ?? WidgetDeepLinkURL.todos) : WidgetDeepLinkURL.todos) {
+                Link(destination: riskTotal > 0 ? (riskLinkItems.first?.destination ?? WidgetDeepLinkURL.projects) : WidgetDeepLinkURL.projects) {
                     WidgetSummaryTile(
                         icon: riskTotal > 0 ? "exclamationmark.triangle.fill" : "hammer",
-                        value: "\(riskTotal > 0 ? riskTotal : data.projects.count)",
+                        value: "\(riskTotal > 0 ? riskTotal : data.activeProjectCount)",
                         label: riskTotal > 0
                             ? widgetText("widget_label_risk")
                             : widgetText("widget_label_projects"),
@@ -224,6 +234,15 @@ struct LargeWidgetView: View {
                         .buttonStyle(.plain)
                     }
                 }
+            } else if data.isCurrentDay(at: entry.date), data.missingTodayLogCount > 0 {
+                Link(destination: WidgetDeepLinkURL.projects) {
+                    WidgetCompactSignalRow(
+                        icon: "book.pages",
+                        title: widgetLocalizedCount("widget_missing_today_log_format", data.missingTodayLogCount),
+                        tint: Color.appWarning
+                    )
+                }
+                .buttonStyle(.plain)
             }
 
             Rectangle()
@@ -242,10 +261,15 @@ struct LargeWidgetView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(data.projects.prefix(projectLimit), id: \.id) { project in
                         WidgetProjectProgressRow(project: project, showsStatus: true, showsTodo: true, compact: true)
+                            .privacySensitive()
                     }
                 }
             }
+
+            Spacer(minLength: 0)
+            WidgetQuickActionBar()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .privacySensitive()
     }
 }

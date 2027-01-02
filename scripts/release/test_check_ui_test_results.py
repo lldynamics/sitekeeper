@@ -25,6 +25,15 @@ class UITestResultTests(unittest.TestCase):
     def test_successful_tests_without_warnings_pass(self):
         checker.validate_summary(passed_summary())
 
+    def test_full_suite_checks_runtime_warnings_even_with_device_specific_skips(self):
+        summary = passed_summary() | {"totalTestCount": 2, "skippedTests": 1}
+        checker.validate_summary(summary, full_suite=True)
+        with self.assertRaises(checker.ResultValidationError):
+            checker.validate_summary(summary)
+        summary["runtimeWarnings"] = [{"issueType": "Runtime Warning", "message": "Invalid layout"}]
+        with self.assertRaisesRegex(checker.ResultValidationError, "Invalid layout"):
+            checker.validate_summary(summary, full_suite=True)
+
     def test_failed_or_empty_test_runs_fail(self):
         for change in (
             {"result": "Failed"},

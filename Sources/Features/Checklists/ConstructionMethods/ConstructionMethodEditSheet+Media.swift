@@ -57,6 +57,7 @@ extension ConstructionMethodEditSheet {
     }
 
     func appendTutorialCameraImageAttachment(_ image: UIImage) {
+        guard !didSave, !didCancel else { return }
         do {
             let attachment = try ConstructionMethodMediaImportSupport.makeImageAttachment(from: image)
             tutorialAttachments.append(attachment)
@@ -67,12 +68,19 @@ extension ConstructionMethodEditSheet {
     }
 
     func removeTutorialAttachment(_ attachment: QuickNoteAttachment) {
-        ConstructionMethodMediaImportSupport.removeAttachment(
-            attachment,
-            from: &tutorialAttachments,
-            sessionAddedFileNames: &sessionAddedFileNames,
+        tutorialAttachments.removeAll { $0.id == attachment.id }
+        guard sessionAddedFileNames.remove(attachment.fileName) != nil else { return }
+        DataStoreDeferredFileCleanup.quickNoteAttachments(
+            store.unusedNoteAttachments([attachment], drafts: tutorialAttachments),
             summary: "constructionMethodEditor.removeTutorialAttachment"
-        )
+        )?.perform()
+        persistDraftImmediately()
+    }
+
+    func cancelMediaImport() {
+        mediaImportTask?.cancel()
+        mediaImportTask = nil
+        finishTutorialMediaImport()
     }
 
     func startTutorialMediaImport() {
@@ -87,31 +95,31 @@ extension ConstructionMethodEditSheet {
     }
 
     func importTutorialMediaItems(_ items: [PhotosPickerItem]) async {
-        guard !items.isEmpty else { return }
-        await MainActor.run {
-            startTutorialMediaImport()
-        }
+        guard !Task.isCancelled, !items.isEmpty else { return }
+        startTutorialMediaImport()
         defer {
-            Task { @MainActor in
-                finishTutorialMediaImport()
-            }
+            if !Task.isCancelled { finishTutorialMediaImport() }
         }
 
-        let importedFileNames = await ConstructionMethodMediaImportSupport.importMediaItems(
+        await ConstructionMethodMediaImportSupport.importMediaItems(
             items,
             setProgressMessage: { message in
-                tutorialMediaImportMessage = message
+                if !Task.isCancelled { tutorialMediaImportMessage = message }
             },
             appendAttachment: { attachment in
+                guard !Task.isCancelled, !didSave, !didCancel else {
+                    DataStoreDeferredFileCleanup.quickNoteAttachments(
+                        [attachment], summary: "constructionMethodEditor.cancelImport"
+                    )?.perform()
+                    return
+                }
+                sessionAddedFileNames.insert(attachment.fileName)
                 tutorialAttachments.append(attachment)
             },
             reportError: { message in
-                showError(message)
+                if !Task.isCancelled { showError(message) }
             }
         )
-        await MainActor.run {
-            sessionAddedFileNames.formUnion(importedFileNames)
-        }
     }
 
     func showError(_ message: String) {

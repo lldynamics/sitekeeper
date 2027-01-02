@@ -164,7 +164,11 @@ struct PracticalFinanceMaterialTests {
         let none = try #require(MaterialFollowUpSummary.rows(projectID: projectID, materials: [plan], movements: []).first)
         #expect(none.followUpStatus == .notPurchased && none.reviewReason == nil)
     }
+}
 
+// MARK: - Receipt conflicts and follow-up reports
+
+extension PracticalFinanceMaterialTests {
     @Test func excessReceiptsStayVisibleForReviewInsteadOfBeingClampedToComplete() throws {
         let projectID = UUID()
         for status in MaterialPurchaseStatus.allCases {

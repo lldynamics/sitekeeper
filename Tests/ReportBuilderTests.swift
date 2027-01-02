@@ -5,8 +5,35 @@ import UIKit
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct ReportBuilderTests {
-    private func makeSampleStore() -> DataStore {
+    @Test func fastEscapingPreservesDelimitedTextNumbersAndUnicode() {
+        let cells = ["", "现场,一层", "\"A\"\n第二行", "-1.20e+3", "+.5", "+1.", "  +1", "＝", "🧰", "\u{0001}@x"]
+        let expected = "\"\",\"现场,一层\",\"\"\"A\"\"\n第二行\",\"-1.20e+3\",\"+.5\",\"+1.\",\"'  +1\",\"＝\",\"🧰\",\"'\u{0001}@x\""
+        #expect(ReportBuilder.csv(cells) == expected)
+        #expect(ReportBuilder.csv([]).isEmpty)
+        for field in ["普通", "👩‍🔧", "&amp; \"<签字>\"", "\n>\u{301}&", "\r\n", "🇨🇳", ""] {
+            let reference = field.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+            #expect(Array(ReportBuilder.escapeHTML(field).utf8) == Array(reference.utf8))
+        }
+        for field in ["+1e", "-1\n", "\t-1", " -5", "|DDE", "+1-2", "=2*4", "-."] {
+            #expect(ReportBuilder.spreadsheetText(field) == "'" + field)
+        }
+    }
+
+    @Test func spreadsheetControlPrefixesAndExportPaths() {
+        for text in ["|cmd", "\t123", "\rabc", "\nabc", "  =SUM(A1)"] {
+            #expect(ReportBuilder.spreadsheetText(text) == "'" + text)
+        }
+        #expect(ReportBuilder.spreadsheetText("-10.25") == "-10.25")
+        let safe = ExportFileURLPreparer.sanitizedFileName("../a\\b:\0", fallbackExtension: "csv")
+        #expect(!safe.contains("..") && !safe.contains("/") && !safe.contains("\\") && !safe.contains(":") && !safe.contains("\0"))
+    }
+
+    func makeSampleStore() -> DataStore {
         TransferLimitPolicy.setRuntimeProfileOverride(.development)
         let store = DataStore()
         store.clearAllBusinessData(deleteStoredFiles: false)
@@ -14,11 +41,26 @@ struct ReportBuilderTests {
         return store
     }
 
-    private func pdfText(_ data: Data) -> String {
+    func pdfText(_ data: Data) -> String {
         guard let document = PDFDocument(data: data) else { return "" }
         return (0..<document.pageCount)
             .compactMap { document.page(at: $0)?.string }
             .joined(separator: "\n")
+    }
+
+    @Test func deliveryArchiveNamesSkipPreexistingSuffixesForSharedFiles() {
+        let projectID = UUID()
+        let fileNames = ["source.pdf", "source-2.pdf", "source.pdf", "source-4.pdf", "source.pdf", "source.pdf"]
+        let documents = fileNames.map { ProjectDocument(projectId: projectID, title: "Receipt", fileName: $0) }
+        let references = ReportBuilder.projectPackageSourceReferences(
+            documents: documents, drawings: [], logs: [], quickNotes: []
+        )
+
+        #expect(references.map(\.fileName) == fileNames)
+        #expect(references.map { ($0.archivePath as NSString).lastPathComponent } == [
+            "Receipt-source.pdf", "Receipt-source-2.pdf", "Receipt-source-3.pdf",
+            "Receipt-source-4.pdf", "Receipt-source-5.pdf", "Receipt-source-6.pdf"
+        ])
     }
 
     @Test func spreadsheetSerializersNeutralizeFormulaPrefixesAndPreserveNumbers() {
@@ -98,10 +140,10 @@ struct ReportBuilderTests {
         #expect(!text.contains("[quote_items]"))
     }
 
-    @Test func csvExportsStableRawAndDisplayAmountColumns() throws {
+    private func makeAmountColumnSnapshot() -> BackupSnapshot {
         let projectId = UUID()
         let documentId = UUID()
-        let snapshot = BackupSnapshot(
+        return BackupSnapshot(
             materialItems: [
                 MaterialItem(name: "水泥", quantity: NumericInputSupport.quantity("2"), unit: "袋", unitPrice: NumericInputSupport.money("35.5"), projectId: projectId)
             ],
@@ -146,6 +188,10 @@ struct ReportBuilderTests {
             ],
             templates: []
         )
+    }
+
+    @Test func csvExportsStableRawAndDisplayAmountColumns() throws {
+        let snapshot = makeAmountColumnSnapshot()
 
         var options = ExportContentOptions()
         options.includeDailyLogs = false
@@ -190,296 +236,6 @@ struct ReportBuilderTests {
     }
 
     // MARK: - HTML Report Export
-}
-
-// MARK: - Human-readable formats
-extension ReportBuilderTests {
-    @Test func makeHTMLReportProducesData() throws {
-        let store = makeSampleStore()
-        let snapshot = store.makeSnapshot(includePhotoFiles: false)
-
-        let html = ReportBuilder.makeHTMLReport(snapshot: snapshot, options: ExportContentOptions())
-        #expect(!html.isEmpty)
-        let text = try #require(String(data: html, encoding: .utf8))
-        #expect(text.contains("<table"))
-    }
-
-    // MARK: - PDF Export
-
-    @Test func humanReadableExportsShowLocalTimesInsteadOfStoredUTCTimestamps() {
-        let projectID = UUID()
-        let stored = "2026-10-21 23:30:00Z"
-        let local = Formatters.displayDateText(stored)
-        let snapshot = BackupSnapshot(
-            materialItems: [],
-            quoteItems: [],
-            laborRecords: [],
-            projects: [Project(id: projectID, name: "时间项目", location: "", status: .active)],
-            dailyLogs: [],
-            historyRecords: [],
-            projectFinancialRecords: [ProjectFinancialRecord(projectId: projectID, date: BusinessDateValue(legacyText: stored), amount: NumericInputSupport.money("10"))],
-            quickNotes: [QuickNote(title: "时间笔记", content: "内容", projectId: projectID, createdAt: BusinessDateValue(legacyText: stored), updatedAt: BusinessDateValue(legacyText: stored))],
-            templates: []
-        )
-        let pdf = pdfText(ReportBuilder.makePDF(snapshot: snapshot, options: ExportContentOptions()))
-        let html = String(decoding: ReportBuilder.makeHTMLReport(snapshot: snapshot, options: ExportContentOptions()), as: UTF8.self)
-        #expect(local != stored)
-        for text in [pdf, html] {
-            #expect(text.contains(local))
-            #expect(!text.contains(stored))
-        }
-    }
-
-    @Test func makePDFProducesData() {
-        let store = makeSampleStore()
-        let snapshot = store.makeSnapshot(includePhotoFiles: false)
-
-        let pdf = ReportBuilder.makePDF(snapshot: snapshot, options: ExportContentOptions())
-        #expect(!pdf.isEmpty)
-    }
-
-    @Test func reportBuilderExportsOperationAuditOnlyWhenEnabled() throws {
-        let snapshot = BackupSnapshot(
-            materialItems: [],
-            quoteItems: [],
-            laborRecords: [],
-            projects: [],
-            dailyLogs: [],
-            historyRecords: [],
-            templates: []
-        )
-        let auditEntry = OperationAuditEntry(
-            id: UUID(uuidString: "11111111-2222-3333-4444-555555555555") ?? UUID(),
-            timestamp: Date(timeIntervalSince1970: 1_766_000_000).timeIntervalSince1970,
-            action: .import,
-            outcome: .failed,
-            summary: "导入失败",
-            detail: "stage=staging_files",
-            source: "BackupView"
-        )
-
-        var disabledOptions = ExportContentOptions()
-        disabledOptions.operationAuditEntries = [auditEntry]
-        let disabledCSV = String(data: ReportBuilder.makeCSV(snapshot: snapshot, options: disabledOptions), encoding: .utf8) ?? ""
-        #expect(!disabledCSV.contains("[operation_audit_log]"))
-
-        var options = ExportContentOptions()
-        options.includeOperationAuditLogs = true
-        options.operationAuditEntries = [auditEntry]
-
-        let csv = String(data: ReportBuilder.makeCSV(snapshot: snapshot, options: options), encoding: .utf8) ?? ""
-        #expect(csv.contains("[operation_audit_log]"))
-        #expect(csv.contains("\"timestamp\",\"action_key\",\"action_display\",\"outcome_key\",\"outcome_display\",\"summary\",\"detail\",\"source\",\"id\""))
-        #expect(csv.contains("stage=staging_files"))
-
-        let html = String(data: ReportBuilder.makeHTMLReport(snapshot: snapshot, options: options), encoding: .utf8) ?? ""
-        #expect(html.contains("操作审计日志"))
-        #expect(html.contains("BackupView"))
-
-        let pdf = ReportBuilder.makePDF(snapshot: snapshot, options: options)
-        let extractedPDFText = pdfText(pdf)
-        #expect(extractedPDFText.contains("操作审计日志"))
-        #expect(extractedPDFText.contains("stage=staging_files"))
-    }
-
-    // MARK: - Quotation PDF
-
-    @Test func makeQuotationPDFProducesData() {
-        let item = QuoteItem(name: "电缆", unitPrice: NumericInputSupport.money("100"), quantity: NumericInputSupport.quantity("2"), unit: "米", notes: "", taxRate: NumericInputSupport.quantity("0"), discountRate: NumericInputSupport.quantity("0"), projectId: nil)
-        let pdf = ReportBuilder.makeQuotationPDF(title: "报价单", items: [item], projects: [])
-        #expect(pdf.count > 100)
-    }
-
-    @Test func quotationPDFMarksIncompleteAmountsForReview() {
-        let item = QuoteItem(name: "Missing price", unitPrice: .empty, quantity: 2, unit: "m", notes: "",
-                             taxRate: 0, discountRate: 0)
-        let text = pdfText(ReportBuilder.makeQuotationPDF(title: "Quote", items: [item], projects: []))
-        #expect(text.contains(ReportBuilder.loc("cost_basis_unknown")))
-    }
-
-    @Test func projectPDFsKeepQuoteVersionsAndCostSourcesSeparate() {
-        let project = Project(name: "Scope", location: "", contractAmount: 1000, materialCost: 100, laborCost: 200,
-                              businessQuoteVersion: "V1")
-        let current = QuoteItem(name: "Current", unitPrice: 10, quantity: 2, unit: "项", notes: "", taxRate: 0, discountRate: 0,
-                                versionName: "V1", status: .confirmed, projectId: project.id)
-        let previous = QuoteItem(name: "Previous", unitPrice: 30, quantity: 2, unit: "项", notes: "", taxRate: 0, discountRate: 0,
-                                 versionName: "V2", status: .confirmed, projectId: project.id)
-        let records = [ProjectFinancialRecord(projectId: project.id, direction: .expense, amount: 12),
-                       ProjectFinancialRecord(projectId: UUID(), direction: .income, category: .collection, amount: 999)]
-        let reports = [
-            ReportBuilder.makeProjectArchiveReportPDF(project: project, materials: [], quotes: [current, previous], labor: [],
-                                                      logs: [], tasks: [], todos: [], financialRecords: records),
-            ReportBuilder.makeProjectPackagePDF(project: project, materials: [], quotes: [current, previous], labor: [],
-                                                logs: [], tasks: [], todos: [], financialRecords: records)
-        ]
-        let quoteLine = ReportBuilder.locFormat("report_scope_quote_format", "V1", ReportBuilder.money(20), ReportBuilder.money(80))
-            .filter { !$0.isWhitespace }
-        let costLine = ReportBuilder.locFormat("report_scope_cost_format", ReportBuilder.money(100), ReportBuilder.money(200))
-            .filter { !$0.isWhitespace }
-        for report in reports {
-            let text = pdfText(report).filter { !$0.isWhitespace }
-            #expect(text.contains(quoteLine))
-            #expect(text.contains(costLine))
-            #expect(text.contains(ReportBuilder.money(700).filter { !$0.isWhitespace }))
-        }
-    }
-
-    @Test func businessPDFPagesRenderVisibleContent() throws {
-        let project = Project(name: "Rendering fixture", location: "", contractAmount: 1000,
-                              materialCost: 100, laborCost: 200, businessQuoteVersion: "V1")
-        let quotes = (0..<45).map { index in
-            QuoteItem(name: "Rendering item \(index)", unitPrice: 10, quantity: 2, unit: "m", notes: "",
-                      taxRate: 0, discountRate: 0, versionName: "V1", status: .confirmed, projectId: project.id)
-        }
-        let reports = [
-            ReportBuilder.makeQuotationPDF(title: "Rendering quote", items: quotes, projects: [project]),
-            ReportBuilder.makeProjectArchiveReportPDF(project: project, materials: [], quotes: quotes, labor: [],
-                                                      logs: [], tasks: [], todos: []),
-            ReportBuilder.makeProjectPackagePDF(project: project, materials: [], quotes: quotes, labor: [],
-                                                logs: [], tasks: [], todos: [])
-        ]
-        for (index, data) in reports.enumerated() {
-            let document = try #require(PDFDocument(data: data))
-            #expect(document.pageCount > 0)
-            if index == 0 { #expect(document.pageCount > 1) }
-            for pageIndex in 0..<document.pageCount {
-                let page = try #require(document.page(at: pageIndex))
-                let image = try #require(page.thumbnail(of: CGSize(width: 300, height: 420), for: .mediaBox).cgImage)
-                #expect(darkPixelCount(in: image) > 20, "Report \(index), page \(pageIndex) should render visible content")
-            }
-        }
-    }
-
-    @Test func projectPackageTablesFitInsidePageMargins() throws {
-        let project = Project(name: "Margins", location: "", businessQuoteVersion: "V1")
-        let quotes = (0..<48).map { index in
-            QuoteItem(name: "Cable \(index)", unitPrice: 10, quantity: 2, unit: "m", notes: "Installed",
-                      taxRate: 0, discountRate: 0, versionName: "V1", status: .confirmed, projectId: project.id)
-        }
-        let records = [ProjectFinancialRecord(projectId: project.id, direction: .income,
-                                              category: .collection, amount: 1200, counterparty: "Customer",
-                                              invoiceNumber: "RC-001", note: "Payment")]
-        let data = ReportBuilder.makeProjectPackagePDF(project: project, materials: [], quotes: quotes, labor: [],
-                                                       logs: [], tasks: [], todos: [], financialRecords: records)
-        let document = try #require(PDFDocument(data: data))
-        let pages = (0..<document.pageCount).compactMap { document.page(at: $0) }
-        let quotePages = pages.filter { $0.string?.contains("Cable ") == true }
-        let financePages = pages.filter { $0.string?.contains("RC-001") == true }
-        #expect(quotePages.count >= 2)
-        #expect(financePages.count == 1)
-        for (section, matching) in [("quotation", quotePages), ("finance", financePages)] {
-            for page in matching {
-                let image = try #require(page.thumbnail(of: CGSize(width: 595, height: 842), for: .mediaBox).cgImage)
-                let marginPixels = max(1, Int(CGFloat(image.width) * 32 / 595))
-                #expect(darkPixelCount(in: image) > 20)
-                #expect(darkPixelCount(in: image, rightMargin: marginPixels) == 0,
-                        "The \(section) page must leave a clear right margin for printing.")
-            }
-        }
-    }
-
-    private func darkPixelCount(in image: CGImage, rightMargin: Int? = nil) -> Int {
-        let width = image.width, height = image.height
-        var pixels = [UInt8](repeating: 255, count: width * height * 4)
-        return pixels.withUnsafeMutableBytes { buffer in
-            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height,
-                                          bitsPerComponent: 8, bytesPerRow: width * 4,
-                                          space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
-            context.setFillColor(UIColor.white.cgColor)
-            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            let values = buffer.bindMemory(to: UInt8.self)
-            return stride(from: 0, to: values.count, by: 4).reduce(into: 0) { count, offset in
-                if let rightMargin, (offset / 4) % width < max(0, width - rightMargin) { return }
-                if values[offset] < 225 && values[offset + 1] < 225 && values[offset + 2] < 225 { count += 1 }
-            }
-        }
-    }
-
-    // MARK: - Daily Logs In Full PDF
-
-    @Test func makeFullPDFWithDailyLogsProducesData() {
-        let store = makeSampleStore()
-        let snapshot = store.makeSnapshot(includePhotoFiles: false)
-        var options = ExportContentOptions()
-        options.includeDailyLogs = true
-
-        let pdf = ReportBuilder.makePDF(snapshot: snapshot, options: options)
-        #expect(!pdf.isEmpty)
-    }
-
-    // MARK: - Quote calculations
-
-    @Test func quoteLineTotalEmptyValues() {
-        let item = QuoteItem(name: "", unitPrice: NumericInputSupport.money(""), quantity: NumericInputSupport.quantity(""), unit: "", notes: "", taxRate: NumericInputSupport.quantity(""), discountRate: NumericInputSupport.quantity(""), projectId: nil)
-        #expect(ReportBuilder.quoteLineTotal(item) == 0)
-    }
-
-    @Test func quoteGrandTotalWithTaxAndDiscount() {
-        let item = QuoteItem(name: "配电箱", unitPrice: NumericInputSupport.money("500"), quantity: NumericInputSupport.quantity("3"), unit: "台", notes: "", taxRate: NumericInputSupport.quantity("13"), discountRate: NumericInputSupport.quantity("5"), projectId: nil)
-        let grand = ReportBuilder.quoteGrandTotal(item)
-        #expect(grand == 1620)
-    }
-
-    @Test func csvEscaping() {
-        let result = ReportBuilder.csv(["hello", "contains,comma", "normal"])
-        #expect(result.contains("\"contains,comma\""))
-    }
-
-    // MARK: - 不串项目测试
-
-    @Test func csvIncludesProjectIdsForTraceability() {
-        let store = DataStore()
-        let p1 = Project(name: "项目A", location: "地址A", status: .active)
-        let p2 = Project(name: "项目B", location: "地址B", status: .active)
-        store.replaceProjects([p1, p2])
-        store.replaceMaterialItems([
-            MaterialItem(name: "水泥", quantity: NumericInputSupport.quantity("10"), unit: "吨", unitPrice: NumericInputSupport.money("300"), projectId: p1.id),
-            MaterialItem(name: "钢筋", quantity: NumericInputSupport.quantity("5"), unit: "吨", unitPrice: NumericInputSupport.money("4000"), projectId: p2.id)
-        ])
-        store.replaceQuickNotes([
-            QuickNote(title: "笔记A", content: "项目A备注", projectId: p1.id),
-            QuickNote(title: "笔记B", content: "项目B备注", projectId: p2.id)
-        ])
-        store.replaceProjectContacts([
-            ProjectContact(projectId: p1.id, name: "张三", role: .owner, phone: "13800138000"),
-            ProjectContact(projectId: p2.id, name: "李四", role: .team, phone: "13900139000")
-        ])
-        store.replaceProjectFinancialRecords([
-            ProjectFinancialRecord(
-                projectId: p1.id,
-                date: .empty,
-                direction: .income,
-                category: .collection,
-                amount: NumericInputSupport.money("1000"),
-                counterparty: "客户A"
-            ),
-            ProjectFinancialRecord(
-                projectId: p2.id,
-                date: .empty,
-                direction: .income,
-                category: .collection,
-                amount: NumericInputSupport.money("2000"),
-                counterparty: "客户B"
-            )
-        ])
-
-        let snapshot = store.makeSnapshot(includePhotoFiles: false)
-        let csv = ReportBuilder.makeCSV(snapshot: snapshot, options: ExportContentOptions())
-        let text = String(data: csv, encoding: .utf8) ?? ""
-
-        #expect(text.contains("水泥"))
-        #expect(text.contains("钢筋"))
-        #expect(text.contains("笔记A"))
-        #expect(text.contains("笔记B"))
-        #expect(text.contains("张三"))
-        #expect(text.contains("李四"))
-        #expect(text.contains("project_id"))
-        #expect(!text.contains("项目ID"))
-        #expect(text.contains(p1.id.uuidString))
-        #expect(text.contains(p2.id.uuidString))
-    }
 }
 
 // MARK: - Project scope and module coverage
@@ -529,8 +285,7 @@ extension ReportBuilderTests {
         #expect(snapshot.projects.count == 2)
     }
 
-    @Test func exportSupportsAllNewModules() {
-        let store = makeSampleStore()
+    private func populateExportModules(in store: DataStore) {
         let projectId = store.projects.first?.id ?? UUID()
         store.replaceProjectContacts([
             ProjectContact(projectId: projectId, name: "联系人测试", role: .owner, phone: "13800138000")
@@ -558,6 +313,11 @@ extension ReportBuilderTests {
         store.replaceQuickNotes([
             QuickNote(title: "随手记测试", content: "现场备注", projectId: projectId)
         ])
+    }
+
+    @Test func exportSupportsAllNewModules() {
+        let store = makeSampleStore()
+        populateExportModules(in: store)
         let snapshot = store.makeSnapshot(includePhotoFiles: false)
 
         var options = ExportContentOptions()
@@ -606,5 +366,67 @@ extension ReportBuilderTests {
         #expect(extractedPDFText.contains("随手记"))
         #expect(extractedPDFText.contains("项目财务流水"))
         #expect(extractedPDFText.contains("施工资料清单"))
+    }
+}
+
+extension ReportBuilderTests {
+    @Test func projectSheetUsesCollectionAndDistinguishesMissingInvalidAndExplicitZero() throws {
+        var project = Project(name: "Collections", location: "")
+        project.paidAmount = 91
+        var snapshot = BackupSnapshot(materialItems: [], quoteItems: [], laborRecords: [], projects: [project], dailyLogs: [], historyRecords: [], templates: [])
+        snapshot.projectFinancialRecords = [ProjectFinancialRecord(projectId: project.id, direction: .income, category: .collection, amount: 152)]
+        let sheet = ReportBuilder.projectsXLSXSheet(snapshot: snapshot, includeFinance: true)
+        guard case .currency(let paid) = sheet.rows[0][5], case .formula(_, let cache, _) = sheet.summaryRow?[5] else {
+            Issue.record("Expected collection and cached formula")
+            return
+        }
+        #expect(paid == 152 && cache == 152)
+        let hidden = ReportBuilder.projectsXLSXSheet(snapshot: snapshot, includeFinance: false)
+        guard case .empty = hidden.rows[0][5] else {
+            Issue.record("Excluded finance must be empty")
+            return
+        }
+        snapshot.projectFinancialRecords = []
+        snapshot.projects[0].paidAmount = .empty
+        let missing = ReportBuilder.projectsXLSXSheet(snapshot: snapshot, includeFinance: true)
+        guard case .empty = missing.rows[0][5] else {
+            Issue.record("Missing amount is unknown")
+            return
+        }
+        snapshot.projects[0].paidAmount = .zero
+        let zero = ReportBuilder.projectsXLSXSheet(snapshot: snapshot, includeFinance: true)
+        guard case .currency(let amount) = zero.rows[0][5] else {
+            Issue.record("Zero is a number")
+            return
+        }
+        #expect(amount == 0)
+        snapshot.projects[0].paidAmount = NumericInputSupport.money("bad")
+        let invalid = ReportBuilder.projectsXLSXSheet(snapshot: snapshot, includeFinance: true)
+        guard case .text = invalid.rows[0][5], case .text = invalid.summaryRow?[5] else {
+            Issue.record("Invalid input must not produce a numeric total")
+            return
+        }
+    }
+
+    @Test func materialSheetRefusesInvalidRowsButAllowsOptionalBlankFields() {
+        var item = MaterialSheetItem(name: "Beam", specification: "", unit: "m", quantity: "2", unitPrice: "1.5")
+        #expect(MaterialSheetLogicHelpers.canExport([item]))
+        #expect(MaterialSheetLogicHelpers.totals(for: [item]).grand == 3)
+        for invalid in ["-1", "not-a-number", String(repeating: "9", count: 150)] {
+            item.quantity = invalid
+            #expect(MaterialSheetLogicHelpers.hasInvalidAmount(item))
+            #expect(!MaterialSheetLogicHelpers.canExport([item]))
+        }
+    }
+
+    @Test func photoWallPaginationAndCancellation() async throws {
+        let rows = (0..<13).map { ReportPhotoItem(date: .empty, projectName: "A", tag: "p\($0)", note: "", fileName: "") }
+        let data = await ReportBuilder.makePhotoWallPDFAsync(title: "photos", items: rows)
+        #expect(PDFDocument(data: data)?.pageCount == 3)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await ReportBuilder.makePhotoWallPDFAsync(title: "cancel", items: rows)
+        }
+        #expect(await cancelled.value.isEmpty)
     }
 }

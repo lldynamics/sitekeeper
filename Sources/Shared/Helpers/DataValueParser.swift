@@ -7,12 +7,13 @@ enum DataValueParser {
         decimalValueIfPresent(from: text) ?? .zero
     }
 
+    static func firstDecimalTokenRange(in text: String) -> Range<String.Index>? {
+        text.range(of: #"[-+]?\.?[0-9][0-9,.]*"#, options: .regularExpression)
+    }
+
     static func decimalValueIfPresent(from text: String, requiresEntireString: Bool = false) -> Decimal? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let range = trimmed.range(
-            of: #"[-+]?[0-9][0-9,.]*"#,
-            options: .regularExpression
-        ) else {
+        guard let range = firstDecimalTokenRange(in: trimmed) else {
             return nil
         }
 
@@ -20,7 +21,10 @@ enum DataValueParser {
             return nil
         }
 
-        let token = normalizedDecimalToken(String(trimmed[range]))
+        var token = normalizedDecimalToken(String(trimmed[range]))
+        if token.dropLeadingSign().first == "." {
+            token.insert("0", at: token.dropLeadingSign().startIndex)
+        }
         guard token.range(
             of: #"[-+]?[0-9]+(\.[0-9]*)?"#,
             options: .regularExpression

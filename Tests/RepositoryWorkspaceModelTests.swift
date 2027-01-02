@@ -4,6 +4,20 @@ import Testing
 
 @MainActor
 struct RepositoryWorkspaceModelTests {
+    @Test func cancelledDetailLoadIsSilentAndCanRetry() async throws {
+        let sample = RepositoryTestFixture.sample()
+        let repository = try JSONSnapshotRepository(snapshot: sample)
+        let original = sample.dailyLogs[0]
+        let editor = RepositoryRecordEditor(repository: repository, collection: .dailyLogs, id: original.id, initial: original)
+        await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await editor.load()
+        }.value
+        #expect(!editor.isLoaded && !editor.isBusy && editor.errorMessage == nil)
+        await editor.load()
+        #expect(editor.isLoaded && editor.revision == 0)
+    }
+
     @Test func boundedPagesNavigateAndRecoverFromConcurrentWrites() async throws {
         let fixture = try RepositoryTestFixture()
         defer { fixture.cleanup() }

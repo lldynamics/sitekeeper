@@ -11,11 +11,11 @@ enum AppSurfaceTone {
     var fillStyle: AnyShapeStyle {
         switch self {
         case .grouped:
-            AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground))
+            AnyShapeStyle(Color.appCardBackground)
         case .secondary:
-            AnyShapeStyle(Color(uiColor: .secondarySystemBackground))
+            AnyShapeStyle(Color.appSubCardBackground)
         case .tertiary:
-            AnyShapeStyle(Color(uiColor: .tertiarySystemGroupedBackground))
+            AnyShapeStyle(Color.appSubCardBackground)
         case .materialThin:
             AnyShapeStyle(.ultraThinMaterial)
         case .materialThick:
@@ -122,24 +122,28 @@ struct AppSurface<Content: View>: View {
 
 enum AppSurfaceDefaults {
     static var stroke: Color {
-        Color(light: UIColor(white: 0, alpha: 0.04), dark: UIColor(white: 1, alpha: 0.08))
+        Color.appEngineeringStroke
     }
+
+    static let strokeWidth: CGFloat = 1
 }
 
 struct AppPanel<Content: View>: View {
     let tone: AppSurfaceTone
-    var cornerRadius: CGFloat = 16
+    var cornerRadius: CGFloat = AppCornerRadius.card
     var padding: CGFloat = AppSpacing.normal
     var shadow: AppSurfaceShadow = .card
     var stroke: Color? = AppSurfaceDefaults.stroke
+    var strokeWidth: CGFloat = AppSurfaceDefaults.strokeWidth
     @ViewBuilder let content: Content
 
     init(
         tone: AppSurfaceTone = .grouped,
-        cornerRadius: CGFloat = 16,
+        cornerRadius: CGFloat = AppCornerRadius.card,
         padding: CGFloat = AppSpacing.normal,
         shadow: AppSurfaceShadow = .card,
         stroke: Color? = AppSurfaceDefaults.stroke,
+        strokeWidth: CGFloat = AppSurfaceDefaults.strokeWidth,
         @ViewBuilder content: () -> Content
     ) {
         self.tone = tone
@@ -147,6 +151,7 @@ struct AppPanel<Content: View>: View {
         self.padding = padding
         self.shadow = shadow
         self.stroke = stroke
+        self.strokeWidth = strokeWidth
         self.content = content()
     }
 
@@ -155,7 +160,8 @@ struct AppPanel<Content: View>: View {
             tone: tone,
             cornerRadius: cornerRadius,
             shadow: shadow,
-            stroke: stroke
+            stroke: stroke,
+            strokeWidth: strokeWidth
         ) {
             content
                 .padding(padding)

@@ -14,7 +14,7 @@
 
 在 iPhone 或 iPad 上通过 [App Store 香港区](https://apps.apple.com/hk/app/%E5%B7%A5%E5%9C%B0%E6%8E%8C%E6%9F%9C/id6766023111?uo=4)或[美国区](https://apps.apple.com/us/app/%E5%B7%A5%E5%9C%B0%E6%8E%8C%E6%9F%9C/id6766023111?uo=4)安装**工地掌柜**。需要 iOS 17.0 / iPadOS 17.0 或更高版本，无需注册或登录应用账号。
 
-**地区说明（2026年10月30日）：**香港区和美国区已显示 1.0.4。中国大陆 App Store 当前暂不可下载，所需的 ICP 备案信息仍待补齐；能否下载以你的 Apple 账户所在地区的商店页面为准。
+当前[源码配置](project.yml)为 **1.0.5（构建号 5）**。已发布版本、更新说明及下载范围以你的 Apple 账户所在地区的 [App Store 版本记录](https://apps.apple.com/hk/app/%E5%B7%A5%E5%9C%B0%E6%8E%8C%E6%9F%9C/id6766023111?uo=4)为准。
 
 ## 3步上手
 
@@ -23,16 +23,6 @@
 3. **预览后分享。**从“更多操作 → 现场汇报与核对 → 施工日报与周报 → 预览正文 PDF”查看项目、日期和内容，再自行选择是否分享。
 
 **保留备份：**进入“我的 → 数据管理 → 备份恢复”，在“本地备份”中选择“导出完整备份 ZIP”；iPad 也提供“生成本地备份 ZIP”快捷按钮。记录默认保存在本机，可选的 iCloud 功能用于同一 Apple ID 的备份与恢复，不是多人实时协作。
-
-## 1.0.4更新摘要
-
-- 改善工程收支、待收款及材料人工成本的展示，增加计算口径和待核对提示。
-- 改善报价筛选、金额汇总及导出 PDF 中的金额说明。
-- 改进 iPad 浮动键盘下的字段切换和表单取消操作。
-- 改善 iPhone、iPad 待办与进度列表的筛选和位置保持。
-- 修复 iPad 工程详情手动滚动后，再次选择“成本”未重新定位的问题。
-
-完整发布说明见 [App Store 版本记录](https://apps.apple.com/hk/app/%E5%B7%A5%E5%9C%B0%E6%8E%8C%E6%9F%9C/id6766023111?uo=4)。下面的源码构建步骤面向开发者。
 
 ## 当前功能
 
@@ -85,28 +75,11 @@ bash bootstrap.sh
 
 ## 验证命令
 
-先获取可用模拟器 UDID（测试必须指定具体设备）：
+使用 Xcode 27.3。预检通过共享协调脚本取得设备锁，默认不新建、不清除设备。可设置 SITEKEEPER_SIMULATOR_COORDINATOR 指定协调脚本。
 
 ```sh
-xcrun simctl list devices available
-```
-
-构建（仅编译 App）：
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project sitekeeper.xcodeproj -scheme sitekeeper-iOS -configuration Debug -destination 'id=<SIMULATOR_UDID>' build
-```
-
-单元测试：
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test -project sitekeeper.xcodeproj -scheme sitekeeper-iOS -destination 'id=<SIMULATOR_UDID>'
-```
-
-UI 测试：
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test -project sitekeeper.xcodeproj -scheme sitekeeper-iOS-UITests -destination 'id=<SIMULATOR_UDID>'
+scripts/release/preflight.sh --skip-tests
+bash scripts/release/run_ui_smoke.sh --device-family ipad
 ```
 
 发布预检：
@@ -127,13 +100,19 @@ scripts/release/archive_appstore.sh --dry-run
 scripts/release/archive_appstore.sh --allow-provisioning-updates
 ```
 
-仅在明确需要上传 TestFlight 且已配置 App Store Connect API 密钥时使用：
+确认要上传 TestFlight 后，可使用 App Store Connect API 密钥：
 
 ```sh
 ASC_KEY_PATH=/path/to/AuthKey.p8 \
 ASC_KEY_ID=YOUR_KEY_ID \
 ASC_ISSUER_ID=YOUR_ISSUER_ID \
 scripts/release/archive_appstore.sh --allow-provisioning-updates --upload-testflight
+```
+
+也可使用 Xcode 中已登录且有上传权限的团队账号。使用此方式时不要设置上述三个 API 环境变量。
+
+```sh
+scripts/release/archive_appstore.sh --allow-provisioning-updates --upload-testflight --use-xcode-account
 ```
 
 归档产物默认位于 `build/AppStore/<版本-构建-时间>/`。脚本默认不会上传 TestFlight。
@@ -168,6 +147,7 @@ scripts/dev/install_git_hooks.sh
 
 - `Sources/App`：应用入口和底部导航。
 - `Sources/Features`：英文功能目录 `Calculators`、`Checklists`、`Dashboard`、`QuickNotes`、`Profile`、`Projects`，内部继续按业务领域归组。
+- [Sources/Shared/Core](Sources/Shared/Core/Package.swift) 是一个 Swift 6 本地包，提供计算库 `SitekeeperCalc` 和小组件共享模型及运行时工具库 `SitekeeperModel`。主应用使用 Swift 5 语言模式并开启完整并发检查。
 - `Sources/Shared/Models`：共享领域模型。
 - `Sources/Shared/Services`：持久化、备份、归档、文件存储、报表、搜索等服务。
 - `Sources/Shared/Helpers` 与 `Views`：公共辅助和通用组件。
@@ -177,8 +157,10 @@ scripts/dev/install_git_hooks.sh
 ## 扩展新功能
 
 - 新增计算器：在 `Sources/Features/Calculators` 新建视图，并在 `CalculatorDestination.swift` 中补充类型、元数据和目标视图。工具箱通过 `QuickToolViews.swift` 使用这一份注册表，无需单独增加计算器首页。
-- 新增持久化数据：在 `DataStore.swift` 增加模型字段，并同步考虑备份、导出和删除项目时的清理逻辑。
-- 新增工程公式：优先放到 `EngineeringCalculations.swift`，再补对应单元测试。
+- 在对应领域模型上增加字段，保持旧记录解码兼容。新增集合还要同步更新[领域存储](Sources/Shared/Services/Persistence/DomainStores)、[DataStore 写入和快照路径](Sources/Shared/Services/Persistence/DataStore)与 [BackupSnapshot](Sources/Shared/Services/Backups/BackupSnapshot.swift)，验证重新加载、备份恢复和删除。
+- 可复用工程公式放到 `SitekeeperCalc`，再补对应单元测试。
+
+正式业务记录保存在 `sitekeeper.json`。SQLite 试用副本的独立修改不在常规备份内，删除前请单独导出需要保留的副本。试用副本暂停新增功能，具体范围见[数据库迁移方案](docs/architecture/database-migration.md)。
 
 普通 Debug 构建跳过完整发布守卫；可设置 `SITEKEEPER_RUN_BUILD_GUARDS=1` 启用。Release 与发布预检会执行全部守卫，搜索优先使用 ripgrep，未安装时自动使用系统 `grep -E`。
 

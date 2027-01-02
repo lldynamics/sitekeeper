@@ -3,6 +3,95 @@ import Testing
 @testable import sitekeeper
 
 struct RepositoryContractTests {
+    @Test func acceptancePDFAndLaborLinksEnforceLiveProjectScope() throws {
+        var snapshot = RepositoryTestFixture.sample()
+        snapshot.projects[1].acceptanceRecords = [.init(title: "Check", archivedDocumentID: snapshot.projectDocuments[0].id)]
+        #expect(throws: RepositoryError.crossProjectReference("acceptanceRecords.archivedDocumentID")) {
+            try RepositoryDataset(snapshot: snapshot)
+        }
+        snapshot.projects[1].acceptanceRecords = [.init(title: "Check", photoFileNames: ["../unexpected.jpg"])]
+        #expect(throws: RepositoryError.invalidRecord("attachment filename")) { try RepositoryDataset(snapshot: snapshot) }
+        snapshot.projects[1].acceptanceRecords = []
+        snapshot.projectDrawings[0].pdfWorkspace = PDFBlueprintWorkspace(issuePins: [
+            .init(pageIndex: 0, point: .init(x: 0, y: 0), todoID: UUID())
+        ])
+        #expect(throws: RepositoryError.self) { try RepositoryDataset(snapshot: snapshot) }
+        snapshot.projectDrawings[0].pdfWorkspace = nil
+        snapshot.laborRecords[0].linkedFinancialRecordID = UUID()
+        #expect(throws: RepositoryError.self) { try RepositoryDataset(snapshot: snapshot) }
+        snapshot.laborRecords[0].linkedFinancialRecordID = nil
+        snapshot.laborRecords[0].projectId = snapshot.projects[1].id
+        snapshot.projectFinancialRecords[0].origin = BusinessRecordOrigin(laborRecordIDs: [snapshot.laborRecords[0].id])
+        #expect(throws: RepositoryError.crossProjectReference("origin.laborRecordIDs")) { try RepositoryDataset(snapshot: snapshot) }
+        snapshot.laborRecords.removeAll()
+        _ = try RepositoryDataset(snapshot: snapshot)
+    }
+
+    @Test func acceptanceAndPDFChildrenRequireStableIDsBeforeDecoding() throws {
+        let id = UUID().uuidString
+        for field in ["measurements", "strokes", "issuePins"] {
+            let drawing: [String: Any] = ["id": id, "pdfWorkspace": [field: [["id": id], ["id": id]]]]
+            let raw = try JSONSerialization.data(withJSONObject: ["projectDrawings": [drawing]])
+            #expect(throws: RepositoryError.invalidRecord("projectDrawings/pdfWorkspace/" + field + "/id")) {
+                try CandidateFiles.requireStableIDs(in: raw)
+            }
+        }
+        let acceptance: [String: Any] = ["id": id, "items": [["title": "Missing ID"]]]
+        for child in [acceptance, ["title": "Missing ID"]] {
+            let project: [String: Any] = ["id": id, "acceptanceRecords": [child]]
+            let raw = try JSONSerialization.data(withJSONObject: ["projects": [project]])
+            #expect(throws: RepositoryError.self) { try CandidateFiles.requireStableIDs(in: raw) }
+        }
+    }
+
+    @Test func summaryRejectsPartialAmountsAndInexactAddition() {
+        let income = ProjectFinancialDirection.income.rawValue
+        for value in ["23abc", "-1", "NaN", ""] {
+            #expect(throws: RepositoryError.invalidAmount) { try RepositoryContract.summary(count: 1, amounts: [(value, income)]) }
+        }
+        #expect(throws: RepositoryError.invalidAmount) {
+            try RepositoryContract.summary(count: 2, amounts: [("1e100", income), ("1", income)])
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func invalidDailyLogWorkersCannotReplaceStoredValues(sqlite: Bool) async throws {
+        let fixture = try RepositoryTestFixture()
+        defer { fixture.cleanup() }
+        let repository = try await fixture.repository(sqlite: sqlite)
+        let original = fixture.snapshot.dailyLogs[0]
+        var draft = RepositoryDailyLogDraft(record: original)
+        for text in ["-2", "NaN", "2oops"] {
+            draft.workersText = text
+            #expect(throws: RepositoryError.invalidQuantity) { try draft.command() }
+            #expect(draft.workersText == text && draft.record.workers == original.workers)
+            var invalid = original
+            invalid.workers = NumericInputSupport.quantity(text)
+            await #expect(throws: RepositoryError.invalidQuantity) { try await repository.apply([.putDailyLog(invalid)], expectedRevision: 0) }
+        }
+        #expect(try await repository.revision() == 0)
+        draft.workersText = ""
+        let command = try draft.command()
+        #expect(try await repository.apply([command], expectedRevision: 0) == 1)
+        #expect(try await repository.exportSnapshot().dailyLogs[0].workers.isEmpty)
+    }
+
+    @Test func historicalOriginsRespectProjectScopeAndCadPricesRequireLiveRows() throws {
+        var snapshot = RepositoryTestFixture.sample()
+        let other = Project(name: "Other", location: "")
+        snapshot.projects.append(other)
+        snapshot.projectFinancialRecords[0].origin = BusinessRecordOrigin(materialItemID: snapshot.materialItems[0].id)
+        snapshot.materialItems[0].projectId = other.id
+        #expect(throws: RepositoryError.self) { try RepositoryDataset(snapshot: snapshot) }
+        snapshot.materialItems.removeAll()
+        _ = try RepositoryDataset(snapshot: snapshot)
+        let price = MaterialPriceEntry(name: "A")
+        snapshot.projectDrawings[0].cadWorkspace = CADWorkspace(materialLinks: ["floor": price.id])
+        #expect(throws: RepositoryError.self) { try RepositoryDataset(snapshot: snapshot) }
+        snapshot.materialPriceEntries.append(price)
+        _ = try RepositoryDataset(snapshot: snapshot)
+    }
+
     @Test(arguments: [false, true])
     func pagingDetailAndExactMoney(sqlite: Bool) async throws {
         let fixture = try RepositoryTestFixture()

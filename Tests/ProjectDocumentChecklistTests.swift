@@ -1,10 +1,32 @@
 import Foundation
 import Testing
+import ContactsUI
 import UIKit
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct ProjectDocumentChecklistTests {
+    @Test func backgroundImportPreservesBytesAndRejectsRemovedTargets() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DataStore(storageDirectory: directory)
+        await store.awaitInitialLoad()
+        let project = Project(name: "Test", location: "")
+        store.replaceProjects([project])
+        let url = directory.appendingPathComponent("receipt.txt")
+        let bytes = Data("Fixture".utf8)
+        try bytes.write(to: url)
+        let errors = await ProjectDetailAssetActions.importProjectDocuments([url], projectId: project.id, linkedFinancialRecordId: nil, store: store)
+        #expect(errors.isEmpty)
+        let doc = try #require(store.projectDocuments.first)
+        defer { DataStoreDeferredFileCleanup.projectDocumentFiles([doc.fileName], summary: "test")?.perform() }
+        #expect(ProjectDocumentStorage.data(for: doc.fileName) == bytes)
+        let invalid = await ProjectDetailAssetActions.importProjectDocuments([url], projectId: UUID(), linkedFinancialRecordId: nil, store: store)
+        #expect(invalid.count == 1 && store.projectDocuments.count == 1)
+    }
+
     @Test func exhaustedDocumentVersionDoesNotMutateTheReplacement() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("document-version-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -193,6 +215,10 @@ struct ProjectDocumentChecklistTests {
         #expect(entry.changedAt.storageText == changedAt)
         #expect(entry.reason == "报验完成")
 
+        try checkLegacyDocumentDefaults(projectId: projectId)
+    }
+
+    private func checkLegacyDocumentDefaults(projectId: UUID) throws {
         let legacyJSON = """
         {
           "id": "\(UUID().uuidString)",

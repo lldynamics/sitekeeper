@@ -50,7 +50,7 @@ extension ConstructionMethod: Searchable {
 
 extension QuoteItem: Searchable {
     var searchableFields: [String] {
-        [name]
+        [name, sectionName, notes]
     }
 }
 
@@ -74,7 +74,7 @@ extension ProjectTemplate: Searchable {
 
 extension SiteTodo: Searchable {
     var searchableFields: [String] {
-        [title, owner, dueDate.storageText, note]
+        [title, owner, dueDate.storageText, visibleNote(masked: AppPrivacyMask.isEnabled)]
     }
 }
 

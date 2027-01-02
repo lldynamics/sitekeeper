@@ -2,12 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private enum OperationAuditActionFilter: String, CaseIterable, Identifiable {
-    case all
-    case importAction
-    case restore
-    case cleanup
-    case repair
-    case delete
+    case all, importAction, restore, cleanup, repair, delete
 
     var id: String { rawValue }
 
@@ -47,11 +42,7 @@ private enum OperationAuditActionFilter: String, CaseIterable, Identifiable {
 }
 
 private enum OperationAuditOutcomeFilter: String, CaseIterable, Identifiable {
-    case all
-    case started
-    case succeeded
-    case failed
-    case cancelled
+    case all, started, succeeded, failed, cancelled
 
     var id: String { rawValue }
 
@@ -91,6 +82,7 @@ struct OperationAuditLogView: View {
     @State private var outcomeFilter: OperationAuditOutcomeFilter = .all
     @State private var searchText = ""
     @State private var refreshToken = UUID()
+    @State private var entries: [OperationAuditEntry] = []
     @State private var exportPayload: ExportPayload?
     @State private var showExporter = false
     @State private var showClearConfirm = false
@@ -108,11 +100,6 @@ struct OperationAuditLogView: View {
         self.showsNavigationTitle = showsNavigationTitle
         self.bottomContentInset = bottomContentInset
         self.onMobileScrollOffsetChange = onMobileScrollOffsetChange
-    }
-
-    private var entries: [OperationAuditEntry] {
-        _ = refreshToken
-        return OperationAuditLog.entries()
     }
 
     private var filteredEntries: [OperationAuditEntry] {
@@ -206,6 +193,13 @@ struct OperationAuditLogView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Color.clear.frame(height: bottomContentInset)
         }
+        .task(id: refreshToken) {
+            let loaded = await Task.detached(priority: .utility) { OperationAuditLog.entries() }.value
+            if !Task.isCancelled { entries = loaded }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: OperationAuditLog.didChange).receive(on: RunLoop.main)) { _ in
+            refreshToken = UUID()
+        }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索审计日志"))
         .modifier(OperationAuditInlineTitleModifier(
             isEnabled: showsNavigationTitle,
@@ -222,7 +216,7 @@ struct OperationAuditLogView: View {
         .confirmationDialog(AppLocalization.string("清空审计日志？"), isPresented: $showClearConfirm) {
             Button(AppLocalization.string("清空日志"), role: .destructive) {
                 OperationAuditLog.clear()
-                refreshToken = UUID()
+                entries = []
             }
             Button(AppLocalization.string("取消"), role: .cancel) {}
         } message: {
@@ -259,7 +253,9 @@ struct OperationAuditLogView: View {
         }
         .padding(.vertical, 2)
     }
+}
 
+extension OperationAuditLogView {
     private func exportFilteredEntries() {
         let headers = [
             AppLocalization.string("时间"),
@@ -270,7 +266,7 @@ struct OperationAuditLogView: View {
             AppLocalization.string("来源"),
             "ID"
         ]
-        let rows = filteredEntries.map { entry in
+        let rows = filteredEntries.map(\.redactedForExport).map { entry in
             ReportBuilder.csv([
                 Formatters.dateTime.string(from: Date(timeIntervalSince1970: entry.timestamp)),
                 actionLabel(entry.action),

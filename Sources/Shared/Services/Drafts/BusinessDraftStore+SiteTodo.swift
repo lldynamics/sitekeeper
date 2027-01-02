@@ -39,7 +39,7 @@ extension BusinessDraftStore {
         var committed = false
         var didApply = false
         do {
-            cleanupUnreferencedTodoPhotos(try pendingPhotoFiles(key: key), in: store)
+            try cleanupPendingPhotos(key: key, in: store, summary: "todoDraft.retry")
             let photoIDs = [draft.beforePhotoID, draft.afterPhotoID].compactMap { $0 }
             if !photoIDs.isEmpty {
                 let originals = try photoIDs.map { try photo(id: $0, key: key) }
@@ -65,7 +65,7 @@ extension BusinessDraftStore {
                 committed = true
             }
             let oldNames = [previous?.rectificationBeforePhotoFileName, previous?.rectificationAfterPhotoFileName].compactMap { $0 }
-            cleanupUnreferencedTodoPhotos(oldNames, in: store)
+            DataStoreDeferredFileCleanup.photoFiles(store.unreferencedPhotos(oldNames), summary: "todoDraft.cleanup")?.perform()
             return SiteTodoSaveReceipt(
                 record: value,
                 afterPhotoSourceID: draft.afterPhotoID == nil ? nil : draft.afterPhotoSourceID,
@@ -73,14 +73,18 @@ extension BusinessDraftStore {
                 afterPhotoContentDigest: afterPhotoContentDigest
             )
         } catch {
-            if didApply, !committed,
-               let current = store.siteTodos.first(where: { $0.id == value.id }),
-               Self.fingerprint(current) == Self.fingerprint(value) {
-                if let previous { store.updateSiteTodo(previous) } else { store.removeSiteTodos(ids: [value.id]) }
-            }
-            cleanupUnreferencedTodoPhotos(attemptNames, in: store)
+            if didApply, !committed { rollbackTodo(value, previous: previous, in: store) }
+            let removable = store.unreferencedPhotos(attemptNames, excludingDraft: key)
+            DataStoreDeferredFileCleanup.photoFiles(removable, summary: "todoDraft.cleanup")?.perform()
             throw error
         }
+    }
+
+    @MainActor
+    private func rollbackTodo(_ value: SiteTodo, previous: SiteTodo?, in store: DataStore) {
+        guard let current = store.siteTodos.first(where: { $0.id == value.id }),
+              Self.fingerprint(current) == Self.fingerprint(value) else { return }
+        if let previous { store.updateSiteTodo(previous) } else { store.removeSiteTodos(ids: [value.id]) }
     }
 
     @MainActor
@@ -88,9 +92,7 @@ extension BusinessDraftStore {
         guard store.loadState == .ready, !store.isApplyingBackup else {
             throw DataStore.PersistenceBlockedError(message: store.persistenceErrorMessage)
         }
-        let referenced = PhotoStorage.referencedFileNames(logs: store.dailyLogs, todos: store.siteTodos)
-        let unreferenced = try pendingPhotoFiles(key: key).filter { !referenced.contains($0) }
-        try DataStoreDeferredFileCleanup.deletePhotoFilesOrThrow(unreferenced, summary: "todoDraft.discard")
+        try cleanupPendingPhotos(key: key, in: store, summary: "todoDraft.discard")
         try discard(key: key)
     }
 
@@ -109,11 +111,5 @@ extension BusinessDraftStore {
         if let projectID = draft.record.projectId, !store.projects.contains(where: { $0.id == projectID }) {
             throw DataStore.PersistenceBlockedError(message: AppLocalization.string("项目不存在"))
         }
-    }
-
-    @MainActor
-    private func cleanupUnreferencedTodoPhotos(_ names: [String], in store: DataStore) {
-        let referenced = PhotoStorage.referencedFileNames(logs: store.dailyLogs, todos: store.siteTodos)
-        DataStoreDeferredFileCleanup.photoFiles(names.filter { !referenced.contains($0) }, summary: "todoDraft.cleanup")?.perform()
     }
 }

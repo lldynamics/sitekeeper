@@ -1,8 +1,6 @@
 import SwiftUI
 import Foundation
 
-enum ImportMode: String, CaseIterable { case merge, overwrite }
-
 struct CloudBackupListRow: View {
     let file: CloudBackupFile
     let isLatest: Bool
@@ -12,7 +10,7 @@ struct CloudBackupListRow: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: isLatest ? "clock.arrow.circlepath" : "icloud")
                 .foregroundStyle(isLatest ? .appWarning : .appPrimaryAction)
-                .frame(width: 20)
+                .frame(minWidth: 20)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(file.formattedModifiedAt)
@@ -27,9 +25,20 @@ struct CloudBackupListRow: View {
                 Text(file.scope?.displayName ?? AppLocalization.string("旧备份（范围未知）"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(file.uploadState.statusMessage)
+                Text(file.uploadStatusMessage)
                     .font(.caption)
-                    .foregroundStyle(file.uploadState == .uploaded ? Color.appSuccess : Color.appWarning)
+                    .foregroundStyle(file.hasConfirmedUpload ? Color.appSuccess : Color.appWarning)
+                let metadata = CloudBackupService.originMetadata(file.fileName)
+                if let origin = metadata.first {
+                    let local = !CloudBackupService.localBackups([file]).isEmpty
+                    Text(AppLocalization.string(local ? "backup.source.here" : "backup.source.other") + " · " + origin.prefix(6))
+                        .font(.caption)
+                    if metadata.count == 4, let projects = Int64(metadata[1]),
+                       let records = Int64(metadata[2]), let files = Int64(metadata[3]) {
+                        Text(String(format: AppLocalization.string("backup.library.counts"), projects, records, files))
+                            .font(.caption)
+                    }
+                }
                 Text(file.fileName)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -46,18 +55,26 @@ struct CloudBackupListRow: View {
 }
 
 struct BackupQuickStartCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let onExport: () -> Void
     let onShowImporter: () -> Void
     let onDismiss: () -> Void
 
+    private var headerLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
+            headerLayout {
                 Label(AppLocalization.string("先完成首份备份"), systemImage: "shield.lefthalf.filled.badge.checkmark")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.appWarning)
-                Spacer()
+                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 Button(AppLocalization.string("不再提示"), action: onDismiss)
+                    .buttonStyle(.borderless)
                     .font(.caption.weight(.semibold))
             }
 
@@ -90,7 +107,7 @@ struct BackupMicroGuideRow: View {
             Image(systemName: icon)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(color)
-                .frame(width: 16)
+                .frame(minWidth: 16)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.caption.weight(.semibold))
@@ -140,6 +157,7 @@ struct BackupTaskProgressCard: View {
 
 struct BackupImportPreviewView: View {
     let preview: BackupImportPreview
+    var localProjects: [Project] = []
     @Binding var importMode: ImportMode
     @Binding var isOverwriteImportArmed: Bool
     let onApplyImport: () -> Void
@@ -148,32 +166,55 @@ struct BackupImportPreviewView: View {
     var body: some View {
         let snapshot = preview.snapshot
         let filePlan = importMode == .merge ? preview.mergeFilePlan : preview.overwriteFilePlan
-        let blockedReason: String? = if case .failure(let error)? = filePlan { error.localizedDescription } else { nil }
+        let blockedReason: String? = if importMode == .overwrite && !preview.allowsReplacement {
+            AppLocalization.string("备份不完整，无法覆盖本机数据。")
+        } else if case .failure(let error)? = filePlan { error.localizedDescription } else { nil }
         AppBusinessFormSheet(
             title: AppLocalization.string("确认导入"),
             primaryActionTitle: nil,
             onCancel: onCancel
         ) {
+                if let handoff = ProjectHandoffPackageService.inspectHandoffSummary(
+                    preview: preview,
+                    localProjects: localProjects
+                ) {
+                    Section(AppLocalization.string("handoff.import.sectionTitle")) {
+                        LabeledContent(AppLocalization.string("handoff.import.projectName"), value: handoff.projectName)
+                        LabeledContent(
+                            AppLocalization.string("handoff.import.localStatus"),
+                            value: handoff.existsLocally
+                                ? AppLocalization.string("handoff.import.statusExisting")
+                                : AppLocalization.string("handoff.import.statusNew")
+                        )
+                        Text(
+                            handoff.existsLocally
+                                ? AppLocalization.string("handoff.import.existingHint")
+                                : AppLocalization.string("handoff.import.newHint")
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    }
+                }
                 Section(AppLocalization.string("导入预览")) {
                     if let scope = preview.manifest.scope {
                         LabeledContent(AppLocalization.string("备份范围"), value: scope.displayName)
                     }
-                    LabeledContent(AppLocalization.string("材料"), value: "\(snapshot.materialItems.count) 条")
-                    LabeledContent(AppLocalization.string("报价"), value: "\(snapshot.quoteItems.count) 条")
-                    LabeledContent(AppLocalization.string("人工记录"), value: "\(snapshot.laborRecords.count) 条")
-                    LabeledContent(AppLocalization.string("项目"), value: "\(snapshot.projects.count) 个")
-                    LabeledContent(AppLocalization.string("现场待办"), value: "\(snapshot.siteTodos.count) 条")
-                    LabeledContent(AppLocalization.string("项目图纸"), value: "\(snapshot.projectDrawings.count) 份")
-                    LabeledContent(AppLocalization.string("项目联系人"), value: "\(snapshot.projectContacts.count) 位")
-                    LabeledContent(AppLocalization.string("零星收支"), value: "\(snapshot.projectFinancialRecords.count) 条")
-                    LabeledContent(AppLocalization.string("项目资料"), value: "\(snapshot.projectDocuments.count) 份")
-                    LabeledContent(AppLocalization.string("随手记"), value: "\(snapshot.quickNotes.count) 条")
-                    LabeledContent(AppLocalization.string("施工日志"), value: "\(snapshot.dailyLogs.count) 条")
-                    LabeledContent(AppLocalization.string("材料价格库"), value: "\(snapshot.materialPriceEntries.count) 条")
-                    LabeledContent(AppLocalization.string("供应商库"), value: "\(snapshot.supplierProfiles.count) 条")
-                    LabeledContent(AppLocalization.string("施工工艺库"), value: "\(snapshot.constructionMethods.count) 条")
-                    LabeledContent(AppLocalization.string("进度任务"), value: "\(snapshot.progressTasks.count) 条")
-                    LabeledContent(AppLocalization.string("历史计算"), value: "\(snapshot.historyRecords.count) 条")
+                    LabeledContent(AppLocalization.string("材料"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.materialItems.count)))
+                    LabeledContent(AppLocalization.string("报价"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.quoteItems.count)))
+                    LabeledContent(AppLocalization.string("人工记录"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.laborRecords.count)))
+                    LabeledContent(AppLocalization.string("项目"), value: String(format: AppLocalization.string("%lld 个"), Int64(snapshot.projects.count)))
+                    LabeledContent(AppLocalization.string("现场待办"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.siteTodos.count)))
+                    LabeledContent(AppLocalization.string("项目图纸"), value: String(format: AppLocalization.string("%lld 份"), Int64(snapshot.projectDrawings.count)))
+                    LabeledContent(AppLocalization.string("项目联系人"), value: String(format: AppLocalization.string("%lld 位"), Int64(snapshot.projectContacts.count)))
+                    LabeledContent(AppLocalization.string("零星收支"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.projectFinancialRecords.count)))
+                    LabeledContent(AppLocalization.string("项目资料"), value: String(format: AppLocalization.string("%lld 份"), Int64(snapshot.projectDocuments.count)))
+                    LabeledContent(AppLocalization.string("随手记"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.quickNotes.count)))
+                    LabeledContent(AppLocalization.string("施工日志"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.dailyLogs.count)))
+                    LabeledContent(AppLocalization.string("材料价格库"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.materialPriceEntries.count)))
+                    LabeledContent(AppLocalization.string("供应商库"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.supplierProfiles.count)))
+                    LabeledContent(AppLocalization.string("施工工艺库"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.constructionMethods.count)))
+                    LabeledContent(AppLocalization.string("进度任务"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.progressTasks.count)))
+                    LabeledContent(AppLocalization.string("历史计算"), value: String(format: AppLocalization.string("%lld 条"), Int64(snapshot.historyRecords.count)))
                 }
                 if let blockedReason {
                     Section(AppLocalization.string("将恢复到本机的原文件")) {
@@ -255,25 +296,25 @@ private struct BackupFileImpactSectionView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                LabeledContent(AppLocalization.string("合计"), value: "\(summary.totalCount) 项")
+                LabeledContent(AppLocalization.string("合计"), value: String(format: AppLocalization.string("%lld 项"), Int64(summary.totalCount)))
                 categoryDisclosure(
                     title: AppLocalization.string("现场照片"),
-                    value: "\(summary.photoFileCount) 张",
+                    value: String(format: AppLocalization.string("%lld 张"), Int64(summary.photoFileCount)),
                     fileNames: summary.photoFileNames
                 )
                 categoryDisclosure(
                     title: AppLocalization.string("图纸文件"),
-                    value: "\(summary.drawingFileCount) 份",
+                    value: String(format: AppLocalization.string("%lld 份"), Int64(summary.drawingFileCount)),
                     fileNames: summary.drawingFileNames
                 )
                 categoryDisclosure(
                     title: AppLocalization.string("扫描资料"),
-                    value: "\(summary.documentFileCount) 份",
+                    value: String(format: AppLocalization.string("%lld 份"), Int64(summary.documentFileCount)),
                     fileNames: summary.documentFileNames
                 )
                 categoryDisclosure(
                     title: AppLocalization.string("随手记/工艺附件"),
-                    value: "\(summary.quickNoteAttachmentFileCount) 份",
+                    value: String(format: AppLocalization.string("%lld 份"), Int64(summary.quickNoteAttachmentFileCount)),
                     fileNames: summary.quickNoteAttachmentFileNames
                 )
             }

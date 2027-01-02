@@ -98,11 +98,17 @@ enum LaborUnitConfirmation {
 }
 
 enum LaborExportFormat: String, CaseIterable {
+    case signedPDF
+    case xlsx
     case html
     case csv
 
     var displayName: String {
         switch self {
+        case .signedPDF:
+            AppLocalization.string("labor_export_format_signed_pdf")
+        case .xlsx:
+            AppLocalization.string("export_format_xlsx")
         case .html:
             AppLocalization.string("HTML 网页")
         case .csv:
@@ -116,6 +122,7 @@ struct LaborRecordEditSheet: View {
         case workers
         case hours
         case unitRate
+        case advanceDeduction
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -129,6 +136,7 @@ struct LaborRecordEditSheet: View {
     @State private var hours: String
     @State private var workloadUnit: LaborWorkloadUnit
     @State private var unitRate: String
+    @State private var advanceDeduction: String
     @State private var workType: String
     @State private var teamName: String
     @State private var isSettled: Bool
@@ -147,6 +155,7 @@ struct LaborRecordEditSheet: View {
         _hours = State(initialValue: record.hours.wireText)
         _workloadUnit = State(initialValue: record.workloadUnit)
         _unitRate = State(initialValue: record.unitRate.wireText)
+        _advanceDeduction = State(initialValue: record.advanceDeduction.wireText)
         _workType = State(initialValue: record.workType)
         _teamName = State(initialValue: record.teamName)
         _isSettled = State(initialValue: record.isSettled)
@@ -196,6 +205,7 @@ struct LaborRecordEditSheet: View {
                         )
                     }
                 }
+                .id(EditLaborFormField.workers)
                 LabeledContent(workloadTitle) {
                     VStack(alignment: .trailing, spacing: 2) {
                         HStack(spacing: 6) {
@@ -203,6 +213,7 @@ struct LaborRecordEditSheet: View {
                                 .keyboardType(.decimalPad)
                                 .multilineTextAlignment(.trailing)
                                 .focused($editLaborFormFocusedField, equals: .hours)
+                                .accessibilityIdentifier("labor-edit-duration")
                                 .frame(minWidth: 72, alignment: .trailing)
                             Text(workloadUnit.displayName)
                                 .font(.subheadline)
@@ -217,6 +228,7 @@ struct LaborRecordEditSheet: View {
                         )
                     }
                 }
+                .id(EditLaborFormField.hours)
                 LabeledContent(AppLocalization.string("工价")) {
                     VStack(alignment: .trailing, spacing: 2) {
                         HStack(spacing: 6) {
@@ -238,11 +250,37 @@ struct LaborRecordEditSheet: View {
                         )
                     }
                 }
+                .id(EditLaborFormField.unitRate)
                 LabeledContent(AppLocalization.string("合计人工费")) {
-                    Text(ReportBuilder.money(editLaborTotal))
+                    Text(AppPrivacyMask.displayMoney(editLaborTotal))
                         .fontWeight(.semibold)
                         .foregroundStyle(Color.appFinance)
                         .monospacedDigit()
+                }
+                LabeledContent(AppLocalization.string("labor.advance.column")) {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        TextField("0", text: $advanceDeduction.numericInput(.amount))
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .focused($editLaborFormFocusedField, equals: .advanceDeduction)
+                            .frame(minWidth: 88, alignment: .trailing)
+                        NumericInputValidationHint(
+                            validation: InputValidator.validate(
+                                advanceDeduction,
+                                kind: .amount,
+                                requirement: .optionalNonNegative
+                            )
+                        )
+                    }
+                }
+                .id(EditLaborFormField.advanceDeduction)
+                if !advanceDeduction.isEmpty {
+                    LabeledContent(AppLocalization.string("labor.netPayable.column")) {
+                        Text(AppPrivacyMask.displayMoney(editLaborNetPayable))
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Color.appSuccess)
+                            .monospacedDigit()
+                    }
                 }
                 TextField(AppLocalization.string("工种"), text: $workType)
                 TextField(AppLocalization.string("班组"), text: $teamName)
@@ -264,11 +302,11 @@ struct LaborRecordEditSheet: View {
                 showDeleteConfirm = true
             }
         }
-        .keyboardBar {
+        .keyboardBar { proxy in
             KeyboardNavigationToolbar(
                 focusedField: $editLaborFormFocusedField,
                 currentField: currentField,
-                fields: [.workers, .hours, .unitRate]
+                fields: [.workers, .hours, .unitRate, .advanceDeduction], scrollProxy: proxy
             )
         }
         .alert(AppLocalization.string("删除这条人工记录？"), isPresented: $showDeleteConfirm) {
@@ -279,14 +317,17 @@ struct LaborRecordEditSheet: View {
             }
         }
     }
+}
 
-    private var updatedRecord: LaborRecord {
+private extension LaborRecordEditSheet {
+    var updatedRecord: LaborRecord {
         var value = record
         value.date = date
         value.workers = NumericInputSupport.quantity(workers)
         value.hours = NumericInputSupport.quantity(hours)
         value.workloadUnit = workloadUnit
         value.unitRate = NumericInputSupport.money(unitRate)
+        value.advanceDeduction = NumericInputSupport.money(advanceDeduction)
         value.workType = workType.trimmingCharacters(in: .whitespacesAndNewlines)
         value.teamName = teamName.trimmingCharacters(in: .whitespacesAndNewlines)
         value.isSettled = isSettled
@@ -321,7 +362,8 @@ struct LaborRecordEditSheet: View {
         workloadUnit != .legacyUnspecified &&
         InputValidator.validate(workers, kind: .quantity, requirement: .requiredNonNegative).isValid &&
         InputValidator.validate(hours, kind: .days, requirement: .requiredNonNegative).isValid &&
-        InputValidator.validate(unitRate, kind: .laborRate, requirement: .optionalNonNegative).isValid
+        InputValidator.validate(unitRate, kind: .laborRate, requirement: .optionalNonNegative).isValid &&
+        InputValidator.validate(advanceDeduction, kind: .amount, requirement: .optionalNonNegative).isValid
     }
 
     private var editLaborTotal: MoneyValue {
@@ -330,6 +372,16 @@ struct LaborRecordEditSheet: View {
         draft.hours = NumericInputSupport.quantity(hours)
         draft.workloadUnit = workloadUnit
         draft.unitRate = NumericInputSupport.money(unitRate)
-        return ReportBuilder.laborLineTotal(draft)
+        return LaborSettlementScope.amount(draft)
+    }
+
+    private var editLaborNetPayable: MoneyValue {
+        var draft = record
+        draft.workers = NumericInputSupport.quantity(workers)
+        draft.hours = NumericInputSupport.quantity(hours)
+        draft.workloadUnit = workloadUnit
+        draft.unitRate = NumericInputSupport.money(unitRate)
+        draft.advanceDeduction = NumericInputSupport.money(advanceDeduction)
+        return ReportBuilder.laborNetPayable(draft)
     }
 }

@@ -8,23 +8,24 @@ struct MaterialSheetTotals {
         estimate + labor
     }
 
+    @MainActor
     var estimateText: String {
-        ReportBuilder.money(estimate)
+        estimate.isValid ? AppPrivacyMask.displayMoney(estimate) : AppLocalization.string("金额待核对")
     }
 
+    @MainActor
     var laborText: String {
-        ReportBuilder.money(labor)
+        labor.isValid ? AppPrivacyMask.displayMoney(labor) : AppLocalization.string("金额待核对")
     }
 
+    @MainActor
     var grandText: String {
-        ReportBuilder.money(grand)
+        grand.isValid ? AppPrivacyMask.displayMoney(grand) : AppLocalization.string("金额待核对")
     }
 }
 
 enum MaterialSheetLogicHelpers {
     struct DraftArchiveContext {
-        let previousDrafts: [MaterialSheetDraft]
-        let previousSelectedDraftID: UUID?
         let archivedDraft: MaterialSheetDraft
         let updatedDrafts: [MaterialSheetDraft]
     }
@@ -74,7 +75,22 @@ enum MaterialSheetLogicHelpers {
         return Array(SearchMatcher.filter(materials, keyword: keyword).prefix(limit))
     }
 
+    static func hasInvalidAmount(_ item: MaterialSheetItem) -> Bool {
+        let row = item.draftItem
+        return (!row.quantity.isEmpty && !(row.quantity.optionalDecimal.map { $0 >= 0 } ?? false)) ||
+            (!row.unitPrice.isEmpty && !(row.unitPrice.optionalDecimal.map { $0 >= 0 } ?? false)) ||
+            (!row.laborCost.isEmpty && !(row.laborCost.optionalDecimal.map { $0 >= 0 } ?? false)) ||
+            !lineTotalValue(for: item).isValid || !(lineTotalValue(for: item) + row.laborCost).isValid
+    }
+
+    static func canExport(_ items: [MaterialSheetItem]) -> Bool {
+        !items.contains(where: hasInvalidAmount) && totals(for: items).grand.isValid
+    }
+
     static func totals(for items: [MaterialSheetItem]) -> MaterialSheetTotals {
+        guard !items.contains(where: hasInvalidAmount) else {
+            return MaterialSheetTotals(estimate: MoneyValue(.nan), labor: MoneyValue(.nan))
+        }
         let estimate = items.reduce(MoneyValue.zero) { total, item in
             total + lineTotalValue(for: item)
         }
@@ -90,7 +106,7 @@ enum MaterialSheetLogicHelpers {
 
     static func draftDisplayName(_ draft: MaterialSheetDraft) -> String {
         let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? "未命名材料单" : title
+        return title.isEmpty ? AppLocalization.string("未命名材料单") : title
     }
 
     static func projectName(for projectId: UUID, projects: [Project]) -> String? {
@@ -101,9 +117,9 @@ enum MaterialSheetLogicHelpers {
         if let projectId,
            let projectName = projectName(for: projectId, projects: projects),
            !projectName.isEmpty {
-            return "\(projectName)-材料单"
+            return String(format: AppLocalization.string("%@-材料单"), projectName)
         }
-        return "材料单-\(Formatters.date.string(from: now))"
+        return String(format: AppLocalization.string("材料单-%@"), Formatters.date.string(from: now))
     }
 
     static func resolvedDraftTitle(input: String, projectId: UUID?, projects: [Project]) -> String {
@@ -113,7 +129,9 @@ enum MaterialSheetLogicHelpers {
         }
         return defaultDraftTitle(projectId: projectId, projects: projects)
     }
+}
 
+extension MaterialSheetLogicHelpers {
     static func makeDraft(
         title: String,
         projectId: UUID?,
@@ -140,12 +158,6 @@ enum MaterialSheetLogicHelpers {
             title: defaultDraftTitle(projectId: projectID, projects: projects),
             projectID: projectID
         )
-    }
-
-    static func insertingDraftAtTop(_ draft: MaterialSheetDraft, drafts: [MaterialSheetDraft]) -> [MaterialSheetDraft] {
-        var updated = drafts
-        updated.insert(draft, at: 0)
-        return updated
     }
 
     static func renamedDrafts(
@@ -179,8 +191,6 @@ enum MaterialSheetLogicHelpers {
         updated[index].isArchived = true
         updated[index].updatedAt = now
         return DraftArchiveContext(
-            previousDrafts: drafts,
-            previousSelectedDraftID: selectedDraftID,
             archivedDraft: drafts[index],
             updatedDrafts: updated
         )
@@ -195,6 +205,34 @@ enum MaterialSheetLogicHelpers {
             return currentSelectedDraftID
         }
         return activeDraftIDs.first
+    }
+
+    static func archivedDrafts(in drafts: [MaterialSheetDraft]) -> [MaterialSheetDraft] {
+        drafts.filter(\.isArchived)
+    }
+
+    static func archivedPhotoDrafts(in drafts: [MaterialSheetDraft]) -> [MaterialSheetDraft] {
+        archivedDrafts(in: drafts).filter { $0.items.contains { $0.attachmentData != nil } }
+    }
+
+    static func archivedDraftTitle(_ draft: MaterialSheetDraft) -> String {
+        let photos = draft.items.lazy.filter { $0.attachmentData != nil }.count
+        if photos > 0 {
+            let count = String(format: AppLocalization.string("%lld 张照片"), Int64(photos))
+            return String(format: AppLocalization.string("%@ · %@"), draftDisplayName(draft), count)
+        }
+        return String(format: AppLocalization.string("%@ · %lld 项 · 更新于 %@"),
+                      draftDisplayName(draft), Int64(draft.items.count), Formatters.displayDateText(draft.updatedAt))
+    }
+
+    static func restoringArchivedDraft(
+        id: UUID, drafts: [MaterialSheetDraft], now: BusinessDateValue
+    ) -> [MaterialSheetDraft]? {
+        guard let index = drafts.firstIndex(where: { $0.id == id && $0.isArchived }) else { return nil }
+        var result = drafts
+        result[index].isArchived = false
+        result[index].updatedAt = now
+        return result
     }
 
     static func draftEditorState(
@@ -226,7 +264,7 @@ enum MaterialSheetLogicHelpers {
         now: BusinessDateValue
     ) -> [MaterialSheetDraft]? {
         guard let selectedDraftID,
-              let index = drafts.firstIndex(where: { $0.id == selectedDraftID }) else {
+              let index = drafts.firstIndex(where: { $0.id == selectedDraftID && !$0.isArchived }) else {
             return nil
         }
         var updated = drafts
@@ -254,27 +292,44 @@ enum MaterialSheetLogicHelpers {
         let specification = MaterialIdentity.normalizedComponent(item.specification)
         let unit = MaterialIdentity.normalizedComponent(item.unit)
         guard !name.isEmpty, !unit.isEmpty else { return nil }
-        let match = entries.first { entry in
-            MaterialIdentity.normalizedComponent(entry.name) == name &&
+        let supplier = MaterialIdentity.normalizedComponent(item.supplier)
+        let brand = MaterialIdentity.normalizedComponent(item.brand)
+        let match = entries.lazy.filter { entry in
+            if let priceID = item.source?.priceEntryID, entry.id != priceID { return false }
+            return MaterialIdentity.normalizedComponent(entry.name) == name &&
                 MaterialIdentity.normalizedComponent(entry.specification) == specification &&
-                MaterialIdentity.normalizedComponent(entry.unit) == unit
-        }
-        let price = match?.referencePrice.wireText ?? ""
-        return price.isEmpty ? nil : price
+                MaterialIdentity.normalizedComponent(entry.unit) == unit &&
+                (brand.isEmpty || MaterialIdentity.normalizedComponent(entry.brand) == brand) &&
+                (supplier.isEmpty || MaterialIdentity.normalizedComponent(entry.supplier) == supplier)
+        }.min { $0.isPreferredReference(over: $1) }
+        guard let match, match.referencePrice.optionalDecimal != nil else { return nil }
+        return match.referencePrice.wireText
     }
 
-    static func materialItemAccessibilityLabel(_ item: MaterialSheetItem, isExpanded: Bool) -> String {
+    static func materialItemAccessibilityLabel(_ item: MaterialSheetItem, isExpanded: Bool, masked: Bool = false) -> String {
         var parts = [item.name]
-        if !item.specification.isEmpty { parts.append("规格 \(item.specification)") }
-        parts.append("数量 \(item.quantity)\(item.unit)")
-        if !item.unitPrice.isEmpty { parts.append("估价 \(item.unitPrice) 元") }
-        parts.append(isExpanded ? "已展开" : "已收起")
-        return parts.joined(separator: "，")
+        if !item.specification.isEmpty {
+            parts.append(String(format: AppLocalization.string("规格 %@"), item.specification))
+        }
+        if !item.sourceDescription.isEmpty { parts.append(item.sourceDescription) }
+        parts.append(String(format: AppLocalization.string("数量 %@%@"), item.quantity, item.unit))
+        if !masked && !item.unitPrice.isEmpty {
+            parts.append(String(format: AppLocalization.string("估价 %@ 元"), item.unitPrice))
+        }
+        parts.append(isExpanded ? AppLocalization.string("已展开") : AppLocalization.string("已收起"))
+        return parts.joined(separator: AppLocalization.string("，"))
     }
 
-    static func normalizedMaterialListQuantity(_ value: String) -> String {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return NumericInputSupport.quantity(trimmed).isPositive ? trimmed : "1"
+    static func materialListCopies(_ items: [MaterialSheetItem], projectID: UUID?) -> [MaterialItem]? {
+        guard !items.isEmpty, items.allSatisfy({
+            !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                NumericInputSupport.quantity($0.quantity).isPositive && !hasInvalidAmount($0)
+        }), canExport(items) else { return nil }
+        return items.map { item in
+            MaterialItem(name: item.name, quantity: NumericInputSupport.quantity(item.quantity),
+                         unit: item.unit.isEmpty ? "个" : item.unit, unitPrice: NumericInputSupport.money(item.unitPrice),
+                         specification: item.specification, brand: item.brand, supplier: item.supplier, projectId: projectID)
+        }
     }
 
     static func materialSheetItemAuditDetail(_ items: [MaterialSheetItem]) -> String {

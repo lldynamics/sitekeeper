@@ -41,36 +41,30 @@ extension ProjectDetailContainer {
     }
 
     private func performDrawingImport(_ urls: [URL], strategy: ProjectDrawingImportStrategy) {
-        let result = DrawingImportCoordinator.importDrawings(
-            urls,
-            projectId: projectId,
-            strategy: strategy,
-            store: store,
-            replacementCleanupSummary: "projectDetail.importReplacement"
-        )
-        if result.didImport {
-            store.scheduleSave()
-        }
-        if let message = result.importErrorMessage {
-            presentImportError(message)
-        }
+        drawingWork.start(urls: urls, projectID: projectId, strategy: strategy, store: store,
+                          summary: "projectDetail.importReplacement") { result in
+            if let message = result.importErrorMessage { presentImportError(message) }
+        } failed: { presentImportError($0) }
     }
 
     func saveScannedDocument(target: ProjectScanTarget, data: Data, pageCount: Int) {
-        if let error = ProjectDetailAssetActions.saveScannedDocument(
-            target: target,
-            data: data,
-            pageCount: pageCount,
-            projectId: projectId,
-            store: store
-        ) {
-            presentImportError(error)
+        Task { @MainActor in
+            if let error = await ProjectDetailAssetActions.saveScannedDocument(
+                target: target,
+                data: data,
+                pageCount: pageCount,
+                projectId: projectId,
+                store: store
+            ) {
+                presentImportError(error)
+            }
         }
     }
 
     func previewDocument(_ document: ProjectDocument) {
         switch ProjectDetailAssetActions.previewDocumentURL(for: document) {
         case .success(let url):
+            assetState.previewIdentity = nil
             assetState.quickLookURL = url
         case .failure(let message):
             presentImportError(message)
@@ -80,7 +74,9 @@ extension ProjectDetailContainer {
     func previewDrawing(_ drawing: ProjectDrawing) {
         switch ProjectDetailAssetActions.previewDrawingURL(for: drawing, store: store) {
         case .success(let url):
-            if drawing.fileType.lowercased() == "pdf" {
+            let ext = drawing.fileType.lowercased()
+            if ext == "pdf" || ProjectDetailDrawingHelper.isCADDrawingFile(ext) {
+                assetState.previewIdentity = CADPreviewIdentity(drawing)
                 assetState.quickLookURL = url
             } else {
                 assetState.drawingShareDrawingID = drawing.id
@@ -106,15 +102,17 @@ extension ProjectDetailContainer {
         linkedFinancialRecordId: UUID? = nil,
         ledgerSettings: ProjectDocumentImportLedgerSettings? = nil
     ) {
-        let failures = ProjectDetailAssetActions.importProjectDocuments(
-            urls,
-            projectId: projectId,
-            linkedFinancialRecordId: linkedFinancialRecordId,
-            ledgerSettings: ledgerSettings,
-            store: store
-        )
-        if !failures.isEmpty {
-            presentImportError("以下资料导入失败：\(failures.joined(separator: "、"))")
+        Task { @MainActor in
+            let failures = await ProjectDetailAssetActions.importProjectDocuments(
+                urls,
+                projectId: projectId,
+                linkedFinancialRecordId: linkedFinancialRecordId,
+                ledgerSettings: ledgerSettings,
+                store: store
+            )
+            if !failures.isEmpty {
+                presentImportError(String(format: AppLocalization.string("以下文件导入失败：%@"), failures.joined(separator: "\n")))
+            }
         }
     }
 
@@ -123,14 +121,14 @@ extension ProjectDetailContainer {
         await MainActor.run {
             switch result {
             case .success(let image):
-                importCapturedImage(image, note: "来源: 相册", linkedFinancialRecordId: linkedFinancialRecordId)
+                importCapturedImage(image, note: AppLocalization.string("来源: 相册"), linkedFinancialRecordId: linkedFinancialRecordId)
             case .failure(let message):
                 presentImportError(message)
             }
         }
     }
 
-    func importCapturedImage(_ image: UIImage, note: String = "来源: 拍照", linkedFinancialRecordId: UUID? = nil) {
+    func importCapturedImage(_ image: UIImage, note: String = AppLocalization.string("来源: 拍照"), linkedFinancialRecordId: UUID? = nil) {
         if let error = ProjectDetailAssetActions.importCapturedImage(
             image,
             note: note,

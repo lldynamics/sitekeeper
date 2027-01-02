@@ -2,58 +2,92 @@ import SwiftUI
 
 extension CalculatorResultCard {
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.normal) {
-            HStack(spacing: AppSpacing.tight) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Spacer(minLength: 8)
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(result.primaryStatus.accentBarColor)
+                .frame(height: 4)
+                .accessibilityHidden(true)
 
-            if let savedMessage {
-                saveSuccessBanner(message: savedMessage)
-            }
-
-            if !result.headline.isEmpty {
-                Text(result.headline)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(result.primaryStatus.valueColor)
-            }
-
-            if let formula = result.formula, !formula.isEmpty {
-                HStack(alignment: .firstTextBaseline, spacing: AppSpacing.tight) {
-                    Text(calculatorLoc("公式"))
-                        .font(.caption)
+            VStack(alignment: .leading, spacing: AppSpacing.normal) {
+                HStack(spacing: AppSpacing.tight) {
+                    Text(title)
+                        .font(.subheadline.weight(.bold))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 8)
-                    Text(formula)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
+                    if let badgeTitle = result.primaryStatus.stampTitle {
+                        Text(badgeTitle)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Color(light: .white, dark: .black))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule()
+                                    .fill(result.primaryStatus.accentBarColor)
+                            )
+                    }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                )
+
+                if let savedMessage {
+                    saveSuccessBanner(message: savedMessage)
+                }
+
+                if !result.headline.isEmpty {
+                    Text(result.headline)
+                        .font(.title2.weight(.bold))
+                        .fontDesign(.rounded)
+                        .monospacedDigit()
+                        .foregroundStyle(result.primaryStatus == .normal ? .primary : result.primaryStatus.valueColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let formula = result.formula, !formula.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: AppSpacing.tight) {
+                        Text(calculatorLoc("公式"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Text(formula)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: AppCornerRadius.small, style: .continuous)
+                            .fill(Color.appSubCardBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AppCornerRadius.small, style: .continuous)
+                            .stroke(Color.appEngineeringStroke, lineWidth: 1)
+                    )
+                }
+
+                CalculatorResultSectionsView(sections: result.sections)
+
+                resultActionBar
             }
-
-            CalculatorResultSectionsView(sections: result.sections)
-
-            resultActionBar
+            .padding(AppSpacing.relaxed)
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(result.primaryStatus.cardBackgroundColor)
+            RoundedRectangle(cornerRadius: AppCornerRadius.card, style: .continuous)
+                .fill(Color.appCardBackground)
         )
+        .clipShape(RoundedRectangle(cornerRadius: AppCornerRadius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: AppCornerRadius.card, style: .continuous)
                 .stroke(result.primaryStatus.cardStrokeColor, lineWidth: 1)
         )
-        .onChange(of: copyText) { _, _ in savedToHistory = false }
-        .onChange(of: result.historyDraft) { _, _ in savedToHistory = false }
+        .onChange(of: copyText) { _, _ in
+            savedToHistory = false
+            historyRequestID = nil
+            savedMessage = nil
+        }
+        .onChange(of: result.historyDraft) { _, _ in
+            historyRequestID = nil
+            savedToHistory = false
+        }
         .alert(calculatorLoc("保存失败"), isPresented: $showSaveError) {
             Button(calculatorLoc("知道了"), role: .cancel) {}
         } message: {
@@ -85,7 +119,9 @@ extension CalculatorResultCard {
     }
 
     private var canUseProjectWorkflow: Bool {
-        selectedProject != nil && !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        selectedProject != nil
+            && result.primaryStatus != .fail
+            && !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @ViewBuilder
@@ -130,9 +166,19 @@ extension CalculatorResultCard {
                     }
                 }
             } label: {
-                Label(selectedProject?.name ?? calculatorLoc("选择项目"), systemImage: "building.2")
-                    .font(.caption.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 4) {
+                    Image(systemName: "building.2")
+                    Text(selectedProject?.name ?? calculatorLoc("选择项目")).lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.appPrimaryAction)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(selectedProject == nil ? Color.appPrimarySurfaceSubtle : Color.appCardBackground, in: Capsule())
+                .overlay(Capsule().stroke(Color.appPrimaryAction.opacity(0.45), lineWidth: 1))
+                .frame(minHeight: 36)
+                .contentShape(Capsule())
             }
             .accessibilityLabel(calculatorLoc("选择项目"))
             .accessibilityValue(selectedProject?.name ?? calculatorLoc("请选择项目"))
@@ -143,9 +189,9 @@ extension CalculatorResultCard {
     @ViewBuilder
     private var resultActionBar: some View {
         Divider()
-            .overlay(Color.appStrokeSecondary.opacity(0.6))
+            .overlay(Color.appEngineeringStroke)
 
-        HStack(spacing: AppSpacing.tight) {
+        VStack(spacing: AppSpacing.tight) {
             Button {
                 saveResultToHistory()
             } label: {
@@ -153,65 +199,60 @@ extension CalculatorResultCard {
                     savedToHistory ? calculatorLoc("已保存到历史记录") : calculatorLoc("保存到历史记录"),
                     systemImage: savedToHistory ? "checkmark.circle.fill" : "clock.badge.checkmark"
                 )
-                .font(.caption.weight(.semibold))
+                .font(.subheadline.weight(.bold))
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .disabled(savedToHistory || result.primaryStatus == .fail)
+            .buttonStyle(.appProminent())
+            .disabled(savedToHistory || historyRequestID != nil || result.primaryStatus == .fail || !store.canEditBusinessData)
             .accessibilityIdentifier("calculator-save-history")
 
-            NavigationLink {
-                CalculationHistoryView()
-            } label: {
-                Label(calculatorLoc("查看历史记录"), systemImage: "clock.arrow.circlepath")
-                    .font(.caption.weight(.semibold))
+            HStack(spacing: AppSpacing.tight) {
+                Button {
+                    copyToClipboard()
+                } label: {
+                    Label(copied ? calculatorLoc("已复制") : calculatorLoc("复制结果"), systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .tint(copied ? Color.appSuccess : Color.appPrimaryAction)
+                .accessibilityLabel(copied ? calculatorLoc("已复制结果") : calculatorLoc("复制结果"))
+                .accessibilityHint(calculatorLoc("将计算结果复制到剪贴板"))
+
+                NavigationLink {
+                    CalculationHistoryView()
+                } label: {
+                    Label(calculatorLoc("查看历史记录"), systemImage: "clock.arrow.circlepath")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("calculator-open-history")
             }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("calculator-open-history")
         }
-        .controlSize(.small)
 
         businessWorkflowPanel
-
-        Divider()
-            .overlay(Color.appStrokeSecondary.opacity(0.45))
-
-        HStack(spacing: AppSpacing.tight) {
-            Button {
-                copyToClipboard()
-            } label: {
-                Label(copied ? calculatorLoc("已复制") : calculatorLoc("复制结果"), systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc")
-                    .font(.caption.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .tint(copied ? Color.appSuccess : Color.appPrimaryAction)
-            .accessibilityLabel(copied ? calculatorLoc("已复制结果") : calculatorLoc("复制结果"))
-            .accessibilityHint(calculatorLoc("将计算结果复制到剪贴板"))
-
-            Menu {
-                additionalSaveMenuContent
-            } label: {
-                Label(calculatorLoc("更多保存"), systemImage: "ellipsis.circle")
-                    .font(.caption.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(!canUseProjectWorkflow)
-            .accessibilityLabel(calculatorLoc("更多保存"))
-            .accessibilityHint(calculatorLoc("保存到项目资料或随手记"))
-        }
-        .controlSize(.small)
     }
 
     private var businessWorkflowPanel: some View {
         VStack(alignment: .leading, spacing: AppSpacing.tight) {
             HStack(spacing: AppSpacing.tight) {
                 Label(calculatorLoc("项目工作流"), systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 projectPickerMenu
+                Menu {
+                    additionalSaveMenuContent
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.callout.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!canUseProjectWorkflow)
+                .accessibilityLabel(calculatorLoc("更多保存"))
+                .accessibilityHint(calculatorLoc("保存到项目资料或随手记"))
             }
 
             if sortedProjects.isEmpty {
@@ -271,6 +312,15 @@ extension CalculatorResultCard {
             }
             .controlSize(.small)
         }
+        .padding(AppSpacing.normal)
+        .background(
+            RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                .fill(Color.appSubCardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                .stroke(Color.appEngineeringStroke, lineWidth: 1)
+        )
     }
 
     private func workflowActionButton(
@@ -326,73 +376,24 @@ extension CalculatorResultCard {
     }
 }
 
-private struct CalculatorResultSectionsView: View {
-    let sections: [CalculationResult.ResultSection]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.normal) {
-            ForEach(sections, id: \.id) { section in
-                CalculatorResultSectionView(section: section)
-            }
-        }
-    }
-}
-
-private struct CalculatorResultSectionView: View {
-    let section: CalculationResult.ResultSection
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.tight) {
-            if !section.title.isEmpty {
-                Text(section.title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(section.items, id: \.id) { item in
-                    CalculatorResultItemRow(item: item)
-                }
-            }
-        }
-    }
-}
-
-private struct CalculatorResultItemRow: View {
-    let item: CalculationResult.ResultItem
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.tight) {
-            Text(item.label)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 8)
-            HStack(spacing: 6) {
-                if item.status != .normal {
-                    Circle()
-                        .fill(item.status.valueColor)
-                        .frame(width: 6, height: 6)
-                }
-                Text(item.value)
-                    .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(item.status.valueColor)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(item.status.rowBackgroundColor)
-        )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(calculatorLocFormat("%@，%@", item.label, item.value))
-        .accessibilityValue(accessibilityStatus(item.status))
-    }
-
-    private func accessibilityStatus(_ status: CalculationResult.ResultStatus) -> String {
-        switch status {
+private extension CalculationResult.ResultStatus {
+    var accentBarColor: Color {
+        switch self {
         case .normal:
-            return calculatorLoc("普通结果")
+            return .appPrimaryAction
+        case .pass:
+            return .appSuccess
+        case .warning:
+            return .appWarning
+        case .fail:
+            return .appRisk
+        }
+    }
+
+    var stampTitle: String? {
+        switch self {
+        case .normal:
+            return nil
         case .pass:
             return calculatorLoc("通过")
         case .warning:
@@ -401,32 +402,17 @@ private struct CalculatorResultItemRow: View {
             return calculatorLoc("不通过")
         }
     }
-}
-
-private extension CalculationResult.ResultStatus {
-    var cardBackgroundColor: Color {
-        switch self {
-        case .normal:
-            return Color(uiColor: .secondarySystemGroupedBackground)
-        case .pass:
-            return .appSuccessSurfaceSubtle
-        case .warning:
-            return .appPrimarySurface
-        case .fail:
-            return .appRiskSurface
-        }
-    }
 
     var cardStrokeColor: Color {
         switch self {
         case .normal:
-            return .appStrokeSecondary
+            return .appEngineeringStroke
         case .pass:
-            return .appStrokeSuccess
+            return .appSuccess.opacity(0.45)
         case .warning:
-            return .appStrokeWarning
+            return .appWarning.opacity(0.50)
         case .fail:
-            return .appStrokeError
+            return .appRisk.opacity(0.55)
         }
     }
 }

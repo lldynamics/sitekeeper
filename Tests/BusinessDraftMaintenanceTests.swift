@@ -3,7 +3,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, SharedSandbox())
 struct BusinessDraftMaintenanceTests {
     @Test func cancelledClearKeepsDraftMetadataPhotoAndBusinessRecords() async throws {
         let fixture = try await Fixture()

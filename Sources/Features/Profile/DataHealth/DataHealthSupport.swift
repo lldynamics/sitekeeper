@@ -9,10 +9,10 @@ enum DataHealthIssueSeverity: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .critical: return "严重"
-        case .high: return "高"
-        case .medium: return "中"
-        case .low: return "低"
+        case .critical: return AppLocalization.string("dataHealth.severity.critical")
+        case .high: return AppLocalization.string("dataHealth.severity.high")
+        case .medium: return AppLocalization.string("中")
+        case .low: return AppLocalization.string("低")
         }
     }
 
@@ -36,10 +36,10 @@ enum DataHealthIssueSortOption: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .severityDescending: return "严重程度（高到低）"
-        case .severityAscending: return "严重程度（低到高）"
-        case .titleAscending: return "标题（A-Z）"
-        case .titleDescending: return "标题（Z-A）"
+        case .severityDescending: return AppLocalization.string("dataHealth.sort.severityDescending")
+        case .severityAscending: return AppLocalization.string("dataHealth.sort.severityAscending")
+        case .titleAscending: return AppLocalization.string("dataHealth.sort.titleAscending")
+        case .titleDescending: return AppLocalization.string("dataHealth.sort.titleDescending")
         }
     }
 }
@@ -158,16 +158,19 @@ enum DataHealthIssueActionKind {
     case createTodo
 }
 
-enum DataHealthIssueRepair {
+enum DataHealthIssueRepair: Equatable {
+    case clearAcceptancePhoto(UUID, UUID, String)
+    case clearInvalidLink(DataHealthInvalidLinks.Link)
     case clearDailyLogLegacyPhoto(logId: UUID, fileName: String)
     case removeDailyLogPhoto(logId: UUID, photoId: UUID)
     case clearSiteTodoBeforePhoto(todoId: UUID, fileName: String)
     case clearSiteTodoAfterPhoto(todoId: UUID, fileName: String)
     case removeProjectDocument(documentId: UUID)
     case removeQuickNoteAttachment(noteId: UUID, attachmentId: UUID)
+    case removeConstructionMethodAttachment(methodId: UUID, attachmentId: UUID, isTutorial: Bool)
     case unlinkFinancialDocument(recordId: UUID, documentId: UUID)
     case unlinkWarehouseDocument(movementId: UUID, documentId: UUID)
-    case clearDocumentLinkedFinancialRecord(documentId: UUID)
+    case clearDocumentLinkedFinancialRecord(documentId: UUID, recordId: UUID)
     case clearMaterialProject(itemId: UUID)
     case clearQuoteProject(itemId: UUID)
     case clearLaborProject(recordId: UUID)
@@ -176,12 +179,12 @@ enum DataHealthIssueRepair {
     case clearQuickNoteProject(noteId: UUID)
 }
 
-struct DataHealthOrphanFile {
+struct DataHealthOrphanFile: Sendable {
     let kind: DataHealthOrphanFileKind
     let fileName: String
 }
 
-enum DataHealthOrphanFileKind: String {
+enum DataHealthOrphanFileKind: String, Sendable {
     case photo
     case drawing
     case projectDocument
@@ -191,6 +194,7 @@ enum DataHealthOrphanFileKind: String {
 enum DataHealthIssueRoute {
     case project(projectId: UUID, mode: ProjectDetailMode?)
     case financialRecord(projectId: UUID, recordId: UUID)
+    case drawing(projectId: UUID, drawingId: UUID)
     case document(projectId: UUID, documentId: UUID)
     case dailyLog(projectId: UUID?, logId: UUID)
     case siteTodo(projectId: UUID?, todoId: UUID)
@@ -205,6 +209,7 @@ enum DataHealthIssueRoute {
         switch self {
         case .project(let projectId, _),
              .financialRecord(let projectId, _),
+             .drawing(let projectId, _),
              .document(let projectId, _),
              .warehouseProject(let projectId):
             return projectId

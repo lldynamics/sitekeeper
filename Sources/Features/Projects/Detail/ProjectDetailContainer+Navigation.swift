@@ -7,6 +7,9 @@ extension ProjectDetailContainer {
         snapshot: ProjectDetailSnapshot
     ) -> some View {
         content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                projectFieldActionBar(project: project)
+            }
             .navigationTitle(project.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -19,7 +22,11 @@ extension ProjectDetailContainer {
             }
             .onAppear {
                 handleOnAppear(snapshot: snapshot)
-                syncSingleCanvasAnchorIfNeeded(for: routeState.mode)
+                // The overview anchor is below the summary. Keep the header in
+                // view on first open, while still honoring deep links and taps.
+                if routeState.mode != .overview {
+                    syncSingleCanvasAnchorIfNeeded(for: routeState.mode)
+                }
             }
             .onChange(of: routeState.mode) { _, newValue in
                 if newValue != .finance {
@@ -34,6 +41,14 @@ extension ProjectDetailContainer {
             .navigationDestination(isPresented: $showTodoFilterView) {
                 SiteTodoView(initialProjectId: projectId)
                     .navigationBarTitleDisplayMode(.inline)
+            }
+            .navigationDestination(item: $routeState.fieldCameraProjectID) { id in
+                if id == projectId, projectStore.projectsByID[id] != nil {
+                    WatermarkCameraToolView(initialProjectId: id, autoOpenCameraOnAppear: true)
+                        .navigationBarTitleDisplayMode(.inline)
+                } else {
+                    ContentUnavailableView(AppLocalization.string("项目不存在"), systemImage: "questionmark.folder")
+                }
             }
             .navigationDestination(item: $dataManagementDestination) { destination in
                 DataManagementView(initialRoute: destination.route)

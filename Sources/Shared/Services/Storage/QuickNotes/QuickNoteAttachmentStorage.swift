@@ -14,8 +14,29 @@ enum QuickNoteAttachmentStorage {
         eventPrefix: "quick_note_attachment"
     )
 
+    private static let canonicalAttachmentDirPrefix: String = {
+        let canonical = ThumbnailCachePath.canonicalPath(for: fileFamily.directoryURL)
+        return canonical.hasSuffix("/") ? canonical : canonical + "/"
+    }()
+
     static var attachmentDir: URL {
         fileFamily.directoryURL
+    }
+
+    /// Pure in-memory canonical cache path for safe leaf names (avoids main-thread `lstat`/`realpath`).
+    static func cacheCanonicalPath(for fileName: String) -> String {
+        guard AttachmentStoragePath.isSafeLeaf(fileName) else {
+            return AttachmentStoragePath.unavailableURL.absoluteString
+        }
+        return canonicalAttachmentDirPrefix + fileName
+    }
+
+    static func thumbnailCacheKey(for fileName: String, maxPixelSize: CGFloat, isVideo: Bool = false) -> ThumbnailCacheKey {
+        ThumbnailCacheKey(
+            canonicalPath: cacheCanonicalPath(for: fileName),
+            maxPixelSize: isVideo ? 512 : Double(maxPixelSize),
+            variant: isVideo ? "video" : "image"
+        )
     }
 
     static func makeFileName(extension ext: String) -> String {
@@ -41,15 +62,7 @@ enum QuickNoteAttachmentStorage {
         let fileName = makeFileName(extension: ext)
         let target = try validatedFileURL(for: fileName)
         try ensureDirectoryExists()
-        try FileOps.replaceByCopyWithRollback(
-            from: source,
-            to: target,
-            context: .init(
-                event: "quick_note_attachment.import_file",
-                category: .fileStorage,
-                source: "QuickNoteAttachmentStorage.importFileOrThrow"
-            )
-        )
+        try FileOps.copyImportedFile(from: source, to: target, maximumBytes: TransferLimitPolicy.maxImportBytes)
         return QuickNoteAttachment(kind: .file, fileName: fileName, originalName: source.lastPathComponent)
     }
 
@@ -58,15 +71,7 @@ enum QuickNoteAttachmentStorage {
         let fileName = makeFileName(extension: ext)
         let target = try validatedFileURL(for: fileName)
         try ensureDirectoryExists()
-        try FileOps.replaceByCopyWithRollback(
-            from: source,
-            to: target,
-            context: .init(
-                event: "quick_note_attachment.import_video",
-                category: .fileStorage,
-                source: "QuickNoteAttachmentStorage.importVideoOrThrow"
-            )
-        )
+        try FileOps.copyImportedFile(from: source, to: target, maximumBytes: TransferLimitPolicy.maxImportBytes)
         let byteSize = fileSize(for: fileName)
         let durationSeconds: Double? = await {
             let asset = AVURLAsset(url: target)
@@ -100,10 +105,11 @@ enum QuickNoteAttachmentStorage {
     }
 
     static func thumbnailAsync(for fileName: String, maxPixelSize: CGFloat) async -> UIImage? {
-        await StorageThumbnailCache.image(
-            for: ThumbnailCacheKey(resourceURL: fileURL(for: fileName), maxPixelSize: Double(maxPixelSize)),
-            sourceURL: fileURL(for: fileName)
-        )
+        let cacheKey = thumbnailCacheKey(for: fileName, maxPixelSize: maxPixelSize, isVideo: false)
+        return await StorageThumbnailCache.image(for: cacheKey) {
+            let sourceURL = fileURL(for: fileName)
+            return ThumbnailImageDecoder.decode(at: sourceURL, maxPixelSize: cacheKey.pixelSize)
+        }
     }
 
     static func exists(fileName: String) -> Bool {
@@ -125,9 +131,7 @@ enum QuickNoteAttachmentStorage {
     }
 
     static func formattedFileSize(_ size: Int) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(size))
+        Formatters.fileSize(Int64(size))
     }
 
     static func delete(fileName: String) {
@@ -149,8 +153,30 @@ enum QuickNoteAttachmentStorage {
     }
 
     static func delete(fileNames: [String]) {
+        defer {
+            for fileName in fileNames {
+                StorageThumbnailCache.invalidate(resourceURL: fileURL(for: fileName))
+            }
+        }
+        fileFamily.deleteBatch(
+            fileNames: fileNames,
+            quarantineCategory: .quickNoteAttachment,
+            failureEvent: "quick_note_attachment.delete_failed"
+        )
+    }
+
+    static func deletePermanently(fileNames: [String]) {
         for fileName in fileNames {
-            delete(fileName: fileName)
+            defer { StorageThumbnailCache.invalidate(resourceURL: fileURL(for: fileName)) }
+            do {
+                try fileFamily.deletePermanentlyOrThrow(
+                    fileName: fileName,
+                    event: "quick_note_attachment.permanent_delete",
+                    source: "QuickNoteAttachmentStorage.deletePermanently"
+                )
+            } catch {
+                DocumentStorageIssueLogger.record("quick_note_attachment.permanent_delete_failed", fileName: fileName, error: error)
+            }
         }
     }
 
@@ -190,8 +216,11 @@ enum QuickNoteAttachmentStorage {
         for notes: [QuickNote],
         extraAttachments: [QuickNoteAttachment] = []
     ) -> [String] {
-        let referenced = referencedFileNames(for: notes, extraAttachments: extraAttachments)
-        return allStoredFileNames().filter { !referenced.contains($0) }
+        let referencedKeys = Set(
+            referencedFileNames(for: notes, extraAttachments: extraAttachments)
+                .map(AttachmentStoragePath.comparisonKey)
+        )
+        return allStoredFileNames().filter { !referencedKeys.contains(AttachmentStoragePath.comparisonKey($0)) }
     }
 
     static func restore(_ files: [QuickNoteAttachmentBackupFile]) {
@@ -221,7 +250,8 @@ enum QuickNoteAttachmentStorage {
             attachments = try JSONDecoder().decode([QuickNoteAttachment].self, from: data)
         } catch {
             DocumentStorageIssueLogger.record("quick_note_attachment.draft_decode_failed", error: error)
-            return []
+            // Keep all possible draft files until the index can be recovered.
+            return Set(allStoredFileNames())
         }
         var names = Set(attachments.map(\.fileName))
         for attachment in attachments where attachment.attachmentKind == .video {
@@ -255,10 +285,12 @@ enum QuickNoteAttachmentStorage {
 private extension UIImage {
     func resizedForQuickNote(longEdge: CGFloat) -> UIImage {
         let maxSide = max(size.width, size.height)
-        guard maxSide > longEdge, maxSide > 0 else { return self }
+        guard maxSide * scale > longEdge, maxSide > 0 else { return self }
         let ratio = longEdge / maxSide
         let newSize = CGSize(width: size.width * ratio, height: size.height * ratio)
-        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
         return renderer.image { _ in
             draw(in: CGRect(origin: .zero, size: newSize))
         }

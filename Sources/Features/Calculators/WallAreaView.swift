@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct WallAreaView: View {
-    @State private var l1 = ""
+    @State private var l1: String
     @State private var l2 = ""
     @State private var l3 = ""
     @State private var l4 = ""
@@ -12,10 +12,18 @@ struct WallAreaView: View {
     @State private var didAttemptSubmit = false
     @FocusState private var isInputFocused: Bool
 
+    init(prefill: CADCalculatorPrefill? = nil) {
+        if let value = prefill?.perimeterMeters ?? prefill?.lengthMeters, value > 0 {
+            _l1 = State(initialValue: String(format: "%.2f", value))
+        } else {
+            _l1 = State(initialValue: "")
+        }
+    }
+
     private var wallLengthRule: CalculatorNumericFieldRule {
         CalculatorNumericFieldRule(
             kind: .quantity,
-            requirement: .requiredNonNegative,
+            requirement: .optionalNonNegative,
             min: 0,
             max: 10_000,
             rangeMessage: CalculatorCopy.wallLengthRange
@@ -35,7 +43,7 @@ struct WallAreaView: View {
     private var openingAreaRule: CalculatorNumericFieldRule {
         CalculatorNumericFieldRule(
             kind: .quantity,
-            requirement: .requiredNonNegative,
+            requirement: .optionalNonNegative,
             min: 0,
             max: 5_000,
             rangeMessage: CalculatorCopy.wallOpeningRange
@@ -70,6 +78,9 @@ struct WallAreaView: View {
                 CalculatorResultPanel(cardTitle: CalculatorCopy.wallResultTitle, result: resultModel)
             }
         }
+        .liveCalculator([l1, l2, l3, l4, height, doors, windows], result: resultModel, focus: $isInputFocused, parameters: [
+            .number(.wallHeight, $height, "2.8", heightRule)
+        ], calculate: calc)
     }
 
     private func calc() {
@@ -81,7 +92,7 @@ struct WallAreaView: View {
         }
         guard rawWalls.allSatisfy({ rawValue in
             rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || wallLengthRule.validate(rawValue).isValid
-        }), !walls.isEmpty else {
+        }), walls.contains(where: { $0 > 0 }) else {
             presentError(CalculatorCopy.wallLengthRequired)
             return
         }
@@ -95,20 +106,25 @@ struct WallAreaView: View {
         }
         let perimeter = walls.reduce(0, +)
         let gross = perimeter * h
-        let net = max(gross - d - w, 0)
+        let deduction = d + w
+        guard deduction <= gross else {
+            presentError(calculatorLoc("扣除门窗面积不能大于墙面毛面积。"))
+            return
+        }
+        let net = max(gross - deduction, 0)
         resultModel = .singleSection(
             headline: calculatorLocFormat("净面积 %@", CalculatorFormatting.squareMeters(net)),
             formula: CalculatorResultCopy.wallAreaFormula(),
             items: [
                 CalculationResult.item(CalculatorResultLabel.perimeter, CalculatorFormatting.meters(perimeter, digits: 2)),
                 CalculationResult.item(CalculatorResultLabel.grossArea, CalculatorFormatting.squareMeters(gross)),
-                CalculationResult.item(CalculatorResultLabel.deductionArea, CalculatorFormatting.squareMeters(d + w)),
+                CalculationResult.item(CalculatorResultLabel.deductionArea, CalculatorFormatting.squareMeters(deduction)),
                 CalculationResult.item(CalculatorResultLabel.netArea, CalculatorFormatting.squareMeters(net), status: .pass),
             ]
         )
         resultModel?.historyDraft = .init(
             tool: CalculatorCopy.wallTool,
-            input: CalculatorHistoryCopy.wallHeightInput(height),
+            input: CalculatorHistoryCopy.wallAreaInput(perimeter: perimeter, height: height, deduction: deduction),
             result: CalculatorHistoryCopy.areaResult(
                 prefix: CalculatorResultLabel.netArea,
                 value: net
@@ -125,7 +141,7 @@ struct WallAreaView: View {
         let values = [l1, l2, l3, l4]
             .compactMap { CalculatorInputParser.double($0) }
             .filter { $0 > 0 }
-        return values.isEmpty ? CalculatorCopy.wallLengthRequiredHint : nil
+        return didAttemptSubmit && values.isEmpty ? CalculatorCopy.wallLengthRequiredHint : nil
     }
 
     private func presentError(_ message: String) {

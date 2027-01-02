@@ -34,5 +34,15 @@ struct RepositoryWorkspaceCatalogTests {
         await #expect(throws: CocoaError.self) { try await fixture.candidate(options: SQLiteCandidateOptions(availableBytes: { _ in 0 })) }
         #expect(try await catalog.entries(beside: fixture.source).isEmpty)
         #expect(try Data(contentsOf: fixture.source) == fixture.raw)
+        let cleanup = try await catalog.entries(beside: fixture.source, includingUnavailable: true)
+        #expect(cleanup.count == 2)
+        #expect(cleanup.contains { $0.phase == .failed })
+        #expect(cleanup.contains { $0.phase == .rolledBack })
+        for item in cleanup {
+            await #expect(throws: RepositoryError.invalidCandidate) { try await catalog.open(item) }
+            try RepositoryWorkspaceMaintenance.remove(item, beside: fixture.source)
+        }
+        #expect(try RepositoryWorkspaceMaintenance.summary(beside: fixture.source).count == 0)
+        #expect(try Data(contentsOf: fixture.source) == fixture.raw)
     }
 }

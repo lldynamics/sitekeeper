@@ -14,6 +14,8 @@ struct ProjectDrawing: Identifiable, Codable, Sendable {
     var issuedAt: BusinessDateValue
     var receiver: String
     var relatedLogDate: BusinessDateValue
+    var cadWorkspace: CADWorkspace?
+    var pdfWorkspace: PDFBlueprintWorkspace?
     var linkedTodoIDs: [UUID]
     var linkedLogIDs: [UUID]
     var linkedDocumentIDs: [UUID]
@@ -80,7 +82,7 @@ struct ProjectDrawing: Identifiable, Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, projectId, name, drawingNumber, discipline, floorArea, fileName, fileType, version, isCurrentVersion
-        case issuedAt, receiver, relatedLogDate, linkedTodoIDs, linkedLogIDs, linkedDocumentIDs
+        case cadWorkspace, pdfWorkspace, issuedAt, receiver, relatedLogDate, linkedTodoIDs, linkedLogIDs, linkedDocumentIDs
         case issueStatus, issueNote, fileAvailabilityStatus, fileAvailabilityCheckedAt, externalOpenFailureReason, externalOpenFailedAt, importedAt, note
     }
 
@@ -99,6 +101,8 @@ struct ProjectDrawing: Identifiable, Codable, Sendable {
         issuedAt = try container.decodeIfPresent(BusinessDateValue.self, forKey: .issuedAt) ?? .empty
         receiver = try container.decodeIfPresent(String.self, forKey: .receiver) ?? ""
         relatedLogDate = try container.decodeIfPresent(BusinessDateValue.self, forKey: .relatedLogDate) ?? .empty
+        cadWorkspace = try container.decodeIfPresent(CADWorkspace.self, forKey: .cadWorkspace)
+        pdfWorkspace = try container.decodeIfPresent(PDFBlueprintWorkspace.self, forKey: .pdfWorkspace)
         linkedTodoIDs = try container.decodeIfPresent([UUID].self, forKey: .linkedTodoIDs) ?? []
         linkedLogIDs = try container.decodeIfPresent([UUID].self, forKey: .linkedLogIDs) ?? []
         linkedDocumentIDs = try container.decodeIfPresent([UUID].self, forKey: .linkedDocumentIDs) ?? []

@@ -4,10 +4,7 @@ extension ReportBuilder {
     /// A previewable, manually shared record, with no original files or financial posting.
     static func changeOrderConfirmationText(project: Project, order: ProjectChangeOrder,
                                             documents: [ProjectDocument]) -> String {
-        let validConfirmation = order.confirmationState == .confirmed
-            && order.confirmedAmount.isValid && !order.confirmedAmount.isNegative
-            && !order.confirmedBy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && order.confirmedAt?.isResolved == true
+        let validConfirmation = order.isValidConfirmation
         let marker = validConfirmation ? loc("已确认（本机记录）") : loc("未确认，不可作为已确认金额依据")
         func field(_ key: String, _ value: String) -> String {
             "\(loc(key)): \(value.isEmpty ? locNotFilled : value)"
@@ -15,14 +12,15 @@ extension ReportBuilder {
         func amount(_ value: MoneyValue) -> String {
             if value.isEmpty { return locNotFilled }
             guard value.isValid, !value.isNegative else { return loc("金额异常，请核对") }
-            return money(value)
+            return order.kind == .deduction ? order.kind.signPrefix + money(value) : money(value)
         }
         var lines = [
-            loc("增项确认单"),
+            "\(loc("增项确认单"))（\(order.kind.displayName)）",
             "【\(marker)】",
             loc("本单仅为本机记录，不代表甲方签章；增项金额独立记录，不计入合同金额、经营汇总或结算。"),
             "",
             field("项目", project.name),
+            field("changeOrder.field.kind", order.kind.displayName),
             field("增项编号", order.id.uuidString),
             field("增项标题", order.title),
             field("增项说明", order.detail),

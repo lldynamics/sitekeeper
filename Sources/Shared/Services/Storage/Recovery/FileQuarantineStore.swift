@@ -19,7 +19,7 @@ struct FileQuarantineEntry: Identifiable, Codable, Sendable {
     let expiresAt: Date
 }
 
-private struct FileQuarantineManifest: Codable {
+struct FileQuarantineManifest: Codable {
     var schemaVersion: Int = 1
     var entries: [FileQuarantineEntry] = []
 }
@@ -50,91 +50,8 @@ enum FileQuarantineStore {
         )
     }
 
-    @discardableResult
-    static func quarantine(
-        fileAt sourceURL: URL,
-        category: FileQuarantineCategory,
-        originalFileName: String? = nil,
-        retentionDays: Int? = nil
-    ) throws -> Bool {
-        transactionLock.lock()
-        defer { transactionLock.unlock() }
-        let manager = FileManager.default
-        _ = try validatedOriginalURL(path: sourceURL.path,
-            fileName: originalFileName ?? sourceURL.lastPathComponent, category: category)
-        guard manager.fileExists(atPath: sourceURL.path) else { return false }
-        if exportProtection.leases.values.contains(where: { $0.contains(sourceURL.standardizedFileURL.path) }) {
-            exportProtection.requests[sourceURL.standardizedFileURL.path] = DeferredQuarantine(
-                sourceURL: sourceURL, category: category, originalFileName: originalFileName,
-                retentionDays: retentionDays, identity: try FileIdentity(url: sourceURL), quarantineRoot: rootURL
-            )
-            return true
-        }
-        guard let rootURL else {
-            throw FileStorageError.deleteFailed(originalFileName ?? sourceURL.lastPathComponent)
-        }
-
-        try AttachmentStoragePath.validateDirectory(rootURL)
-        try manager.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        _ = purgeExpiredEntries(now: Date())
-
-        let resolvedOriginalFileName = originalFileName ?? sourceURL.lastPathComponent
-
-        let now = Date()
-        let effectiveRetentionDays = normalizedRetentionDays(retentionDays ?? configuredRetentionDays())
-        let expiresAt = Calendar.current.date(byAdding: .day, value: effectiveRetentionDays, to: now)
-            ?? now.addingTimeInterval(TimeInterval(effectiveRetentionDays * 24 * 60 * 60))
-
-        let categoryDirectory = rootURL.appendingPathComponent(category.rawValue, isDirectory: true)
-        let trashedFileName = "\(UUID().uuidString)-\(resolvedOriginalFileName)"
-        let destinationURL = try AttachmentStoragePath.fileURL(for: trashedFileName, in: categoryDirectory)
-        let relativePath = category.rawValue + "/" + trashedFileName
-
-        try manager.createDirectory(at: categoryDirectory, withIntermediateDirectories: true)
-        try manager.moveItem(at: sourceURL, to: destinationURL)
-
-        let entry = FileQuarantineEntry(
-            id: UUID(),
-            category: category,
-            originalPath: sourceURL.path,
-            originalFileName: resolvedOriginalFileName,
-            quarantinedRelativePath: relativePath,
-            createdAt: now,
-            expiresAt: expiresAt
-        )
-
-        defer { invalidateCache(for: entry) }
-        try recordQuarantinedEntry(entry, sourceURL: sourceURL, destinationURL: destinationURL)
-
-        return true
-    }
-
-    private static func recordQuarantinedEntry(_ entry: FileQuarantineEntry, sourceURL: URL, destinationURL: URL) throws {
-        let manager = FileManager.default
-        do {
-            var manifest = try loadManifest()
-            manifest.entries.append(entry)
-            try saveManifest(manifest)
-        } catch {
-            // 回滚，避免“文件被移走但清单丢失”的隐性数据风险。
-            try? manager.createDirectory(
-                at: sourceURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            if manager.fileExists(atPath: destinationURL.path) {
-                try? manager.moveItem(at: destinationURL, to: sourceURL)
-            }
-            StorageIssueLog.recordEvent(
-                "quarantine.manifest_write_failed",
-                category: .fileStorage,
-                details: [
-                    "category": entry.category.rawValue,
-                    "file": entry.originalFileName
-                ],
-                error: error
-            )
-            throw FileStorageError.deleteFailed(entry.originalFileName)
-        }
+    static func canonicalPath(for url: URL) -> String {
+        ThumbnailCachePath.canonicalPath(for: url)
     }
 
     static func loadEntries() -> [FileQuarantineEntry] {
@@ -171,12 +88,13 @@ enum FileQuarantineStore {
             throw FileStorageError.readFailed(entry.originalFileName)
         }
 
+        let isDuplicate = try validateRestore(entry.category, from: quarantinedURL, to: originalURL)
         do {
             try manager.createDirectory(
                 at: originalURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            if manager.fileExists(atPath: originalURL.path) {
+            if isDuplicate {
                 _ = try FileOps.removeIfExists(
                     at: quarantinedURL,
                     context: .init(
@@ -227,14 +145,14 @@ enum FileQuarantineStore {
         try removeEntry(entry.id)
     }
 
-    private static func configuredRetentionDays() -> Int {
+    static func configuredRetentionDays() -> Int {
         guard let raw = UserPreferencesStore.shared.optionalInt(UserPreferenceKeys.storageCleanupTrashRetentionDays) else {
             return defaultRetentionDays
         }
         return normalizedRetentionDays(raw)
     }
 
-    private static func normalizedRetentionDays(_ days: Int) -> Int {
+    static func normalizedRetentionDays(_ days: Int) -> Int {
         allowedRetentionDays.min { lhs, rhs in
             abs(lhs - days) < abs(rhs - days)
         } ?? defaultRetentionDays
@@ -242,7 +160,7 @@ enum FileQuarantineStore {
 
     /// A legacy manifest cannot redirect recovery outside the owning storage family.
     /// Unrecognized historic paths remain on disk and in the manifest for manual recovery.
-    private static func validatedOriginalURL(path: String, fileName: String, category: FileQuarantineCategory) throws -> URL {
+    static func validatedOriginalURL(path: String, fileName: String, category: FileQuarantineCategory) throws -> URL {
         try AttachmentStoragePath.validateLeaf(fileName)
         guard path.hasPrefix("/"), !path.contains("\0"),
               !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
@@ -255,14 +173,7 @@ enum FileQuarantineStore {
         guard originalLeaf == fileName || originalLeaf.trimmingCharacters(in: .whitespacesAndNewlines) == fileName else {
             throw FileStorageError.unsafeAttachmentPath(fileName)
         }
-        let expected: URL
-        switch category {
-        case .photoOriginal: expected = try PhotoStorage.validatedFileURL(for: originalLeaf)
-        case .photoThumbnail: expected = try PhotoStorage.validatedThumbnailFileURL(for: originalLeaf)
-        case .drawing, .drawingSidecar: expected = try DrawingStorage.validatedFileURL(for: originalLeaf)
-        case .projectDocument: expected = try ProjectDocumentStorage.validatedFileURL(for: originalLeaf)
-        case .quickNoteAttachment: expected = try QuickNoteAttachmentStorage.validatedFileURL(for: originalLeaf)
-        }
+        let expected = try expectedURL(for: originalLeaf, category: category)
         if let relocated = relocatedContainerTarget(originalPath: path, expected: expected) {
             return relocated
         }
@@ -281,6 +192,16 @@ enum FileQuarantineStore {
             }
         }
         throw FileStorageError.unsafeAttachmentPath(fileName)
+    }
+
+    private static func expectedURL(for originalLeaf: String, category: FileQuarantineCategory) throws -> URL {
+        switch category {
+        case .photoOriginal: return try PhotoStorage.validatedFileURL(for: originalLeaf)
+        case .photoThumbnail: return try PhotoStorage.validatedThumbnailFileURL(for: originalLeaf)
+        case .drawing, .drawingSidecar: return try DrawingStorage.validatedFileURL(for: originalLeaf)
+        case .projectDocument: return try ProjectDocumentStorage.validatedFileURL(for: originalLeaf)
+        case .quickNoteAttachment: return try QuickNoteAttachmentStorage.validatedFileURL(for: originalLeaf)
+        }
     }
 
     /// iOS rotates `/Containers/Data/Application/<UUID>` across app updates and device restores.
@@ -321,7 +242,7 @@ enum FileQuarantineStore {
         try saveManifest(manifest)
     }
 
-    private static func invalidateCache(for entry: FileQuarantineEntry) {
+    static func invalidateCache(for entry: FileQuarantineEntry) {
         switch entry.category {
         case .photoOriginal, .photoThumbnail:
             PhotoCache.shared.invalidate(fileName: URL(fileURLWithPath: entry.originalPath).lastPathComponent)
@@ -335,7 +256,7 @@ enum FileQuarantineStore {
         }
     }
 
-    private static func loadManifest() throws -> FileQuarantineManifest {
+    static func loadManifest() throws -> FileQuarantineManifest {
         try RecoverableDeletionStorage.loadManifest(
             rootDirectoryName: rootDirectoryName,
             manifestFileName: manifestFileName,
@@ -343,7 +264,7 @@ enum FileQuarantineStore {
         )
     }
 
-    private static func saveManifest(_ manifest: FileQuarantineManifest) throws {
+    static func saveManifest(_ manifest: FileQuarantineManifest) throws {
         let sorted = FileQuarantineManifest(
             schemaVersion: manifest.schemaVersion,
             entries: manifest.entries.sorted { lhs, rhs in
@@ -362,7 +283,63 @@ enum FileQuarantineStore {
     }
 }
 
+private extension FileQuarantineStore {
+    /// A later import can reuse the same leaf for a different attachment.
+    static func validateRestore(_ category: FileQuarantineCategory, from source: URL, to target: URL) throws -> Bool {
+        let manager = FileManager.default
+        let exists = manager.fileExists(atPath: target.path)
+        let conflict = CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: target.path])
+        if exists, !manager.contentsEqual(atPath: source.path, andPath: target.path) {
+            throw conflict
+        }
+        let name = target.lastPathComponent
+        let original: URL
+        let thumbnail: URL
+        switch category {
+        case .photoThumbnail:
+            original = try PhotoStorage.validatedFileURL(for: name)
+            guard manager.fileExists(atPath: original.path) else { throw FileStorageError.readFailed(name) }
+            thumbnail = source
+        case .photoOriginal:
+            guard !exists else { return true }
+            thumbnail = try PhotoStorage.validatedThumbnailFileURL(for: name)
+            guard manager.fileExists(atPath: thumbnail.path) else { return false }
+            original = source
+        default:
+            return exists
+        }
+        // Legacy entries do not identify a photo pair. Verify the derivative before joining it to an original.
+        guard let expected = ImageDownsampleService.downsampledJPEGData(at: original, maxPixelSize: 800, compressionQuality: 0.7),
+              try thumbnail.resourceValues(forKeys: [.fileSizeKey]).fileSize == expected.count,
+              try Data(contentsOf: thumbnail) == expected else { throw conflict }
+        return exists
+    }
+}
+
 extension FileQuarantineStore {
+    static func purgeAll() {
+        transactionLock.lock()
+        defer { transactionLock.unlock() }
+        guard let rootURL else { return }
+        do {
+            _ = try FileOps.removeIfExists(
+                at: rootURL,
+                strategy: .permanent,
+                context: .init(
+                    event: "quarantine.purge_all",
+                    category: .fileStorage,
+                    source: "FileQuarantineStore.purgeAll"
+                )
+            )
+        } catch {
+            StorageIssueLog.recordEvent(
+                "quarantine.purge_all_failed",
+                category: .fileStorage,
+                error: error
+            )
+        }
+    }
+
     @discardableResult
     static func purgeExpiredEntries(now: Date = Date()) -> Int {
         transactionLock.lock()

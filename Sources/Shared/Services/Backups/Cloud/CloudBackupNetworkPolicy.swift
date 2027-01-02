@@ -6,13 +6,20 @@ enum CloudBackupNetworkPolicy {
         guard requiresWiFi else { return .allow }
         let isWiFi = await CloudNetworkPolicyChecker.isUsingWiFi()
         guard isWiFi == true else {
-            return .skip(statusMessage: "自动备份已跳过：当前不是 Wi‑Fi 网络。")
+            return .skip(statusMessage: AppLocalization.string("自动备份已跳过：当前不是 Wi‑Fi 网络。"))
         }
         return .allow
     }
 }
 
 enum CloudNetworkPolicyChecker {
+    // The scheduler has already awaited the first path. A coordinated file move
+    // cannot suspend, so use the monitor's most recent update and fail closed.
+    static var currentlyUsingWiFi: Bool {
+        guard let path = CloudNetworkPathMonitor.shared.lastKnownPath else { return false }
+        return path.status == .satisfied && path.usesInterfaceType(.wifi)
+    }
+
     static func isUsingWiFi(timeout: TimeInterval = 1.2) async -> Bool? {
         guard let path = await CloudNetworkPathMonitor.shared.currentPath(timeout: timeout) else { return nil }
         guard path.status == .satisfied else { return false }
@@ -28,6 +35,8 @@ private final class CloudNetworkPathMonitor: @unchecked Sendable {
     private let lock = NSLock()
     private var latestPath: NWPath?
     private var waiters: [UUID: CloudNetworkPathWaiter] = [:]
+
+    var lastKnownPath: NWPath? { lock.withLock { latestPath } }
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in

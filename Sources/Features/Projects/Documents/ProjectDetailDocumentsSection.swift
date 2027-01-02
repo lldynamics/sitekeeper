@@ -12,7 +12,8 @@ struct ProjectDocumentsView: View {
     let onOpen: (ProjectDocument) -> Void
     let onLink: (UUID, UUID) -> Void
     let onScanCategory: (ProjectDocumentCategory) -> Void
-    @State private var categoryFilter: DocumentCategoryFilter = .all
+    @State var inspectedFiles: (key: ProjectFileScanKey, result: ProjectDocumentDeliveryInspection)?
+    @State var categoryFilter: DocumentCategoryFilter = .all
     @State private var relationFilter: DocumentRelationFilter = .all
     @State private var useDateRange = false
     @State private var startDate = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
@@ -21,22 +22,41 @@ struct ProjectDocumentsView: View {
     @State private var maxAmount = ""
     @State var operationNotice: OperationToastNotice?
     @State var showSaveTemplatePrompt = false
+    @State private var showFilterSheet = false
     @State var templateName = ""
 
+    private var hasInvalidAmountFilter: Bool {
+        !InputValidator.validate(minAmount, kind: .amount, requirement: .optionalNonNegative).isValid ||
+            !InputValidator.validate(maxAmount, kind: .amount, requirement: .optionalNonNegative).isValid
+    }
+
     private var filteredDocuments: [ProjectDocument] {
-        documents.filter { document in
-            if !categoryFilter.matches(document) { return false }
-            if !relationFilter.matches(document) { return false }
-            if useDateRange {
-                guard let date = parseDate(document.createdAt) else { return false }
-                let start = Calendar.current.startOfDay(for: min(startDate, endDate))
-                let endStart = Calendar.current.startOfDay(for: max(startDate, endDate))
-                let end = Calendar.current.date(byAdding: .day, value: 1, to: endStart) ?? endStart
-                if date < start || date >= end { return false }
+        Self.filtered(
+            documents, category: categoryFilter, relation: relationFilter,
+            dates: useDateRange ? (startDate, endDate) : nil, minAmount: minAmount, maxAmount: maxAmount
+        )
+    }
+
+    static func filtered(
+        _ documents: [ProjectDocument], category: DocumentCategoryFilter, relation: DocumentRelationFilter,
+        dates: (Date, Date)?, minAmount: String, maxAmount: String
+    ) -> [ProjectDocument] {
+        let calendar = Calendar.current
+        let range = dates.map { first, last in
+            let start = calendar.startOfDay(for: min(first, last))
+            let end = calendar.startOfDay(for: max(first, last))
+            return start..<(calendar.date(byAdding: .day, value: 1, to: end) ?? end)
+        }
+        let minimum = NumericInputSupport.money(minAmount).optionalDecimal
+        let maximum = NumericInputSupport.money(maxAmount).optionalDecimal
+        return documents.filter { document in
+            guard category.matches(document), relation.matches(document) else { return false }
+            if let range {
+                guard let date = parseDate(document.createdAt), range.contains(date) else { return false }
             }
-            let amount = document.amount
-            if !minAmount.isEmpty && amount < NumericInputSupport.money(minAmount) { return false }
-            if !maxAmount.isEmpty && amount > NumericInputSupport.money(maxAmount) { return false }
+            let amount = document.amount.optionalDecimal
+            if let minimum, amount.map({ $0 >= minimum }) != true { return false }
+            if let maximum, amount.map({ $0 <= maximum }) != true { return false }
             return true
         }
     }
@@ -51,50 +71,14 @@ struct ProjectDocumentsView: View {
         }
     }
 
-    var checklistSnapshot: DocumentArchiveChecklistSnapshot {
-        DocumentArchiveChecklistSnapshot(
-            documents: documents,
-            requiredCategories: requiredCategories
-        )
-    }
-
-    var recommendedStage: ProjectDocumentRecommendationStage {
-        ProjectDocumentCategory.recommendedStage(for: project, progressTasks: progressTasks)
-    }
-
-    private var savedDocumentChecklistTemplates: [ProjectDocumentChecklistTemplate] {
-        ProjectDocumentChecklistTemplate.customTemplates(from: store.templates)
-    }
-
-    private var missingRecommendedCategories: [ProjectDocumentCategory] {
-        let enabledCategories = Set(checklistSnapshot.requiredCategories)
-        return ProjectDocumentCategory
-            .recommendedConstructionArchiveRequirements(for: recommendedStage)
-            .filter { !enabledCategories.contains($0) }
-    }
-
-    private var primaryDocumentCategoryForEmptyAction: ProjectDocumentCategory {
-        missingRecommendedCategories.first
-            ?? checklistSnapshot.items.first(where: { $0.documentCount == 0 })?.category
-            ?? .receipt
-    }
-
-    private var outsideTemplateChecklistItems: [DocumentArchiveChecklistItem] {
-        let enabledCategories = Set(checklistSnapshot.requiredCategories)
-        return outsideTemplateCategoryOrder(enabledCategories: enabledCategories).compactMap { category in
-            let categoryDocuments = documents.filter { $0.category == category }
-            guard !categoryDocuments.isEmpty else { return nil }
-            return DocumentArchiveChecklistItem(category: category, documents: categoryDocuments)
-        }
-    }
-
-    private var outsideTemplateDocumentCount: Int {
-        outsideTemplateChecklistItems.reduce(0) { $0 + $1.documentCount }
-    }
-
     var body: some View {
+        let key = ProjectFileScanKey(projectID: project.id, version: store.projectStore.fileSearchVersion)
         Group {
             checklistSection
+                .task(id: key) { await inspectFiles(key: key) }
+            if hasInvalidAmountFilter {
+                Text(AppLocalization.string("document_filter_invalid")).foregroundStyle(Color.appRisk)
+            }
 
             if !documents.isEmpty || hasActiveFilters {
                 Section {
@@ -102,19 +86,25 @@ struct ProjectDocumentsView: View {
                         showFilterSheet = true
                     } label: {
                         HStack {
-                            Label(AppLocalization.string("筛选"), systemImage: "line.3.horizontal.decrease.circle")
+                            Label(
+                                AppLocalization.string("筛选"),
+                                systemImage: hasActiveFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
+                            )
+                            .foregroundStyle(hasActiveFilters ? Color.appPrimaryAction : .primary)
                             Spacer()
                             Text(filterSummary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.caption.weight(hasActiveFilters ? .semibold : .regular))
+                                .foregroundStyle(hasActiveFilters ? Color.appPrimaryAction : .secondary)
                                 .lineLimit(1)
                         }
                     }
                     if hasActiveFilters {
                         Button(AppLocalization.string("清除筛选")) {
+                            AppHaptics.impact(.light)
                             resetFilters()
                         }
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.appRisk)
                     }
                 }
             }
@@ -149,48 +139,7 @@ struct ProjectDocumentsView: View {
                         )
                     }
                     ForEach(filteredDocuments) { document in
-                        Button {
-                            onOpen(document)
-                        } label: {
-                            HStack(spacing: AppSpacing.normal) {
-                                Image(systemName: icon(document.category))
-                                    .foregroundStyle(Color.appDoc)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(document.title).font(.callout.weight(.medium)).foregroundStyle(.primary)
-                                    HStack(spacing: AppSpacing.tight) {
-                                        Text(document.category.displayName)
-                                        Text(String(format: AppLocalization.string("%lld 页"), Int64(document.pageCount)))
-                                        if document.amount.isPositive {
-                                            Text(ReportBuilder.money(document.amount))
-                                        }
-                                    }
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    Text(Formatters.displayDateText(document.createdAt))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    let registerLine = documentRegisterSummary(for: document)
-                                    if !registerLine.isEmpty {
-                                        Text(registerLine)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                    }
-                                    let linkedTitles = linkedMethodTitles(for: document)
-                                    if !linkedTitles.isEmpty {
-                                        Text(String(format: AppLocalization.string("工艺: %@"), linkedTitles.joined(separator: "、")))
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .buttonStyle(.plain)
+                        documentRow(document)
                     }
                 }
             }
@@ -200,9 +149,11 @@ struct ProjectDocumentsView: View {
                 title: AppLocalization.string("资料筛选"),
                 cancelTitle: AppLocalization.string("重置"),
                 primaryActionTitle: AppLocalization.string("完成"),
+                isPrimaryActionDisabled: hasInvalidAmountFilter,
                 onCancel: { resetFilters() },
                 onPrimaryAction: { showFilterSheet = false }
             ) {
+                if hasInvalidAmountFilter { Text(AppLocalization.string("document_filter_invalid")).foregroundStyle(Color.appRisk) }
                 ProjectDocumentsFilterFormSection(
                     categoryFilter: $categoryFilter,
                     relationFilter: $relationFilter,
@@ -230,157 +181,69 @@ struct ProjectDocumentsView: View {
             Text(AppLocalization.string("保存后，新建或编辑工程时可以直接套用。"))
         }
     }
+}
 
-    @State private var showFilterSheet = false
-
-    private var checklistSection: some View {
-        let snapshot = checklistSnapshot
-        let inspection = ProjectDocumentDeliveryInspection(project: project, store: store)
-        let pendingRemediationDrafts = remediationTodoDraftsWithoutOpenTodo(inspection.remediationTodoDrafts)
-        return Section(AppLocalization.string("资料清单")) {
-            VStack(alignment: .leading, spacing: AppSpacing.tight) {
-                HStack(alignment: .firstTextBaseline) {
-                    Label(
-                        String(format: AppLocalization.string("覆盖 %lld/%lld 类"), Int64(snapshot.coveredCount), Int64(snapshot.requiredCount)),
-                        systemImage: "checklist"
-                    )
-                    .font(.callout.weight(.semibold))
-                    Spacer()
-                    Text(snapshot.statusLine)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(snapshot.hasAttention ? Color.appWarning : Color.appSuccess)
-                }
-                ProgressView(
-                    value: Double(snapshot.coveredCount),
-                    total: Double(max(snapshot.requiredCount, 1))
-                )
-                HStack(spacing: AppSpacing.normal) {
-                    Text(String(format: AppLocalization.string("缺项 %lld"), Int64(snapshot.missingCount)))
-                    Text(String(format: AppLocalization.string("待处理 %lld"), Int64(snapshot.actionCount)))
-                    Text(String(format: AppLocalization.string("已归档 %lld"), Int64(snapshot.archivedDocumentCount)))
-                    if outsideTemplateDocumentCount > 0 {
-                        Text(String(format: AppLocalization.string("模板外 %lld"), Int64(outsideTemplateDocumentCount)))
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                if snapshot.legacyDocumentCount > 0 {
-                    Text(String(format: AppLocalization.string("旧类资料 %lld 份待细分"), Int64(snapshot.legacyDocumentCount)))
-                        .font(.caption2)
-                        .foregroundStyle(Color.appWarning)
-                }
-                HStack(spacing: AppSpacing.tight) {
-                    checklistTemplateMenu
-                    Button {
-                        beginSaveCurrentChecklistTemplate()
-                    } label: {
-                        Label(AppLocalization.string("保存为模板"), systemImage: "tray.and.arrow.down.fill")
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .font(.caption.weight(.semibold))
-                if !missingRecommendedCategories.isEmpty {
-                    ProjectDocumentStageRecommendationCard(
-                        stageDisplayName: recommendedStage.displayName,
-                        missingCategories: missingRecommendedCategories
-                    ) {
-                        applyStageRecommendation(missingRecommendedCategories)
-                    }
-                }
-                if !missingChecklistItemsWithoutOpenTodo(snapshot.items).isEmpty {
-                    Button {
-                        createMissingDocumentTodos(from: snapshot.items)
-                    } label: {
-                        Label(AppLocalization.string("生成缺项待办"), systemImage: "checklist.checked")
-                    }
-                    .buttonStyle(.bordered)
-                    .font(.caption.weight(.semibold))
-                }
-                if !pendingRemediationDrafts.isEmpty {
-                    Button {
-                        createDeliveryInspectionTodos(from: inspection)
-                    } label: {
-                        Label(AppLocalization.string("生成体检整改待办"), systemImage: "wrench.and.screwdriver.fill")
-                    }
-                    .buttonStyle(.bordered)
-                    .font(.caption.weight(.semibold))
-                }
-            }
-
-            ForEach(snapshot.items) { item in
-                HStack(spacing: AppSpacing.tight) {
-                    Button {
-                        categoryFilter = DocumentCategoryFilter(category: item.category)
-                    } label: {
-                        ProjectDocumentChecklistRowView(item: item)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        onScanCategory(item.category)
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.appPrimaryAction)
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel(String(format: AppLocalization.string("补录%@"), item.category.displayName))
-                }
-            }
-
-            if !outsideTemplateChecklistItems.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    Label(
-                        String(format: AppLocalization.string("模板外资料 %lld 份"), Int64(outsideTemplateDocumentCount)),
-                        systemImage: "tray.full.fill"
-                    )
-                    .font(.callout.weight(.semibold))
-                    Text(AppLocalization.string("不计入当前施工资料模板覆盖率，仍保留在项目资料台账中。"))
+extension ProjectDocumentsView {
+    private func documentRow(_ document: ProjectDocument) -> some View {
+        Button {
+            onOpen(document)
+        } label: {
+            HStack(alignment: .top, spacing: AppSpacing.normal) {
+                Image(systemName: icon(document.category))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.appDoc)
+                    .frame(width: 34, height: 34)
+                    .background(Color.appDocSurfaceSubtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(document.title)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    documentMetaLine(document)
+                    Text(Formatters.displayDateText(document.createdAt))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                }
-                .padding(.top, AppSpacing.tight)
-
-                ForEach(outsideTemplateChecklistItems) { item in
-                    Button {
-                        categoryFilter = DocumentCategoryFilter(category: item.category)
-                    } label: {
-                        ProjectDocumentChecklistRowView(item: item)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    let registerLine = documentRegisterSummary(for: document)
+                    if !registerLine.isEmpty {
+                        Text(registerLine).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    .buttonStyle(.plain)
+                    let linkedTitles = linkedMethodTitles(for: document)
+                    if !linkedTitles.isEmpty {
+                        Text(String(format: AppLocalization.string("工艺: %@"), linkedTitles.joined(separator: AppLocalization.string("、"))))
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                    }
                 }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).padding(.top, 4)
             }
+            .padding(.vertical, 2)
         }
+        .buttonStyle(.plain)
     }
 
-    private var checklistTemplateMenu: some View {
-        Menu {
-            Section(AppLocalization.string("项目类型")) {
-                ForEach(ProjectDocumentChecklistTemplate.builtInPresets) { template in
-                    Button {
-                        applyChecklistTemplate(template)
-                    } label: {
-                        Text(template.name)
-                    }
-                }
+    private func documentMetaLine(_ document: ProjectDocument) -> some View {
+        HStack(spacing: 6) {
+            Text(document.category.displayName)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Color.appDoc)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.appDocSurfaceSubtle, in: Capsule())
+            Text(String(format: AppLocalization.string("%lld 页"), Int64(document.pageCount)))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            if document.amount.isPositive {
+                Text(AppPrivacyMask.displayMoney(document.amount))
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.appPrimaryAction)
             }
-            if !savedDocumentChecklistTemplates.isEmpty {
-                Section(AppLocalization.string("我的模板")) {
-                    ForEach(savedDocumentChecklistTemplates) { template in
-                        Button {
-                            applyChecklistTemplate(template)
-                        } label: {
-                            Text(template.name)
-                        }
-                    }
-                }
+            if document.linkedFinancialRecordId != nil {
+                Label(AppLocalization.string("已关联账目"), systemImage: "link")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.appSuccess)
             }
-        } label: {
-            Label(AppLocalization.string("套用模板"), systemImage: "square.stack.3d.up.fill")
         }
-        .buttonStyle(.bordered)
     }
 
     private var hasActiveFilters: Bool {
@@ -405,27 +268,11 @@ struct ProjectDocumentsView: View {
         maxAmount = ""
     }
 
-    private func parseDate(_ text: BusinessDateValue) -> Date? {
+    private static func parseDate(_ text: BusinessDateValue) -> Date? {
         if let dt = Formatters.parseDateOrDateTime(text) {
             return dt
         }
         return Formatters.date.date(from: text)
-    }
-
-    private func outsideTemplateCategoryOrder(enabledCategories: Set<ProjectDocumentCategory>) -> [ProjectDocumentCategory] {
-        var seen = Set<ProjectDocumentCategory>()
-        let constructionOutsideTemplate = ProjectDocumentCategory.defaultConstructionArchiveRequirements
-            .filter { !enabledCategories.contains($0) }
-        let fixedOutsideCategories: [ProjectDocumentCategory] = [
-            .construction,
-            .acceptance,
-            .contract,
-            .invoice,
-            .receipt,
-            .paymentRequest,
-            .other
-        ]
-        return (constructionOutsideTemplate + fixedOutsideCategories).filter { seen.insert($0).inserted }
     }
 
     private func linkedMethodTitles(for document: ProjectDocument) -> [String] {

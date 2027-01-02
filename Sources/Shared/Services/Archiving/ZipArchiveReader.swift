@@ -67,13 +67,13 @@ struct SimpleZipArchiveReader {
         onEntry: (ScanEntry, () throws -> Data, (URL) throws -> Void) throws -> Void
     ) throws {
         if shouldCancel?() == true { throw ZipReadError.cancelled }
-        let expectedCount = try ZipArchiveEnvelope.entryCount(at: fileURL)
-        guard expectedCount <= UInt64(max(limits.maximumEntryCount, 0)) else {
-            throw ZipReadError.limitExceeded("文件数量过多")
-        }
+        let index = try ZipArchiveEnvelope.validatedIndex(
+            at: fileURL, maximumEntries: limits.maximumEntryCount,
+            maximumEntryBytes: limits.maximumEntryBytes, shouldCancel: shouldCancel
+        )
         let archive: Archive
         do { archive = try Archive(url: fileURL, accessMode: .read, pathEncoding: nil) } catch { throw ZipReadError.invalidArchive }
-        let (entries, total) = try validatedEntries(in: archive, expectedCount: expectedCount, limits: limits, shouldCancel: shouldCancel)
+        let (entries, total) = try validatedEntries(in: archive, index: index, limits: limits, shouldCancel: shouldCancel)
         var completed: Int64 = 0
         for entry in entries where entry.type == .file {
             var consumed = false
@@ -99,24 +99,42 @@ struct SimpleZipArchiveReader {
     }
 
     private static func validatedEntries(
-        in archive: Archive, expectedCount: UInt64, limits: BackupArchiveLimits, shouldCancel: (() -> Bool)?
+        in archive: Archive, index: [ZipArchiveEnvelope.EntryMetadata], limits: BackupArchiveLimits, shouldCancel: (() -> Bool)?
     ) throws -> ([ZIPFoundation.Entry], UInt64) {
         var paths = Set<String>()
+        let controls = [BackupArchiveService.manifestPath, BackupArchiveService.metadataPath, "README.txt"]
+        let locale = Locale(identifier: "en_US_POSIX")
+        let controlKeys = Set(controls.map { $0.lowercased(with: locale) })
+        var remainingPathBytes = limits.maximumIndexPathBytes
         var total: UInt64 = 0
         var entries: [ZIPFoundation.Entry] = []
         // Validate the entire index before exposing any payload to a restore stage.
         for entry in archive {
             if shouldCancel?() == true { throw ZipReadError.cancelled }
-            try validateArchivePath(entry.path)
-            guard paths.insert(entry.path).inserted else { throw ZipReadError.duplicateEntry(entry.path) }
+            guard entries.count < index.count else { throw ZipReadError.invalidArchive }
+            let expected = index[entries.count]
+            guard expected.expanded == entry.uncompressedSize, expected.compressed == entry.compressedSize,
+                  expected.checksum == UInt64(entry.checksum) else { throw ZipReadError.invalidArchive }
+            let path = entry.path
+            let pathBytes = path.utf8.count
+            guard pathBytes <= remainingPathBytes else { throw ZipReadError.limitExceeded(path) }
+            remainingPathBytes -= pathBytes
+            try validateArchivePath(path)
+            // Only fold control entries. Attachment aliases are verified by size and digest at staging.
+            let leaf = path.hasSuffix("/") ? String(path.dropLast()) : path
+            let key = leaf.precomposedStringWithCanonicalMapping.lowercased(with: locale)
+            let identity = controlKeys.contains(key) ? key : path
+            guard paths.insert(identity).inserted else { throw ZipReadError.duplicateEntry(path) }
             guard entry.type != .symlink else { throw ZipReadError.unsafePath(entry.path) }
             try limits.validate(path: entry.path, size: entry.uncompressedSize, entryCount: entries.count + 1, total: &total)
-            guard entry.compressedSize <= limits.maximumEntryBytes else { throw ZipReadError.limitExceeded(entry.path) }
+            guard entry.compressedSize <= limits.maximumEntryBytes,
+                  ZipArchiveEnvelope.withinCompressionBudget(expanded: entry.uncompressedSize, compressed: entry.compressedSize)
+            else { throw ZipReadError.limitExceeded(entry.path) }
             guard entry.uncompressedSize <= UInt64(Int.max), total <= UInt64(Int64.max) else { throw ZipReadError.limitExceeded(entry.path) }
             entries.append(entry)
         }
         // The upstream iterator stops at malformed/encrypted headers; never accept a partial index.
-        guard UInt64(entries.count) == expectedCount, entries.contains(where: { $0.type == .file }) else {
+        guard entries.count == index.count, entries.contains(where: { $0.type == .file }) else {
             throw ZipReadError.invalidArchive
         }
         return (entries, total)

@@ -41,7 +41,7 @@ extension MaterialLibraryView {
     func openBatchAppendSheet() {
         let contexts = selectedBatchMaterialContexts
         guard !contexts.isEmpty else {
-            operationMessage = "请先选择材料"
+            operationMessage = AppLocalization.string("请先选择材料")
             return
         }
         batchState.pendingBatchAddQuantity = "1"

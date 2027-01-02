@@ -1,7 +1,9 @@
 "CFBundleDisplayName" = "Sitekeeper";
 "NSCameraUsageDescription" = "Used to scan invoices/receipts, capture site photos, and attach notes.";
 "NSContactsUsageDescription" = "Used to import project contacts from Contacts and support phone or message follow-up.";
+"NSFaceIDUsageDescription" = "Used to verify your identity and unlock the app when App Lock is enabled.";
 "NSLocationWhenInUseUsageDescription" = "Used to add capture location to watermark photos when enabled by you.";
-"NSMicrophoneUsageDescription" = "Used to record site voice notes in Quick Notes.";
+"NSMicrophoneUsageDescription" = "Used for Quick Notes audio and dictation in Quick Notes, daily logs, site tasks and drawing issues.";
+"NSSpeechRecognitionUsageDescription" = "Used for on-device dictation in Quick Notes, daily logs, site tasks and drawing issues.";
 "NSPhotoLibraryUsageDescription" = "Used to pick photos and files for projects, receipts, and quick notes.";
 "NSPhotoLibraryAddUsageDescription" = "Used to save watermark photos to your system photo library.";

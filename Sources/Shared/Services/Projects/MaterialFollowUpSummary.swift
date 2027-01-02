@@ -75,49 +75,7 @@ enum MaterialFollowUpSummary {
             let supplierName = normalizedSupplier(material.supplier)
             if let supplier, supplierName != supplier { return nil }
             let inbound = linkedInbound[material.id] ?? []
-            // Unlinked movements cannot be assigned by name: two plans may have
-            // the same name, specification and unit but represent separate orders.
-            // A plan's unit may have been edited after receipt. Never sum across
-            // unlike units or infer a conversion from a historical movement.
-            let materialUnit = material.unit.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasPendingStatus = material.purchaseStatus == .notPurchased || material.purchaseStatus == .purchased
-            let compatibleUnits = !materialUnit.isEmpty && inbound.allSatisfy {
-                $0.unit.trimmingCharacters(in: .whitespacesAndNewlines) == materialUnit
-            }
-            let validReceipts = inbound.allSatisfy { $0.quantity.isValid && !$0.quantity.isNegative }
-            // Pending plans have zero recorded receipts until linked movements
-            // exist. Arrived/Used without those movements are ambiguous legacy
-            // data: their status is not evidence of any received quantity.
-            let missingReceipts = !hasPendingStatus && inbound.isEmpty
-            let received: QuantityValue = compatibleUnits && validReceipts && !missingReceipts
-                ? inbound.reduce(.zero) { $0 + $1.quantity } : .empty
-            let remaining: QuantityValue
-            let reviewReason: MaterialFollowUpReviewReason?
-            if !compatibleUnits {
-                remaining = .empty
-                reviewReason = .receiptUnits
-            } else if !material.quantity.isValid || material.quantity.isNegative || !validReceipts {
-                remaining = .empty
-                reviewReason = .quantityUnknown
-            } else if missingReceipts {
-                remaining = .empty
-                reviewReason = .missingReceipts
-            } else if received.isValid, let difference = (material.quantity - received).optionalDecimal {
-                if difference < .zero {
-                    // Preserve the recorded total and require reconciliation;
-                    // clamping an over-delivery to zero would hide the conflict.
-                    remaining = .empty
-                    reviewReason = .receivedExceedsPlan
-                } else {
-                    remaining = QuantityValue(difference)
-                    let statusConflicts = (!hasPendingStatus && difference > .zero)
-                        || (material.purchaseStatus == .notPurchased && received.isPositive)
-                    reviewReason = statusConflicts ? .statusConflict : nil
-                }
-            } else {
-                remaining = .empty
-                reviewReason = .quantityUnknown
-            }
+            let (received, remaining, reviewReason) = receiptBalance(for: material, inbound: inbound)
             // Unknown quantities stay visible for review instead of implying
             // that the order has been completely received.
             guard reviewReason != nil || !remaining.isZero else { return nil }
@@ -138,6 +96,55 @@ enum MaterialFollowUpSummary {
             }
             return $0.id.uuidString < $1.id.uuidString
         }
+    }
+
+    private static func receiptBalance(
+        for material: MaterialItem, inbound: [ProjectWarehouseMovement]
+    ) -> (QuantityValue, QuantityValue, MaterialFollowUpReviewReason?) {
+        // Unlinked movements cannot be assigned by name: two plans may have
+        // the same name, specification and unit but represent separate orders.
+        // A plan's unit may have been edited after receipt. Never sum across
+        // unlike units or infer a conversion from a historical movement.
+        let materialUnit = material.unit.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasPendingStatus = material.purchaseStatus == .notPurchased || material.purchaseStatus == .purchased
+        let compatibleUnits = !materialUnit.isEmpty && inbound.allSatisfy {
+            $0.unit.trimmingCharacters(in: .whitespacesAndNewlines) == materialUnit
+        }
+        let validReceipts = inbound.allSatisfy { $0.quantity.isValid && !$0.quantity.isNegative }
+        // Pending plans have zero recorded receipts until linked movements
+        // exist. Arrived/Used without those movements are ambiguous legacy
+        // data: their status is not evidence of any received quantity.
+        let missingReceipts = !hasPendingStatus && inbound.isEmpty
+        let received: QuantityValue = compatibleUnits && validReceipts && !missingReceipts
+            ? inbound.reduce(.zero) { $0 + $1.quantity } : .empty
+        let remaining: QuantityValue
+        let reviewReason: MaterialFollowUpReviewReason?
+        if !compatibleUnits {
+            remaining = .empty
+            reviewReason = .receiptUnits
+        } else if !material.quantity.isValid || material.quantity.isNegative || !validReceipts {
+            remaining = .empty
+            reviewReason = .quantityUnknown
+        } else if missingReceipts {
+            remaining = .empty
+            reviewReason = .missingReceipts
+        } else if received.isValid, let difference = (material.quantity - received).optionalDecimal {
+            if difference < .zero {
+                // Preserve the recorded total and require reconciliation;
+                // clamping an over-delivery to zero would hide the conflict.
+                remaining = .empty
+                reviewReason = .receivedExceedsPlan
+            } else {
+                remaining = QuantityValue(difference)
+                let statusConflicts = (!hasPendingStatus && difference > .zero)
+                    || (material.purchaseStatus == .notPurchased && received.isPositive)
+                reviewReason = statusConflicts ? .statusConflict : nil
+            }
+        } else {
+            remaining = .empty
+            reviewReason = .quantityUnknown
+        }
+        return (received, remaining, reviewReason)
     }
 
     static func suppliers(in rows: [MaterialFollowUpRow]) -> [String] {

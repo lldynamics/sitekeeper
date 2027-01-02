@@ -51,7 +51,7 @@ extension QuotationView {
     }
 
     var canSaveQuoteForm: Bool {
-        !formName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        store.canEditBusinessData && !formName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !formUnit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         InputValidator.validate(formPrice, kind: .amount, requirement: .requiredNonNegative).isValid &&
         InputValidator.validate(formQty, kind: .quantity, requirement: .requiredNonNegative).isValid &&
@@ -69,14 +69,18 @@ extension QuotationView {
         if formUnit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             messages.append(AppLocalization.string("请填写报价单位"))
         }
+        if !InputValidator.validate(formDiscount, kind: .discountRate, requirement: .requiredNonNegative).isValid
+            || !discountRateIsWithinBounds(formDiscount) {
+            messages.append(AppLocalization.string("折扣率需在 0 到 100 之间"))
+        }
         return messages
     }
 
     var canGenerateQuoteForm: Bool {
-        (!hasMaterialQuoteSources || materialQuotePriceMode != nil) &&
+        store.canEditBusinessData && (!hasMaterialQuoteSources || materialQuotePriceMode != nil) &&
         (materialQuotePriceMode != .overrideAll ||
             InputValidator.validate(defaultMaterialPrice, kind: .amount, requirement: .requiredNonNegative).isValid) &&
-        InputValidator.validate(defaultLaborRate, kind: .laborRate, requirement: .requiredNonNegative).isValid &&
+        InputValidator.validate(defaultLaborRate, kind: .laborRate, requirement: .optionalNonNegative).isValid &&
         InputValidator.validate(generateTax, kind: .taxRate, requirement: .requiredNonNegative).isValid &&
         InputValidator.validate(generateDiscount, kind: .discountRate, requirement: .requiredNonNegative).isValid &&
         discountRateIsWithinBounds(generateDiscount) &&
@@ -101,7 +105,7 @@ extension QuotationView {
         }
     }
 
-    private func discountRateIsWithinBounds(_ rawValue: String) -> Bool {
+    func discountRateIsWithinBounds(_ rawValue: String) -> Bool {
         guard let value = DataValueParser.decimalValueIfPresent(from: rawValue, requiresEntireString: true) else {
             return false
         }
@@ -114,9 +118,9 @@ extension QuotationView {
         !companyAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    func singleProjectInFiltered() -> Project? {
-        let ids = Set(filtered.compactMap(\.projectId))
-        guard ids.count == 1, let id = ids.first else { return nil }
-        return store.projects.first(where: { $0.id == id })
+    func selectExportScope(_ scope: QuotationExportScope?) {
+        exportScope = scope
+        quoteCustomerName = ""
+        quoteProjectAddress = store.projects.first(where: { $0.id == scope?.projectID })?.location ?? ""
     }
 }

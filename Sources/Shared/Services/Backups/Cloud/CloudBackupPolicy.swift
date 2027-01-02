@@ -37,13 +37,13 @@ enum CloudBackupAutoInterval: String, CaseIterable {
     var title: String {
         switch self {
         case .disabled:
-            return "关闭"
+            return AppLocalization.string("关闭")
         case .daily:
-            return "每天"
+            return AppLocalization.string("每天")
         case .every3Days:
-            return "每3天"
+            return AppLocalization.string("每3天")
         case .weekly:
-            return "每周"
+            return AppLocalization.string("每周")
         }
     }
 
@@ -81,23 +81,23 @@ enum CloudBackupRetentionCountOption: Int, CaseIterable, Identifiable {
 }
 
 enum CloudBackupSettingsStore {
-    static func loadContentOptions() -> CloudBackupContentOptions {
+    static func loadContentOptions(preferences: UserPreferencesStore = .shared) -> CloudBackupContentOptions {
         CloudBackupContentOptions(
-            includeBusinessRecords: UserPreferencesStore.shared.bool(UserPreferenceKeys.cloudBackupIncludeBusinessRecords, default: true),
-            includeProjectRecords: UserPreferencesStore.shared.bool(UserPreferenceKeys.cloudBackupIncludeProjectRecords, default: true),
-            includeProjectFilesAndNotes: UserPreferencesStore.shared.bool(UserPreferenceKeys.cloudBackupIncludeProjectFilesAndNotes, default: true),
-            includeKnowledgeBase: UserPreferencesStore.shared.bool(UserPreferenceKeys.cloudBackupIncludeKnowledgeBase, default: true),
-            includeAttachments: UserPreferencesStore.shared.bool(UserPreferenceKeys.cloudBackupIncludeAttachments, default: true)
+            includeBusinessRecords: preferences.bool(UserPreferenceKeys.cloudBackupIncludeBusinessRecords, default: true),
+            includeProjectRecords: preferences.bool(UserPreferenceKeys.cloudBackupIncludeProjectRecords, default: true),
+            includeProjectFilesAndNotes: preferences.bool(UserPreferenceKeys.cloudBackupIncludeProjectFilesAndNotes, default: true),
+            includeKnowledgeBase: preferences.bool(UserPreferenceKeys.cloudBackupIncludeKnowledgeBase, default: true),
+            includeAttachments: preferences.bool(UserPreferenceKeys.cloudBackupIncludeAttachments, default: true)
         ).normalized()
     }
 
-    static func loadAutoInterval() -> CloudBackupAutoInterval {
-        let rawValue = UserPreferencesStore.shared.string(UserPreferenceKeys.cloudBackupAutoInterval, default: CloudBackupAutoInterval.disabled.rawValue)
+    static func loadAutoInterval(preferences: UserPreferencesStore = .shared) -> CloudBackupAutoInterval {
+        let rawValue = preferences.string(UserPreferenceKeys.cloudBackupAutoInterval, default: CloudBackupAutoInterval.disabled.rawValue)
         return StringEnumFallback.value(rawValue, default: .disabled)
     }
 
-    static func loadAutoBackupRequiresWiFi() -> Bool {
-        UserPreferencesStore.shared.bool(UserPreferenceKeys.cloudBackupAutoRequiresWiFi, default: false)
+    static func loadAutoBackupRequiresWiFi(preferences: UserPreferencesStore = .shared) -> Bool {
+        preferences.bool(UserPreferenceKeys.cloudBackupAutoRequiresWiFi, default: false)
     }
 
     static func loadRetentionCount() -> Int {
@@ -143,7 +143,7 @@ enum CloudBackupContentError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noSelection:
-            return "请至少选择一类需要备份的内容。"
+            return AppLocalization.string("请至少选择一类需要备份的内容。")
         }
     }
 }

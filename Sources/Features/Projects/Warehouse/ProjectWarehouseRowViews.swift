@@ -4,6 +4,7 @@ struct ProjectWarehouseProjectRow: View {
     let project: Project
     let stockCount: Int
     let movementCount: Int
+    var negativeCount: Int = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -14,22 +15,48 @@ struct ProjectWarehouseProjectRow: View {
                 Spacer()
                 Text(String(format: AppLocalization.string("%lld 种"), Int64(stockCount)))
                     .font(.caption.weight(.semibold))
+                    .monospacedDigit()
                     .foregroundStyle(stockCount == 0 ? Color.secondary : Color.appPrimaryAction)
             }
-            Text(String(format: AppLocalization.string("出入库记录 %lld 条"), Int64(movementCount)))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text(String(format: AppLocalization.string("出入库记录 %lld 条"), Int64(movementCount)))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                if negativeCount > 0 {
+                    Label(
+                        String(format: AppLocalization.string("warehouse.negativeStockCount"), Int64(negativeCount)),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(Color.appRisk)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.appRisk.opacity(0.12), in: Capsule())
+                }
+            }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(
-            String(
-                format: AppLocalization.string("%@，库存材料 %lld 种，出入库记录 %lld 条"),
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityHint(AppLocalization.string("双击查看项目仓库详情"))
+    }
+
+    private var accessibilityLabelText: String {
+        if negativeCount > 0 {
+            return String(
+                format: AppLocalization.string("warehouse.projectRowAccessibilityWithNegative"),
                 project.name,
                 Int64(stockCount),
+                Int64(negativeCount),
                 Int64(movementCount)
             )
+        }
+        return String(
+            format: AppLocalization.string("%@，库存材料 %lld 种，出入库记录 %lld 条"),
+            project.name,
+            Int64(stockCount),
+            Int64(movementCount)
         )
-        .accessibilityHint(AppLocalization.string("双击查看项目仓库详情"))
     }
 }
 

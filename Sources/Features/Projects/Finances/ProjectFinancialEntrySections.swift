@@ -8,6 +8,7 @@ struct ProjectFinancialEntrySections: View {
     @Binding var amount: String
     @Binding var counterparty: String
     @Binding var invoiceNumber: String
+    @Binding var status: ProjectFinancialStatus
     @Binding var note: String
     @Binding var hasDueDate: Bool
     @Binding var dueDate: BusinessDateValue
@@ -23,14 +24,16 @@ struct ProjectFinancialEntrySections: View {
     }
 
     private var spelloutText: String? {
-        Formatters.chineseCurrencySpellout(amount)
+        guard ExportCurrencyDisplayMode.preferred.usesChineseSpellout else { return nil }
+        return Formatters.chineseCurrencySpellout(amount, language: AppLanguage.current)
     }
 
     private func addQuickAmount(_ increment: Int) {
-        let current = Double(amount.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-        let newAmount = current + Double(increment)
-        amount = String(format: "%.2f", newAmount)
-            .replacingOccurrences(of: "\\.00$", with: "", options: .regularExpression)
+        let currentValidation = NumericInputSupport.validate(amount, kind: .amount, requirement: .optionalNonNegative)
+        let base = currentValidation.decimalValue ?? .zero
+        let next = DecimalMath.add(base, Decimal(increment))
+        guard !next.isNaN else { return }
+        amount = NSDecimalNumber(decimal: next).stringValue
         AppHaptics.impact(.light)
     }
 
@@ -50,9 +53,12 @@ struct ProjectFinancialEntrySections: View {
                 // 大字号 Hero 金额输入卡片
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("¥")
-                            .font(.system(.title, design: .rounded).weight(.bold))
-                            .foregroundStyle(amountThemeColor)
+                        let currencySymbol = ExportCurrencyDisplayMode.preferred.currencySymbol
+                        if !currencySymbol.isEmpty {
+                            Text(currencySymbol)
+                                .font(.system(.title, design: .rounded).weight(.bold))
+                                .foregroundStyle(amountThemeColor)
+                        }
 
                         TextField(AppLocalization.string("0.00"), text: $amount.numericInput(.amount))
                             .accessibilityIdentifier("finance-draft-amount")
@@ -70,8 +76,11 @@ struct ProjectFinancialEntrySections: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.title3)
                                     .foregroundStyle(.tertiary)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(AppLocalization.string("清空金额"))
                         }
                     }
 
@@ -91,26 +100,24 @@ struct ProjectFinancialEntrySections: View {
                     }
 
                     NumericInputValidationHint(
-                        validation: InputValidator.validate(
-                            amount,
-                            kind: .amount,
-                            requirement: .requiredPositive
-                        ),
+                        validation: NumericInputSupport.validateCurrency(amount),
                         alignment: .leading
                     )
 
                     // 常用金额快选键
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             ForEach([500, 1000, 2000, 5000, 10000], id: \.self) { increment in
-                                Button("+¥\(increment)") {
+                                let currencySymbol = ExportCurrencyDisplayMode.preferred.currencySymbol
+                                Button("+\(currencySymbol)\(Formatters.number(Double(increment), maxFraction: 0))") {
                                     addQuickAmount(increment)
                                 }
-                                .font(.caption2.weight(.medium))
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
                                 .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                                .contentShape(Capsule())
                                 .buttonStyle(.plain)
                             }
                         }
@@ -130,6 +137,11 @@ struct ProjectFinancialEntrySections: View {
                     .focused(focused)
                 TextField(AppLocalization.string("发票号/收据号"), text: $invoiceNumber)
                     .focused(focused)
+                Picker(AppLocalization.string("状态"), selection: $status) {
+                    ForEach(ProjectFinancialStatus.allCases, id: \.self) { item in
+                        Text(item.displayName).tag(item)
+                    }
+                }
                 TextField(AppLocalization.string("备注"), text: $note, axis: .vertical)
                     .accessibilityIdentifier("finance-draft-note")
                     .lineLimit(2...4)
@@ -139,11 +151,11 @@ struct ProjectFinancialEntrySections: View {
             }
 
             Section(AppLocalization.string("应收/应付提醒")) {
-                Toggle(AppLocalization.string("设置到期提醒"), isOn: $hasDueDate)
+                Toggle(AppLocalization.string("到期日"), isOn: $hasDueDate)
                 if hasDueDate {
                     DatePicker(AppLocalization.string("到期日"), selection: $dueDate.daySelection, displayedComponents: .date)
                     Picker(AppLocalization.string("提醒状态"), selection: $reminderStatus) {
-                        ForEach(ProjectFinancialReminderStatus.allCases.filter { $0 != .none }, id: \.self) { item in
+                        ForEach(ProjectFinancialReminderStatus.allCases, id: \.self) { item in
                             Text(item.displayName).tag(item)
                         }
                     }

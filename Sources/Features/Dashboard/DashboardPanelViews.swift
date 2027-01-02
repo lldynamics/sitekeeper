@@ -43,38 +43,66 @@ struct DashboardRiskPill: View {
         NavigationLink {
             LazyDashboardDestinationView(destination: destination)
         } label: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: AppSpacing.tight * 0.75) {
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                        .fixedSize()
-                    Spacer(minLength: 0)
-                    Text(value)
-                        .font(.caption.weight(.bold))
-                        .fixedSize()
+            HStack(spacing: 0) {
+                if hasRisk {
+                    Rectangle()
+                        .fill(color)
+                        .frame(width: 4)
+                        .accessibilityHidden(true)
                 }
-                VStack(alignment: .leading, spacing: AppSpacing.tight * 0.375) {
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                    Text(value)
-                        .font(.caption.weight(.bold))
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AppSpacing.tight * 0.75) {
+                        Text(title)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(hasRisk ? color : .primary)
+                            .fixedSize()
+                        Spacer(minLength: 4)
+                        Text(value)
+                            .font(.caption.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(hasRisk ? Color(light: .white, dark: .black) : color)
+                            .padding(.horizontal, hasRisk ? 7 : 0)
+                            .padding(.vertical, hasRisk ? 2 : 0)
+                            .background(
+                                RoundedRectangle(cornerRadius: AppCornerRadius.small, style: .continuous)
+                                    .fill(hasRisk ? color : Color.clear)
+                            )
+                            .fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: AppSpacing.tight * 0.375) {
+                        Text(title)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(hasRisk ? color : .primary)
+                        Text(value)
+                            .font(.caption.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(color)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, AppSpacing.normal - 2)
+                .padding(.vertical, AppSpacing.tight)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            .foregroundStyle(hasRisk ? (colorScheme == .dark ? color : Color.white) : color)
-            .padding(.horizontal, AppSpacing.normal - 2)
-            .padding(.vertical, AppSpacing.tight - 1)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: AppSpacing.normal - 2, style: .continuous)
-                    .fill(hasRisk ? (colorScheme == .dark ? color.opacity(0.22) : color) : color.opacity(0.12))
+                RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                    .fill(
+                        hasRisk
+                            ? color.opacity(colorScheme == .dark ? 0.18 : 0.10)
+                            : Color.appCardBackground
+                    )
             )
+            .clipShape(RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: AppSpacing.normal - 2, style: .continuous)
-                    .stroke(hasRisk ? (colorScheme == .dark ? color.opacity(0.45) : Color.clear) : color.opacity(0.28), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                    .stroke(
+                        hasRisk ? color.opacity(colorScheme == .dark ? 0.55 : 0.45) : Color.appEngineeringStroke,
+                        lineWidth: 1
+                    )
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.appCard)
         .contextMenu {
             if !quickActions.isEmpty {
                 ForEach(quickActions) { action in
@@ -118,8 +146,9 @@ struct DashboardInventoryPill: View {
         .background {
             AppSurface(
                 tone: .tertiary,
-                cornerRadius: 10,
-                stroke: Color(uiColor: .separator).opacity(0.10)
+                cornerRadius: AppCornerRadius.medium,
+                stroke: Color.appEngineeringStroke,
+                strokeWidth: 1
             ) {
                 Color.clear
             }
@@ -131,7 +160,7 @@ struct DashboardInventoryPill: View {
             } label: {
                 content
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.appCard)
             .accessibilityElement(children: .combine)
             .accessibilityHint(String(format: AppLocalization.string("打开%@详情"), title))
         } else {
@@ -174,7 +203,7 @@ struct DashboardPanel<Content: View>: View {
     }
 }
 
-private struct DashboardPanelSurfaceModifier: ViewModifier {
+struct DashboardPanelSurfaceModifier: ViewModifier {
     @Environment(\.dashboardFlatSurfaces) private var flatSurfaces
 
     func body(content: Content) -> some View {
@@ -187,192 +216,5 @@ private struct DashboardPanelSurfaceModifier: ViewModifier {
         ) {
             content
         }
-    }
-}
-
-struct LogPreviewRow: View {
-    let log: DailyLog
-    let projectName: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.tight * 0.5) {
-            HStack {
-                Text(log.weather)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.appSuccess)
-                if !log.workers.isEmpty {
-                    Text(log.workers)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let projectName {
-                    Text(projectName)
-                        .font(.caption2)
-                        .foregroundStyle(Color.appDoc)
-                        .appListSecondaryTextLayout(lines: 1)
-                }
-            }
-            Text(log.content)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .appListSecondaryTextLayout()
-        }
-        .padding(.horizontal, AppSpacing.normal - 2)
-        .padding(.vertical, AppSpacing.tight)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color(uiColor: .separator).opacity(0.10), lineWidth: 0.5)
-        )
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct TodoPreviewRow: View {
-    let todo: SiteTodo
-    let projectName: String?
-    var onToggle: (() -> Void)? = nil
-
-    var body: some View {
-        HStack(spacing: AppSpacing.tight + 2) {
-            if let onToggle, todo.review == nil {
-                Button(action: onToggle) {
-                    Image(systemName: todo.isDone ? "checkmark.circle.fill" : (todo.isOverdue ? "exclamationmark.circle.fill" : "circle"))
-                        .font(.body)
-                        .foregroundStyle(todo.isDone ? Color.appSuccess : (todo.isOverdue ? Color.appRisk : Color.appPrimaryAction))
-                        .frame(minWidth: 32, minHeight: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(todo.isDone ? AppLocalization.string("标记未完成") : AppLocalization.string("标记完成"))
-            } else {
-                Image(systemName: todo.isDone ? "checkmark.circle.fill" : (todo.isOverdue ? "exclamationmark.circle.fill" : "circle"))
-                    .font(.body)
-                    .foregroundStyle(todo.isDone ? Color.appSuccess : (todo.isOverdue ? Color.appRisk : Color.appPrimaryAction))
-                    .frame(minWidth: 32, minHeight: 32)
-            }
-
-            NavigationLink {
-                SiteTodoView(initialProjectId: todo.projectId, focusedTodoId: todo.id)
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: AppSpacing.tight * 0.375) {
-                        Text(todo.title)
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(todo.isDone ? .secondary : .primary)
-                            .strikethrough(todo.isDone)
-                            .appListPrimaryTextLayout()
-                        ViewThatFits(in: .horizontal) {
-                            todoMetadataRow
-                            todoMetadataColumn
-                        }
-                        if let review = todo.review {
-                            Text(review.status.displayName)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(review.status == .closed ? Color.appSuccess : Color.appWarning)
-                        }
-                        if let completedAt = todo.completedAt, todo.isDone {
-                            Text(String(format: AppLocalization.string("完成 %@"), Formatters.displayDateText(completedAt)))
-                                .font(.caption2)
-                                .foregroundStyle(Color.appSuccess)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, AppSpacing.normal - 2)
-        .padding(.vertical, AppSpacing.tight)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color(uiColor: .separator).opacity(0.10), lineWidth: 0.5)
-        )
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder
-    private var todoMetadataContent: some View {
-        Text(Formatters.displayRelativeOrShortDate(todo.dueDate))
-        Text(todo.priority.displayName)
-        Text(todo.issueType.displayName)
-        if !todo.owner.isEmpty { Text(todo.owner) }
-        if let projectName { Text(projectName).foregroundStyle(Color.appDoc) }
-    }
-
-    private var todoMetadataRow: some View {
-        HStack(spacing: AppSpacing.tight) {
-            todoMetadataContent
-        }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-    }
-
-    private var todoMetadataColumn: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            todoMetadataContent
-        }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-    }
-}
-
-struct IssueRow: View {
-    let title: String
-    let value: String
-    let color: Color
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.callout)
-            Spacer()
-            Text(value)
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(color)
-            Image(systemName: "chevron.right")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, AppSpacing.normal - 2)
-        .padding(.vertical, AppSpacing.tight)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color(uiColor: .separator).opacity(0.10), lineWidth: 0.5)
-        )
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct EmptyDashboardRow: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(uiColor: .tertiarySystemGroupedBackground).opacity(0.6))
-            )
-            .accessibilityLabel(text)
     }
 }

@@ -3,6 +3,7 @@ import Foundation
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct BackupConflictTests {
     @Test(arguments: [true, false])
     func backupMergeRenamesAcceptedAttachmentWhenNameIsAlreadyReferenced(localFileExists: Bool) async throws {
@@ -35,11 +36,7 @@ struct BackupConflictTests {
         let importedSnapshot = incomingNoteSnapshot(project: project, noteID: importedNoteID, fileName: sharedFileName)
         let archive = try BackupArchiveService.makeArchive(from: importedSnapshot)
         defer { try? FileManager.default.removeItem(at: archive.fileURL) }
-        if localFileExists {
-            _ = try QuickNoteAttachmentStorage.saveDataOrThrow(localData, fileName: sharedFileName)
-        } else {
-            try FileManager.default.removeItem(at: QuickNoteAttachmentStorage.validatedFileURL(for: sharedFileName))
-        }
+        try prepareCollision(localFileExists: localFileExists, localData: localData, sharedFileName: sharedFileName)
 
         let restoreTransaction = try BackupArchiveService.prepareEmbeddedFileRestore(from: archive.fileURL)
         let counts = try await BackupImportCoordinator.commitAndPersistImport(
@@ -61,6 +58,14 @@ struct BackupConflictTests {
         #expect(QuickNoteAttachmentStorage.data(for: sharedFileName) == (localFileExists ? localData : nil))
         if let importedDestinationFileName {
             #expect(QuickNoteAttachmentStorage.data(for: importedDestinationFileName) == incomingData)
+        }
+    }
+
+    private func prepareCollision(localFileExists: Bool, localData: Data, sharedFileName: String) throws {
+        if localFileExists {
+            _ = try QuickNoteAttachmentStorage.saveDataOrThrow(localData, fileName: sharedFileName)
+        } else {
+            try FileManager.default.removeItem(at: QuickNoteAttachmentStorage.validatedFileURL(for: sharedFileName))
         }
     }
 
@@ -112,7 +117,9 @@ struct BackupConflictTests {
         #expect(store.projectDocuments.first?.fileName == fileName)
         #expect(ProjectDocumentStorage.data(for: fileName) == (localFileExists ? localBytes : backupBytes))
     }
+}
 
+extension BackupConflictTests {
     @Test func backupMergeDoesNotOverwriteLocalAttachmentOrRestoreRejectedOrphan() async throws {
         let projectID = UUID()
         let noteID = UUID()
@@ -170,16 +177,7 @@ struct BackupConflictTests {
         let projectId = UUID()
         let removedPhotoFile = try PhotoStorage.saveOrThrow(original: BackupImportExportTestSupport.makeJPEGData(), fileName: "backup-overwrite-photo-remove-\(UUID().uuidString).jpg")
         let retainedPhotoFile = try PhotoStorage.saveOrThrow(original: BackupImportExportTestSupport.makeJPEGData(), fileName: "backup-overwrite-photo-keep-\(UUID().uuidString).jpg")
-        let removedDrawing = try DrawingStorage.saveImportedDataOrThrow(
-            data: Data([0x10, 0x11]),
-            sourceFileName: "overwrite-remove.dwg",
-            projectId: projectId
-        )
-        let retainedDrawing = try DrawingStorage.saveImportedDataOrThrow(
-            data: Data([0x12, 0x13]),
-            sourceFileName: "overwrite-keep.dwg",
-            projectId: projectId
-        )
+        let (removedDrawing, retainedDrawing) = try saveOverwriteDrawingPair(projectId: projectId)
         let removedDocumentFile = try ProjectDocumentStorage.saveDataOrThrow(data: Data([0x20, 0x21]), projectId: projectId, fileExtension: "pdf")
         let retainedDocumentFile = try ProjectDocumentStorage.saveDataOrThrow(data: Data([0x22, 0x23]), projectId: projectId, fileExtension: "pdf")
         let removedAttachmentFile = try QuickNoteAttachmentStorage.saveDataOrThrow(Data([0x30, 0x31]), fileName: "backup-overwrite-attachment-remove-\(UUID().uuidString).bin")
@@ -196,62 +194,18 @@ struct BackupConflictTests {
             QuickNoteAttachmentStorage.delete(fileName: retainedAttachmentFile)
         }
 
-        let previous = BackupSnapshot(
-            materialItems: [],
-            quoteItems: [],
-            laborRecords: [],
-            projects: [Project(id: projectId, name: "覆盖前项目", location: "现场", status: .active)],
-            dailyLogs: [
-                DailyLog(
-                    date: BusinessDateValue(legacyText: "2026-05-03"),
-                    weather: "晴",
-                    content: "覆盖前日志",
-                    workers: NumericInputSupport.quantity("2"),
-                    photos: [
-                        LogPhoto(fileName: removedPhotoFile),
-                        LogPhoto(fileName: retainedPhotoFile),
-                        LogPhoto(fileName: missingPhotoFile)
-                    ],
-                    projectId: projectId
-                )
-            ],
-            historyRecords: [],
-            projectDrawings: [removedDrawing, retainedDrawing],
-            projectDocuments: [
-                ProjectDocument(projectId: projectId, title: "旧票据", fileName: removedDocumentFile),
-                ProjectDocument(projectId: projectId, title: "保留票据", fileName: retainedDocumentFile)
-            ],
-            quickNotes: [
-                QuickNote(
-                    projectId: projectId,
-                    attachments: [
-                        QuickNoteAttachment(kind: .file, fileName: removedAttachmentFile),
-                        QuickNoteAttachment(kind: .file, fileName: retainedAttachmentFile)
-                    ]
-                )
-            ],
-            templates: []
+        let previous = overwriteSnapshot(
+            projectId: projectId, projectName: "覆盖前项目", logContent: "覆盖前日志",
+            photoFiles: [removedPhotoFile, retainedPhotoFile, missingPhotoFile],
+            drawings: [removedDrawing, retainedDrawing],
+            documents: [("旧票据", removedDocumentFile), ("保留票据", retainedDocumentFile)],
+            attachments: [removedAttachmentFile, retainedAttachmentFile]
         )
-        let imported = BackupSnapshot(
-            materialItems: [],
-            quoteItems: [],
-            laborRecords: [],
-            projects: [Project(id: projectId, name: "覆盖后项目", location: "现场", status: .active)],
-            dailyLogs: [
-                DailyLog(
-                    date: BusinessDateValue(legacyText: "2026-05-03"),
-                    weather: "晴",
-                    content: "覆盖后日志",
-                    workers: NumericInputSupport.quantity("2"),
-                    photos: [LogPhoto(fileName: retainedPhotoFile)],
-                    projectId: projectId
-                )
-            ],
-            historyRecords: [],
-            projectDrawings: [retainedDrawing],
-            projectDocuments: [ProjectDocument(projectId: projectId, title: "保留票据", fileName: retainedDocumentFile)],
-            quickNotes: [QuickNote(projectId: projectId, attachments: [QuickNoteAttachment(kind: .file, fileName: retainedAttachmentFile)])],
-            templates: []
+        let imported = overwriteSnapshot(
+            projectId: projectId, projectName: "覆盖后项目", logContent: "覆盖后日志",
+            photoFiles: [retainedPhotoFile], drawings: [retainedDrawing],
+            documents: [("保留票据", retainedDocumentFile)],
+            attachments: [retainedAttachmentFile]
         )
 
         let impact = BackupImportCoordinator.overwrittenLocalFiles(previous: previous, imported: imported)
@@ -272,6 +226,54 @@ struct BackupConflictTests {
         #expect(ProjectDocumentStorage.exists(fileName: retainedDocumentFile))
         #expect(!QuickNoteAttachmentStorage.exists(fileName: removedAttachmentFile))
         #expect(QuickNoteAttachmentStorage.exists(fileName: retainedAttachmentFile))
+    }
+
+    private func saveOverwriteDrawingPair(projectId: UUID) throws -> (ProjectDrawing, ProjectDrawing) {
+        let removedDrawing = try DrawingStorage.saveImportedDataOrThrow(
+            data: Data([0x10, 0x11]),
+            sourceFileName: "overwrite-remove.dwg",
+            projectId: projectId
+        )
+        let retainedDrawing = try DrawingStorage.saveImportedDataOrThrow(
+            data: Data([0x12, 0x13]),
+            sourceFileName: "overwrite-keep.dwg",
+            projectId: projectId
+        )
+        return (removedDrawing, retainedDrawing)
+    }
+
+    private func overwriteSnapshot(
+        projectId: UUID, projectName: String, logContent: String, photoFiles: [String],
+        drawings: [ProjectDrawing], documents: [(title: String, fileName: String)], attachments: [String]
+    ) -> BackupSnapshot {
+        BackupSnapshot(
+            materialItems: [],
+            quoteItems: [],
+            laborRecords: [],
+            projects: [Project(id: projectId, name: projectName, location: "现场", status: .active)],
+            dailyLogs: [
+                DailyLog(
+                    date: BusinessDateValue(legacyText: "2026-05-03"),
+                    weather: "晴",
+                    content: logContent,
+                    workers: NumericInputSupport.quantity("2"),
+                    photos: photoFiles.map { LogPhoto(fileName: $0) },
+                    projectId: projectId
+                )
+            ],
+            historyRecords: [],
+            projectDrawings: drawings,
+            projectDocuments: documents.map {
+                ProjectDocument(projectId: projectId, title: $0.title, fileName: $0.fileName)
+            },
+            quickNotes: [
+                QuickNote(
+                    projectId: projectId,
+                    attachments: attachments.map { QuickNoteAttachment(kind: .file, fileName: $0) }
+                )
+            ],
+            templates: []
+        )
     }
 }
 

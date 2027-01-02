@@ -17,7 +17,13 @@ struct SiteTodoEditSheet: View {
     let onSave: (SiteTodo) -> Void
     var onDelete: ((SiteTodo) -> Void)?
 
+    @State var draftScopeID: UUID?
     @State var draft: SiteTodoFormDraft
+    @State var dictation = FieldDictation()
+    @State var cameraTarget: TodoPhotoTarget?
+    @State var cameraPermissionTask: Task<Void, Never>?
+    @State var useWatermark = false
+    @State var cameraError: String?
     @State var beforePhotoData: Data?
     @State var afterPhotoData: Data?
     @State var beforePhotoItem: PhotosPickerItem?
@@ -46,6 +52,7 @@ struct SiteTodoEditSheet: View {
         self.projects = projects
         self.constructionMethods = constructionMethods
         self.initialProjectId = initialProjectId
+        _draftScopeID = State(initialValue: initialProjectId)
         self.initialBeforePhotoData = initialBeforePhotoData
         self.initialAfterPhotoData = initialAfterPhotoData
         self.initialAfterPhotoSourceID = initialAfterPhotoSourceID
@@ -69,6 +76,7 @@ struct SiteTodoEditSheet: View {
                     TextField(AppLocalization.string("待办事项"), text: $draft.record.title, axis: .vertical)
                         .lineLimit(2...5)
                         .accessibilityIdentifier("todo-draft-title")
+                        .dictationInput(dictation, field: "todo-title", title: AppLocalization.string("待办事项"), text: $draft.record.title, singleLine: true)
                     TextField(AppLocalization.string("负责人"), text: $draft.record.owner)
                         .accessibilityIdentifier("todo-draft-owner")
                     DatePicker(AppLocalization.string("日期"), selection: $draft.record.dueDate.daySelection, displayedComponents: .date)
@@ -78,22 +86,29 @@ struct SiteTodoEditSheet: View {
                     Picker(AppLocalization.string("问题类型"), selection: $draft.record.issueType) {
                         ForEach(TodoIssueType.allCases, id: \.self) { Text($0.displayName).tag($0) }
                     }
-                    TextField(AppLocalization.string("备注"), text: $draft.record.note, axis: .vertical)
-                        .lineLimit(2...5)
-                        .focused($noteFocused)
-                        .id("todo-note-field")
-                        .accessibilityIdentifier("todo-draft-note")
+                    if draft.record.containsPriceReminder && AppPrivacyMask.isEnabledForDisplay {
+                        Text(AppPrivacyMask.placeholder)
+                    } else {
+                        TextField(AppLocalization.string("备注"), text: $draft.record.readableNote, axis: .vertical)
+                            .lineLimit(2...5)
+                            .focused($noteFocused)
+                            .id("todo-note-field")
+                            .accessibilityIdentifier("todo-draft-note")
+                            .dictationInput(dictation, field: "todo-note", title: AppLocalization.string("备注"), text: $draft.record.readableNote)
+                    }
                 }
                 if showsDrawingIssueClosureFields { drawingIssueSection }
                 methodSection
                 Section(AppLocalization.string("归属项目")) {
-                    Picker(AppLocalization.string("项目"), selection: $draft.record.projectId) {
-                        Text(AppLocalization.string("不关联项目")).tag(nil as UUID?)
-                        ForEach(projects) { Text($0.name).tag($0.id as UUID?) }
-                    }
-                    .disabled(initialAfterPhotoSourceID != nil)
+                    projectPicker
+                        .disabled(initialAfterPhotoSourceID != nil || dictation.isBusy || !draftLoaded || pendingRestoration != nil)
                 }
                 Section(AppLocalization.string("整改照片")) {
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        Toggle(AppLocalization.string("拍照添加水印"), isOn: $useWatermark)
+                            .accessibilityIdentifier("todo-camera-watermark")
+                    }
+                    if let cameraError { Text(cameraError).foregroundStyle(Color.appRisk).font(.caption) }
                     photoPickerRow(before: true)
                     photoPickerRow(before: false)
                 }
@@ -106,7 +121,7 @@ struct SiteTodoEditSheet: View {
                     }
                 }
                 SiteTodoReviewSection(record: $draft.record)
-                if todo != nil {
+                if todo != nil, onDelete != nil {
                     Section {
                         Button(AppLocalization.string("删除待办"), role: .destructive) { showDeleteConfirm = true }
                     }
@@ -117,7 +132,7 @@ struct SiteTodoEditSheet: View {
             }
             .environment(\.keyboardToolbarCancelAction, KeyboardToolbarCancelAction(title: AppLocalization.string("取消")) {
                 persistDraft()
-                if draftError == nil { dismiss() }
+                if draftError == nil || !draftLoaded { dismiss() }
             })
             .onChange(of: noteFocused) { _, focused in
                 guard UIDevice.current.userInterfaceIdiom == .pad, focused else { return }
@@ -133,16 +148,22 @@ struct SiteTodoEditSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(AppLocalization.string("取消")) { persistDraft()
-                    if draftError == nil { dismiss() } }
+                    if draftError == nil || !draftLoaded { dismiss() } }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(AppLocalization.string("保存"), action: saveDraft)
-                        .disabled(!draftLoaded || pendingRestoration != nil || incomingAfterPhotoPending || hasIncomingProjectMismatch || draft.record.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!draftLoaded || dictation.isBusy || pendingRestoration != nil || incomingAfterPhotoPending || hasIncomingProjectMismatch || draft.record.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("todo-draft-save")
                 }
             }
             .disabled(isSaving || isImportingPhoto)
-            .interactiveDismissDisabled(isSaving || isImportingPhoto || draftError != nil)
+            .interactiveDismissDisabled(isSaving || dictation.isBusy || isImportingPhoto || draftError != nil)
+            .sheet(item: $cameraTarget) { target in
+                ImagePickerView(sourceType: .camera, watermarkContext: target.context) { image in
+                    receiveCameraImage(image, before: target.before)
+                }
+                .ignoresSafeArea()
+            }
             .confirmationDialog(AppLocalization.string("丢弃草稿？"), isPresented: $showDiscardDraft, titleVisibility: .visible) {
                 Button(AppLocalization.string("丢弃草稿"), role: .destructive, action: discardDraft)
             }
@@ -167,20 +188,43 @@ struct SiteTodoEditSheet: View {
                 afterPhotoImportTask?.cancel()
                 afterPhotoImportTask = Task { await importTodoPhoto(item, before: false) }
             }
-            .onChange(of: draft) { _, _ in persistDraft() }
-            .onChange(of: scenePhase) { _, phase in if phase != .active { persistDraft() } }
+            .onChange(of: draft) { _, _ in persistDraft(background: true) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { dictation.stop() }
+                if phase != .active { persistDraft() }
+            }
             .onAppear(perform: loadDraft)
             .onDisappear {
                 persistDraft()
+                dictation.stop()
+                cameraPermissionTask?.cancel()
                 beforePhotoImportTask?.cancel()
                 afterPhotoImportTask?.cancel()
             }
         }
     }
 
+    @ViewBuilder
+    private var projectPicker: some View {
+        let available = projects.filter { $0.status != .archived || $0.id == draft.record.projectId }
+        if todo == nil {
+            DraftProjectPicker(
+                label: AppLocalization.string("项目"), unassigned: AppLocalization.string("不关联项目"),
+                projects: available, selected: draft.record.projectId, hasContent: draft.hasEntryContent,
+                canCopy: { !draftStore.hasDraft(.todo(projectID: $0)) },
+                select: switchTodoProject
+            )
+        } else {
+            Picker(AppLocalization.string("项目"), selection: $draft.record.projectId) {
+                Text(AppLocalization.string("不关联项目")).tag(nil as UUID?)
+                ForEach(available) { Text($0.name).tag($0.id as UUID?) }
+            }
+        }
+    }
+
     var showsDrawingIssueClosureFields: Bool {
         let record = draft.record
-        let haystack = "\(record.title)\n\(record.note)"
+        let haystack = "\(record.title)\n\(record.visibleNote(masked: AppPrivacyMask.isEnabledForDisplay))"
         return !record.drawingIssueLocation.isEmpty || !record.drawingIssueLayerOrPage.isEmpty
             || !record.drawingIssueMeasurement.isEmpty || !record.drawingIssueCloseEvidence.isEmpty
             || haystack.localizedCaseInsensitiveContains(AppLocalization.string("图纸问题"))
@@ -199,28 +243,13 @@ struct SiteTodoEditSheet: View {
     }
 
     private var methodSection: some View {
-        Section(AppLocalization.string("关联施工工艺")) {
-            if constructionMethods.isEmpty {
-                Text(AppLocalization.string("暂无工艺条目，可先在工具箱-施工工艺库新增"))
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                ForEach(constructionMethods) { method in
-                    Toggle(isOn: Binding(
-                        get: { draft.record.linkedConstructionMethodIDs.contains(method.id) },
-                        set: { linked in
-                            draft.record.linkedConstructionMethodIDs.removeAll { $0 == method.id }
-                            if linked { draft.record.linkedConstructionMethodIDs.append(method.id) }
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(method.title.isEmpty ? AppLocalization.string("未命名工艺") : method.title)
-                            Text([method.trade, method.versionName.isEmpty ? "V1" : method.versionName, method.publishStatus.displayName].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                }
+        ConstructionMethodPickerSection(methods: constructionMethods, selection: Binding(
+            get: { Set(draft.record.linkedConstructionMethodIDs) },
+            set: { selected in
+                let existing = draft.record.linkedConstructionMethodIDs.filter(selected.contains)
+                let additions = constructionMethods.map(\.id).filter { selected.contains($0) && !existing.contains($0) }
+                draft.record.linkedConstructionMethodIDs = existing + additions
             }
-        }
+        ))
     }
 }

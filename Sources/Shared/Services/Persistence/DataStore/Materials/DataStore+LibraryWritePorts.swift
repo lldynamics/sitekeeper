@@ -6,8 +6,17 @@ extension DataStore {
         materialLibraryStore.setMaterialPriceEntries(entries)
     }
 
+    // Snapshot installation and rollback preserve original attachment bytes.
     func replaceMaterialSheetDrafts(_ drafts: [MaterialSheetDraft]) {
         materialLibraryStore.setMaterialSheetDrafts(drafts)
+    }
+
+    func applyMaterialSheetEdit(_ drafts: [MaterialSheetDraft]) -> Bool {
+        guard canEditBusinessData, MaterialSheetPhotoBudget.permitsEdit(drafts, replacing: materialSheetDrafts) else {
+            return false
+        }
+        replaceMaterialSheetDrafts(drafts)
+        return true
     }
 
     func replaceSupplierProfiles(_ profiles: [SupplierProfile]) {

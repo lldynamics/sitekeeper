@@ -3,6 +3,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct ProjectStorageAndWarehouseTests {
     @Test func warehouseSyncUsesNormalizedIdentityWithoutMergingDifferentUnits() async {
         let storageDirectory = FileManager.default.temporaryDirectory

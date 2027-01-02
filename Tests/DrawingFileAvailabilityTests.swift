@@ -3,7 +3,30 @@ import Foundation
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct DrawingFileAvailabilityTests {
+    @Test func repairRetainsIdentityAndRejectsStaleReplacement() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DataStore(storageDirectory: directory)
+        await store.awaitInitialLoad()
+        let drawing = ProjectDrawing(projectId: UUID(), name: "A", fileName: "", fileType: "dwg", version: "V3")
+        store.replaceProjectDrawings([drawing])
+        let source = directory.appendingPathComponent("original.dwg")
+        try Data("AC1032".utf8).write(to: source)
+        let repaired = try await store.repairMissingDrawing(drawing, from: source)
+        defer { DrawingStorage.deletePermanently(fileNames: [repaired.fileName]) }
+        #expect(repaired.id == drawing.id && repaired.version == "V3")
+        #expect(DrawingStorage.exists(fileName: repaired.fileName))
+        await #expect(throws: DataStore.PersistenceBlockedError.self) {
+            try await store.repairMissingDrawing(drawing, from: source)
+        }
+        let reopened = DataStore(storageDirectory: directory)
+        await reopened.awaitInitialLoad()
+        #expect(reopened.projectDrawings.first?.fileName == repaired.fileName)
+    }
+
     @Test func projectDrawingDecodesLegacyAvailabilityDefaults() throws {
         let projectID = UUID()
         let drawingID = UUID()
@@ -141,6 +164,34 @@ struct DrawingFileAvailabilityTests {
             fileAvailabilityStatus: .available,
             externalOpenFailureReason: "未选择外部软件"
         )
+        let additionalDrawings = availabilityFilterControls(projectID: projectID, otherProjectID: otherProjectID)
+
+        var model = DrawingListViewModel(
+            projects: projects,
+            drawings: [missing, failedExternalOpen] + additionalDrawings,
+            selectedProjectID: projectID,
+            searchText: "",
+            recentDrawingIDs: [],
+            availabilityFilter: .missing
+        )
+
+        #expect(model.count(for: .all) == 4)
+        #expect(model.count(for: .current) == 3)
+        #expect(model.count(for: .missing) == 1)
+        #expect(model.count(for: .externalOpenFailed) == 1)
+        #expect(model.count(for: .unchecked) == 1)
+        #expect(model.filteredDrawings.map(\.id) == [missing.id])
+
+        model.availabilityFilter = .externalOpenFailed
+        #expect(model.filteredDrawings.map(\.id) == [failedExternalOpen.id])
+
+        model.searchText = "总平"
+        #expect(model.count(for: .all) == 1)
+        #expect(model.count(for: .missing) == 1)
+        #expect(model.count(for: .externalOpenFailed) == 0)
+    }
+
+    private func availabilityFilterControls(projectID: UUID, otherProjectID: UUID) -> [ProjectDrawing] {
         let unchecked = ProjectDrawing(
             projectId: projectID,
             name: "结构图",
@@ -162,29 +213,6 @@ struct DrawingFileAvailabilityTests {
             fileType: "dwg",
             fileAvailabilityStatus: .missing
         )
-
-        var model = DrawingListViewModel(
-            projects: projects,
-            drawings: [missing, failedExternalOpen, unchecked, historical, otherProjectMissing],
-            selectedProjectID: projectID,
-            searchText: "",
-            recentDrawingIDs: [],
-            availabilityFilter: .missing
-        )
-
-        #expect(model.count(for: .all) == 4)
-        #expect(model.count(for: .current) == 3)
-        #expect(model.count(for: .missing) == 1)
-        #expect(model.count(for: .externalOpenFailed) == 1)
-        #expect(model.count(for: .unchecked) == 1)
-        #expect(model.filteredDrawings.map(\.id) == [missing.id])
-
-        model.availabilityFilter = .externalOpenFailed
-        #expect(model.filteredDrawings.map(\.id) == [failedExternalOpen.id])
-
-        model.searchText = "总平"
-        #expect(model.count(for: .all) == 1)
-        #expect(model.count(for: .missing) == 1)
-        #expect(model.count(for: .externalOpenFailed) == 0)
+        return [unchecked, historical, otherProjectMissing]
     }
 }

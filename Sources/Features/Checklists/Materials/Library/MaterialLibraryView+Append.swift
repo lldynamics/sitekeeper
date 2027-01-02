@@ -85,7 +85,7 @@ extension MaterialLibraryView {
         deferToastUntilSheetDismissal: Bool = false,
         unitPriceResolver: (PendingMaterialAppendContext) -> String
     ) -> Bool {
-        guard !contexts.isEmpty else { return false }
+        guard store.canEditBusinessData, !contexts.isEmpty else { return false }
         let computation = MaterialLibraryLogicHelpers.computeAppendComputation(
             contexts: contexts,
             quantityText: quantityText,
@@ -107,7 +107,7 @@ extension MaterialLibraryView {
             appendState.pendingAddDraftId = nextPendingDraftID
             return false
         case .success(let output):
-            store.replaceMaterialSheetDrafts(output.drafts)
+            guard applyDraftEdit(output.drafts) else { return false }
             contexts.forEach { appendRecentMaterialKey($0.key) }
             store.scheduleSave()
 
@@ -129,9 +129,22 @@ extension MaterialLibraryView {
             appendState.recentlyAddedDraftID = output.targetDraftID
             appendState.recentlyAddedDraftTitle = output.targetTitle
             appendState.recentlyAddedItemCount = contexts.count
-            appendState.showOpenMaterialSheetPrompt = promptAfterAdd && showPostAddPrompt
+            let shouldPrompt = promptAfterAdd && showPostAddPrompt
+            if deferToastUntilSheetDismissal {
+                appendState.deferredOpenMaterialSheetPrompt = shouldPrompt
+            } else {
+                appendState.showOpenMaterialSheetPrompt = shouldPrompt
+            }
             return true
         }
+    }
+
+    private func applyDraftEdit(_ drafts: [MaterialSheetDraft]) -> Bool {
+        guard store.applyMaterialSheetEdit(drafts) else {
+            operationMessage = MaterialSheetPhotoBudget.limitMessage
+            return false
+        }
+        return true
     }
 
     func showOperationMessage(_ message: String, deferUntilDismissal: Bool = false) {
@@ -143,9 +156,14 @@ extension MaterialLibraryView {
     }
 
     func flushDeferredOperationMessage() {
-        guard let message = appendState.deferredOperationMessage else { return }
-        appendState.deferredOperationMessage = nil
-        operationMessage = message
+        if let message = appendState.deferredOperationMessage {
+            appendState.deferredOperationMessage = nil
+            operationMessage = message
+        }
+        if appendState.deferredOpenMaterialSheetPrompt {
+            appendState.deferredOpenMaterialSheetPrompt = false
+            appendState.showOpenMaterialSheetPrompt = true
+        }
     }
 
     func handlePendingAddContextChange(_: UUID?, _ newValue: UUID?) {
@@ -173,7 +191,7 @@ extension MaterialLibraryView {
         )
         appendState.pendingAddTargetMode = target.mode
         appendState.pendingAddDraftId = target.draftID
-        appendState.pendingAddProjectId = target.projectID
+        appendState.pendingAddProjectId = target.mode == .create ? (store.currentEntryProjectID ?? target.projectID) : nil
     }
 
     func ensureDefaultMaterialSheetSelection() {
@@ -185,28 +203,24 @@ extension MaterialLibraryView {
     }
 
     @discardableResult
-    func createAndSelectDefaultMaterialSheetDraft() -> UUID {
+    func createAndSelectDefaultMaterialSheetDraft() -> UUID? {
+        guard store.canEditBusinessData else { return nil }
         let now = BusinessDateValue.now()
-        let newDraft = MaterialSheetDraft(
-            title: MaterialLibraryLogicHelpers.defaultMaterialSheetDraftTitle(
-                projectId: nil,
-                projects: projects
-            ),
-            items: [],
-            createdAt: now,
-            updatedAt: now
+        let newDraft = MaterialSheetLogicHelpers.makeDraft(
+            title: "", projectId: store.currentEntryProjectID, projects: projects, now: now, items: []
         )
-        store.insertMaterialSheetDraftAtTop(newDraft)
+        guard store.insertMaterialSheetDraftAtTop(newDraft) else { return nil }
         store.scheduleSave()
         appendState.selectedDefaultMaterialSheetDraftID = newDraft.id
         lastAppendTargetModeRaw = MaterialSheetTargetMode.existing.rawValue
         lastAppendDraftIDRaw = newDraft.id.uuidString
         lastAppendProjectIDRaw = ""
-        operationMessage = "已创建默认材料单「\(newDraft.title)」"
+        operationMessage = String(format: AppLocalization.string("已创建默认材料单「%@」"), newDraft.title)
         return newDraft.id
     }
 
     var canAppendMaterialToSheet: Bool {
+        guard store.canEditBusinessData else { return false }
         switch appendState.pendingAddTargetMode {
         case .existing:
             return appendState.pendingAddDraftId != nil

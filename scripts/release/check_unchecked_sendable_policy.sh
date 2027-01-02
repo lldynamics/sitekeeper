@@ -9,26 +9,21 @@ cd "$ROOT_DIR"
 source "$ROOT_DIR/scripts/lib/policy_search.sh"
 
 VIOLATIONS="$(
-  policy_search -n --color=never --glob '*.swift' '@unchecked[[:space:]]+Sendable' Sources Widget 2>/dev/null \
+  policy_matches -n --color=never --glob '*.swift' '@unchecked[[:space:]]+Sendable' Sources Widget \
     | awk '
       {
         code = $0
         sub(/^[^:]+:[0-9]+:/, "", code)
         gsub(/^[[:space:]]+/, "", code)
 
-        # Skip line comments.
-        if (code ~ /^\/\//) {
-          next
-        }
-
-        # Allow only class declarations to carry @unchecked Sendable.
-        if (code ~ /class[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
-          next
-        }
+        sub(/\/\/.*/, "", code)
+        gsub(/\/\*([^*]|\*+[^*\/])*\*+\//, "", code)
+        if (code !~ /@unchecked[[:space:]]+Sendable/) next
+        if (code ~ /(^|[[:space:]])class[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[^{}]*@unchecked/) next
 
         print $0
       }
-    ' || true
+    '
 )"
 
 if [[ -n "$VIOLATIONS" ]]; then

@@ -14,10 +14,19 @@ final class BudgetedResourceCache<Key: Hashable & Sendable, Value: Sendable>: @u
         let completedLoadCount: Int
     }
 
-    private struct Entry {
+    // Entries are owned by the dictionary. The weak back link prevents cycles.
+    private final class Entry {
+        let key: Key
         let value: Value
         let cost: Int
-        var access: UInt64
+        weak var previous: Entry?
+        var next: Entry?
+
+        init(key: Key, value: Value, cost: Int) {
+            self.key = key
+            self.value = value
+            self.cost = cost
+        }
     }
 
     // Waiter fields are accessed only under the owning cache's lock.
@@ -42,7 +51,8 @@ final class BudgetedResourceCache<Key: Hashable & Sendable, Value: Sendable>: @u
     private var entries: [Key: Entry] = [:]
     private var flights: [Key: Flight] = [:]
     private var retainedCost = 0
-    private var access: UInt64 = 0
+    private var oldest: Entry?
+    private var newest: Entry?
     private var mutationEpoch: UInt64 = 0
     private var loadCount = 0
     private var hitCount = 0
@@ -106,7 +116,7 @@ final class BudgetedResourceCache<Key: Hashable & Sendable, Value: Sendable>: @u
         let continuations: [CheckedContinuation<Value?, Never>] = lock.withLock {
             mutationEpoch &+= 1
             for key in entries.keys.filter(matches) {
-                if let removed = entries.removeValue(forKey: key) { retainedCost -= removed.cost }
+                removeEntry(for: key)
             }
             cancelled = flights.keys.filter(matches).compactMap { flights.removeValue(forKey: $0) }
             return detachWaiters(from: cancelled)
@@ -124,6 +134,8 @@ final class BudgetedResourceCache<Key: Hashable & Sendable, Value: Sendable>: @u
     func purgeRetainedValues() {
         lock.withLock {
             mutationEpoch &+= 1
+            oldest = nil
+            newest = nil
             entries.removeAll()
             retainedCost = 0
             flights.values.forEach { $0.retainsResult = false }
@@ -215,27 +227,48 @@ final class BudgetedResourceCache<Key: Hashable & Sendable, Value: Sendable>: @u
     }
 
     // The following helpers are only called while holding `lock`.
+    private func unlink(_ entry: Entry) {
+        if let previous = entry.previous { previous.next = entry.next } else { oldest = entry.next }
+        if let next = entry.next { next.previous = entry.previous } else { newest = entry.previous }
+        entry.next = nil
+        entry.previous = nil
+    }
+
+    private func appendNewest(_ entry: Entry) {
+        entry.previous = newest
+        newest?.next = entry
+        newest = entry
+        if oldest == nil { oldest = entry }
+    }
+
+    private func removeEntry(for key: Key) {
+        guard let entry = entries.removeValue(forKey: key) else { return }
+        unlink(entry)
+        retainedCost -= entry.cost
+    }
+
     private func lookup(_ key: Key) -> Value? {
-        guard var entry = entries[key] else { return nil }
-        access &+= 1
-        entry.access = access
-        entries[key] = entry
+        guard let entry = entries[key] else { return nil }
+        if newest !== entry {
+            unlink(entry)
+            appendNewest(entry)
+        }
         hitCount += 1
         return entry.value
     }
 
     private func insert(_ value: Value, cost: Int, for key: Key) {
-        if let previous = entries.removeValue(forKey: key) { retainedCost -= previous.cost }
+        removeEntry(for: key)
         let bytes = max(1, cost)
         guard countLimit > 0, bytes <= costLimit else { return }
         while entries.count >= countLimit || retainedCost > costLimit - bytes {
-            guard let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key,
-                  let removed = entries.removeValue(forKey: oldest) else { break }
-            retainedCost -= removed.cost
+            guard let oldest else { break }
+            removeEntry(for: oldest.key)
             evictionCount += 1
         }
-        access &+= 1
-        entries[key] = Entry(value: value, cost: bytes, access: access)
+        let entry = Entry(key: key, value: value, cost: bytes)
+        entries[key] = entry
+        appendNewest(entry)
         retainedCost += bytes
     }
 }

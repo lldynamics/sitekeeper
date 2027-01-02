@@ -10,6 +10,32 @@ extension DailyLogView {
     var composerDraftKey: BusinessDraftStore.Key { .daily(projectID: draftScopeID) }
     var composerDraft: DailyLogFormDraft { DailyLogFormDraft(composer: composer, recordID: draftRecordID) }
 
+    var canPrefillComposer: Bool {
+        draftLoaded && !restoredComposer && draftError == nil && !composer.hasDraftContent
+    }
+
+    func prepareComposer() {
+        let seeded = !seedInputsApplied && (!initialContent.isEmpty || !initialPhotoDrafts.isEmpty)
+        let target = queryModel.projectID ?? initialProjectId ?? (seeded ? nil : store.currentEntryProjectID)
+        prepareComposer(for: target, seeded: seeded)
+    }
+
+    func prepareComposer(for target: UUID?, seeded: Bool = false) {
+        if draftLoaded, !draftCompleted, draftScopeID == target { return }
+        if draftLoaded, !draftCompleted {
+            persistComposerDraft()
+            guard draftError == nil else { return }
+        }
+        draftError = nil
+        draftLoaded = false
+        restoredComposer = false
+        draftCompleted = false
+        draftRecordID = UUID()
+        draftScopeID = target
+        if seeded { composer.projectId = target } else { composer = DailyLogComposerState(initialProjectId: target) }
+        restoreComposerDraft()
+    }
+
     func restoreComposerDraft() {
         guard !draftLoaded else { return }
         do {
@@ -20,6 +46,7 @@ extension DailyLogView {
                     mergeSeedInputs(into: &restored)
                 }
                 composer = restored
+                restoredComposer = restored.hasDraftContent
                 draftRecordID = saved.recordID
             }
             seedInputsApplied = true
@@ -56,62 +83,54 @@ extension DailyLogView {
         }
     }
 
-    func switchComposerDraftScope(to projectID: UUID?) {
-        guard draftLoaded, !draftCompleted, !isSavingLog, projectID != draftScopeID else { return }
-        let previousScope = draftScopeID
-        var previousComposer = composer
-        previousComposer.projectId = previousScope
+    func switchComposerDraftScope(to projectID: UUID?, copying: Bool) {
+        guard draftLoaded, !draftCompleted, !isSavingLog, !photoImportSession.isImporting,
+              projectID != draftScopeID else { return }
+        persistComposerDraft()
+        guard draftError == nil else { return }
         do {
-            for photo in previousComposer.photoDrafts { try businessDraftStore.savePhoto(photo.data, id: photo.id, key: composerDraftKey) }
-            try businessDraftStore.save(DailyLogFormDraft(composer: previousComposer, recordID: draftRecordID), key: composerDraftKey)
-            let targetKey = BusinessDraftStore.Key.daily(projectID: projectID)
-            if let saved = try businessDraftStore.load(DailyLogFormDraft.self, key: targetKey) {
-                let restored = try saved.composer(store: businessDraftStore, key: targetKey)
-                guard restored.projectId == projectID else { throw CocoaError(.fileReadCorruptFile) }
-                draftScopeID = projectID
-                draftRecordID = saved.recordID
-                composer = restored
-            } else {
-                draftScopeID = projectID
-                draftRecordID = UUID()
-            }
+            let target = try businessDraftStore.dailyEntry(projectID: projectID, copying: copying ? composer : nil)
+            cancelPhotoImportAndResetSession()
+            draftScopeID = projectID
+            draftRecordID = target.recordID
+            composer = target.composer
+            restoredComposer = target.composer.hasDraftContent
             persistComposerDraft()
         } catch {
-            composer.projectId = previousScope
             draftError = String(format: AppLocalization.string("读取草稿失败，原文件已保留：%@"), error.localizedDescription)
         }
     }
 
-    func persistComposerDraft() {
+    func persistComposerDraft(background: Bool = false) {
         guard draftLoaded, !draftCompleted, !isSavingLog, composer.projectId == draftScopeID else { return }
-        do {
-            for photo in composer.photoDrafts {
-                try businessDraftStore.savePhoto(photo.data, id: photo.id, key: composerDraftKey)
-            }
-            try businessDraftStore.save(composerDraft, key: composerDraftKey)
-            draftError = nil
-        } catch { draftError = String(format: AppLocalization.string("草稿保存失败，请保留此页面并重试：%@"), error.localizedDescription) }
+        guard composer.hasDraftContent else {
+            do {
+                if businessDraftStore.hasDraft(composerDraftKey) {
+                    guard store.loadState == .ready, !store.isApplyingBackup else {
+                        throw DataStore.PersistenceBlockedError(message: store.persistenceErrorMessage)
+                    }
+                    try cleanupUncommittedDraftPhotos()
+                    try businessDraftStore.discard(key: composerDraftKey)
+                }
+                restoredComposer = false
+                draftError = nil
+            } catch { draftError = error.localizedDescription }
+            return
+        }
+        let key = composerDraftKey
+        let photos = composer.photoDrafts.map { ($0.id, $0.data) }
+        businessDraftStore.persist(composerDraft, key: key, photos: photos, background: background) { message in
+            if composerDraftKey == key, !draftCompleted { draftError = message }
+        }
     }
 
-    func persistEditorDraft() {
-        guard showEdit, editorDraftReady, !isSavingLog, let id = editor.logId else { return }
-        do {
-            var persisted = editor
-            persisted.dateText = editor.date.storageText
-            try businessDraftStore.save(persisted, key: .dailyEdit(id))
-            draftError = nil
-        } catch { draftError = String(format: AppLocalization.string("草稿保存失败，请保留此页面并重试：%@"), error.localizedDescription) }
+    func persistEditorDraft(background: Bool = false) {
+        guard !isSavingLog else { return }
+        editSession?.persist(background: background)
     }
 
     func cleanupUncommittedDraftPhotos() throws {
-        let referenced = Set(store.dailyLogs.flatMap { $0.allPhotoFileNames })
-        for name in try businessDraftStore.pendingPhotoFiles(key: composerDraftKey) where !referenced.contains(name) {
-            let manager = FileManager.default
-            if manager.fileExists(atPath: PhotoStorage.fileURL(for: name).path)
-                || manager.fileExists(atPath: PhotoStorage.thumbnailStorageURL(for: name).path) {
-                try DataStoreDeferredFileCleanup.deletePhotoFilesOrThrow([name], summary: "dailyDraft.discardUnreferenced")
-            }
-        }
+        try businessDraftStore.cleanupPendingPhotos(key: composerDraftKey, in: store, summary: "dailyDraft.discardUnreferenced")
     }
 
     func discardComposerDraft() {
@@ -129,7 +148,7 @@ extension DailyLogView {
 
     var draftStatusSection: some View {
         Section {
-            if let draftError { Text(draftError).foregroundStyle(.red) } else { Text(AppLocalization.string("自动保留草稿，关闭后可继续填写。")).foregroundStyle(.secondary) }
+            if let draftError { Text(draftError).foregroundStyle(Color.appRisk) } else { Text(AppLocalization.string("自动保留草稿，关闭后可继续填写。")).foregroundStyle(.secondary) }
             if store.dailyLogs.contains(where: { $0.id == draftRecordID }) {
                 Text(AppLocalization.string("这份草稿对应的记录已保存，请丢弃草稿或作为新记录继续。"))
                 Button(AppLocalization.string("作为新记录继续")) { draftRecordID = UUID()

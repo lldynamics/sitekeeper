@@ -126,22 +126,20 @@ extension BackupArchiveService {
         func commit(
             policy: BackupEmbeddedFileRestorePolicy = .restoreAll,
             storeURL: URL? = nil,
-            metadataAfter: Data? = nil
+            metadataAfter: Data? = nil,
+            originalMetadataPreservations: Int = 0
         ) throws -> BackupEmbeddedRestoreCounts {
             guard !finished, journal == nil else {
                 throw BackupArchiveError.restoreFailed(AppLocalization.string("备份回滚尚未完成，恢复包已保留，请重试加载后再操作。"))
             }
-            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            // Legacy attachment-only helpers never share journals with a live DataStore.
-            // They preserve their existing explicit/deinit rollback contract independently.
-            let metadataURL = storeURL ?? documents
-                .appendingPathComponent(".backup-attachment-sessions", isDirectory: true)
-                .appendingPathComponent("sitekeeper.json")
+            let recovery = BackupArchiveRestoreJournal.attachmentRecovery
+            if storeURL == nil { try recovery.recoverAtStartup() }
+            let metadataURL = storeURL ?? recovery.storeURL
             restoresMetadata = metadataAfter != nil
             do {
                 let prepared = try BackupArchiveRestoreJournal.begin(
-                    stageRoot: stageRoot, storeURL: metadataURL, metadataAfter: metadataAfter, policy: policy
+                    stageRoot: stageRoot, storeURL: metadataURL, metadataAfter: metadataAfter, policy: policy,
+                    originalMetadataPreservations: originalMetadataPreservations
                 )
                 journal = prepared
                 return try prepared.commitFiles()

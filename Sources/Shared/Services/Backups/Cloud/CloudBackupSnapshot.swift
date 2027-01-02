@@ -17,6 +17,43 @@ extension BackupSnapshot {
 
         snapshot.removeExcludedDateProvenance(normalizedOptions)
         snapshot.removeExcludedReferenceLinks()
+        let retainedDrawings = Set(snapshot.projectDrawings.map(\.id))
+        let retainedTodos = Set(snapshot.siteTodos.map(\.id))
+        let retainedPrices = Set(snapshot.materialPriceEntries.map(\.id))
+        let retainedMaterials = Set(snapshot.materialItems.map(\.id))
+        let retainedLabor = Set(snapshot.laborRecords.map(\.id))
+        let retainedFinancials = Set(snapshot.projectFinancialRecords.map(\.id))
+        for i in snapshot.projectDrawings.indices {
+            var workspace = snapshot.projectDrawings[i].cadWorkspace
+            let refs = workspace?.references?.filter { retainedDrawings.contains($0.value) }
+            workspace?.references = refs
+            let links = workspace?.materialLinks?.filter { retainedPrices.contains($0.value) }
+            workspace?.materialLinks = links
+            snapshot.projectDrawings[i].cadWorkspace = normalizedOptions.includeAttachments ? workspace : nil
+            snapshot.projectDrawings[i].pdfWorkspace = normalizedOptions.includeAttachments
+                ? snapshot.projectDrawings[i].pdfWorkspace?.pruned(validTodoIDs: retainedTodos)
+                : nil
+        }
+        for i in snapshot.siteTodos.indices {
+            if let anchor = snapshot.siteTodos[i].cadAnchor,
+               !normalizedOptions.includeAttachments || !retainedDrawings.contains(anchor.drawingID) {
+                snapshot.siteTodos[i].cadAnchor = nil
+            }
+        }
+        for i in snapshot.projectFinancialRecords.indices {
+            if let id = snapshot.projectFinancialRecords[i].origin?.materialItemID, !retainedMaterials.contains(id) {
+                snapshot.projectFinancialRecords[i].origin?.materialItemID = nil
+            }
+            if let laborIDs = snapshot.projectFinancialRecords[i].origin?.laborRecordIDs {
+                let filtered = laborIDs.filter(retainedLabor.contains)
+                snapshot.projectFinancialRecords[i].origin?.laborRecordIDs = filtered.isEmpty ? nil : filtered
+            }
+        }
+        for i in snapshot.laborRecords.indices {
+            if let finID = snapshot.laborRecords[i].linkedFinancialRecordID, !retainedFinancials.contains(finID) {
+                snapshot.laborRecords[i].linkedFinancialRecordID = nil
+            }
+        }
 
         if !normalizedOptions.includeAttachments {
             snapshot.removeAttachmentReferences()
@@ -55,10 +92,14 @@ extension BackupSnapshot {
         if !options.includeKnowledgeBase {
             templates = []
             materialPriceEntries = []
+            materialSheetDrafts = materialSheetDrafts.map { $0.removingPrivateLibraryIDs() }
             supplierProfiles = []
             constructionMethods = []
             favoriteMaterialKeys = []
             recentMaterialKeys = []
+            userMaterials = []
+            deletedUserMaterials = []
+            hiddenPresetKeys = []
         }
     }
 
@@ -128,18 +169,31 @@ extension BackupSnapshot {
             value.fileName = ""
             return value
         }
+        redactAcceptancePhotoReferences()
         photoFiles = []
         drawingFiles = []
         documentFiles = []
         quickNoteAttachmentFiles = []
     }
 
+    private mutating func redactAcceptancePhotoReferences() {
+        projects = projects.map { project in
+            var value = project
+            value.acceptanceRecords = value.acceptanceRecords.map { record in
+                var redacted = record
+                redacted.photoFileNames = []
+                return redacted
+            }
+            return value
+        }
+    }
+
     private mutating func filterEmbeddedFilesToReferences() {
-        let photoNames = Set(
-            dailyLogs.flatMap(\.allPhotoFileNames).filter { !$0.isEmpty }
-                + siteTodos.compactMap(\.rectificationBeforePhotoFileName).filter { !$0.isEmpty }
-                + siteTodos.compactMap(\.rectificationAfterPhotoFileName).filter { !$0.isEmpty }
-        )
+        let logPhotos = dailyLogs.flatMap(\.allPhotoFileNames).filter { !$0.isEmpty }
+        let beforePhotos = siteTodos.compactMap(\.rectificationBeforePhotoFileName).filter { !$0.isEmpty }
+        let afterPhotos = siteTodos.compactMap(\.rectificationAfterPhotoFileName).filter { !$0.isEmpty }
+        let acceptancePhotos = projects.flatMap { $0.acceptanceRecords.flatMap(\.photoFileNames) }.filter { !$0.isEmpty }
+        let photoNames = Set(logPhotos + beforePhotos + afterPhotos + acceptancePhotos)
         let drawingNames = Set(projectDrawings.map(\.fileName).filter { !$0.isEmpty })
         let documentNames = Set(projectDocuments.map(\.fileName).filter { !$0.isEmpty })
         let quickNoteAttachmentNames = quickNotes.flatMap { $0.attachments.map(\.fileName) }.filter { !$0.isEmpty }
@@ -218,21 +272,14 @@ extension BackupSnapshot {
 
     private mutating func removeExcludedReferenceLinks() {
         let projectIDs = Set(projects.map(\.id))
+        removeExcludedInstallmentLinks()
         let constructionMethodIDs = Set(constructionMethods.map(\.id))
-        let documentProjectIDs = Dictionary(uniqueKeysWithValues: projectDocuments.map { ($0.id, $0.projectId) })
-        let financialRecordProjectIDs = Dictionary(uniqueKeysWithValues: projectFinancialRecords.map { ($0.id, $0.projectId) })
+        let documentProjectIDs = Dictionary(projectDocuments.map { ($0.id, $0.projectId) }, uniquingKeysWith: { first, _ in first })
+        let financialRecordProjectIDs = Dictionary(projectFinancialRecords.map { ($0.id, $0.projectId) }, uniquingKeysWith: { first, _ in first })
 
         removeExcludedProjectLinks(projectIDs: projectIDs)
         removeExcludedKnowledgeLinks(projectIDs: projectIDs, constructionMethodIDs: constructionMethodIDs)
-        projects = projects.map { project in
-            var value = project
-            value.changeOrders = value.changeOrders.map { order in
-                var retained = order
-                retained.documentIDs = retained.documentIDs.filter { documentProjectIDs[$0] == value.id }
-                return retained
-            }
-            return value
-        }
+        removeExcludedArchiveLinks(documentProjectIDs: documentProjectIDs)
         projectFinancialRecords = projectFinancialRecords.map { record in
             var value = record
             value.linkedDocumentIds = value.linkedDocumentIds.filter { documentProjectIDs[$0] == value.projectId }
@@ -255,6 +302,40 @@ extension BackupSnapshot {
             }
             value.replacedByDocumentId = value.replacedByDocumentId.flatMap {
                 documentProjectIDs[$0] == value.projectId ? $0 : nil
+            }
+            return value
+        }
+    }
+
+    private mutating func removeExcludedInstallmentLinks() {
+        let validInstallmentsByProject = Dictionary(
+            projects.map { ($0.id, Set($0.paymentPlans.flatMap { $0.installments.map(\.id) })) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        progressTasks = progressTasks.map { task in
+            var copy = task
+            if let instID = copy.linkedPaymentInstallmentID,
+               validInstallmentsByProject[copy.projectId]?.contains(instID) != true {
+                copy.linkedPaymentInstallmentID = nil
+            }
+            return copy
+        }
+    }
+
+    private mutating func removeExcludedArchiveLinks(documentProjectIDs: [UUID: UUID]) {
+        projects = projects.map { project in
+            var value = project
+            value.changeOrders = value.changeOrders.map { order in
+                var retained = order
+                retained.documentIDs = retained.documentIDs.filter { documentProjectIDs[$0] == value.id }
+                return retained
+            }
+            value.acceptanceRecords = value.acceptanceRecords.map { record in
+                var retained = record
+                if let docID = retained.archivedDocumentID, documentProjectIDs[docID] != value.id {
+                    retained.archivedDocumentID = nil
+                }
+                return retained
             }
             return value
         }

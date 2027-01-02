@@ -1,57 +1,22 @@
 import SwiftUI
 
 extension ProjectFinancialRecordEditSheet {
-    @MainActor
-    func handleOCRImportResult(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let size = QuickNoteAttachmentStorage.fileSize(at: url)
-            if size > ImportLimitPolicy.maxImportBytes {
-                ocrErrorMessage = ImportLimitPolicy.fileTooLargeMessage(fileName: url.lastPathComponent, size: size)
-                showOCRError = true
-                AppHaptics.warning()
-                return
-            }
-            startOCR(for: url)
-        case .failure(let error):
-            ocrErrorMessage = String(format: AppLocalization.string("打开票据失败：%@"), error.localizedDescription)
+    var receiptControls: some View {
+        ReceiptImportControls(drafts: draftStore, key: draftKey, receipt: $receipt,
+                              recognizing: $isRecognizingReceipt, task: $ocrTask, activeToken: $activeOCRToken) { item in
+            var next = formDraft
+            next.receipt = item
+            next.scanAfterSave = false
+            try draftStore.save(next, key: draftKey)
+            receipt = item
+            ocrPreview = nil
+        } didRecognize: { parsed in
+            applyOCRResult(parsed)
+            ocrPreview = parsed
+        } onFailure: { message in
+            ocrErrorMessage = message
             showOCRError = true
             AppHaptics.error()
-        }
-    }
-
-    @MainActor
-    func startOCR(for url: URL) {
-        ocrTask?.cancel()
-        isRecognizingReceipt = true
-        ocrTask = Task { @MainActor in
-            defer {
-                isRecognizingReceipt = false
-                ocrTask = nil
-            }
-            do {
-                let parsed = try await ReceiptOCRService.recognize(from: url)
-                applyOCRResult(parsed)
-                ocrPreview = parsed
-                AppHaptics.success()
-            } catch is CancellationError {
-                return
-            } catch {
-                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                StorageIssueLog.recordEvent(
-                    "project_finance.receipt_ocr_failed",
-                    category: .fileStorage,
-                    details: [
-                        "source": "ProjectFinancialRecordEditSheet.startOCR",
-                        "file_name": url.lastPathComponent
-                    ],
-                    error: error
-                )
-                ocrErrorMessage = message
-                showOCRError = true
-                AppHaptics.error()
-            }
         }
     }
 
@@ -65,24 +30,29 @@ extension ProjectFinancialRecordEditSheet {
             return
         }
         ocrTask?.cancel()
+        let token = UUID()
+        activeOCRToken = token
         isRecognizingReceipt = true
         ocrTask = Task { @MainActor in
             defer {
-                isRecognizingReceipt = false
-                ocrTask = nil
+                if activeOCRToken == token {
+                    isRecognizingReceipt = false
+                    ocrTask = nil
+                }
             }
-            await recognizeLinkedDocuments(candidates)
+            await recognizeLinkedDocuments(candidates, token: token)
         }
     }
 
     @MainActor
-    private func recognizeLinkedDocuments(_ candidates: [ProjectDocument]) async {
+    private func recognizeLinkedDocuments(_ candidates: [ProjectDocument], token: UUID) async {
         var firstFailureMessage: String?
         for document in candidates {
-            if Task.isCancelled { return }
+            if Task.isCancelled || activeOCRToken != token { return }
             let url = ProjectDocumentStorage.fileURL(for: document.fileName)
             do {
                 let parsed = try await ReceiptOCRService.recognize(from: url)
+                guard !Task.isCancelled, activeOCRToken == token else { return }
                 applyOCRResult(parsed)
                 ocrPreview = parsed
                 AppHaptics.success()
@@ -90,21 +60,22 @@ extension ProjectFinancialRecordEditSheet {
             } catch is CancellationError {
                 return
             } catch {
+                guard activeOCRToken == token, !Task.isCancelled else { return }
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 StorageIssueLog.recordEvent(
                     "project_finance.linked_receipt_ocr_failed",
                     category: .fileStorage,
                     details: [
                         "source": "ProjectFinancialRecordEditSheet.startOCRFromLinkedDocuments",
-                        "file_name": document.fileName
-                    ],
-                    error: error
+                        "code": String((error as NSError).code)
+                    ]
                 )
                 if firstFailureMessage == nil {
                     firstFailureMessage = message
                 }
             }
         }
+        guard activeOCRToken == token, !Task.isCancelled else { return }
         if let firstFailureMessage {
             ocrErrorMessage = String(
                 format: AppLocalization.string("已尝试 %lld 份关联票据，仍未提取到可回填字段（%@）。"),
@@ -123,10 +94,16 @@ extension ProjectFinancialRecordEditSheet {
 
     @MainActor
     func applyOCRResult(_ result: ReceiptOCRResult) {
-        if result.amountCandidates.isEmpty,
-           let amountText = result.amount,
-           !amountText.isEmpty {
-            amount = NumericInputSupport.sanitize(amountText, kind: .amount)
+        if amount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if result.amountCandidates.isEmpty,
+               let amountText = result.amount,
+               !amountText.isEmpty {
+                amount = NumericInputSupport.sanitize(amountText, kind: .amount)
+            } else if result.amountCandidates.count == 1,
+                      let candidateAmount = result.amountCandidates.first?.amount,
+                      !candidateAmount.isEmpty {
+                amount = NumericInputSupport.sanitize(candidateAmount, kind: .amount)
+            }
         }
         if let party = result.counterparty, !party.isEmpty {
             counterparty = party

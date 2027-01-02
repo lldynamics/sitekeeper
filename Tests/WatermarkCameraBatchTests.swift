@@ -5,6 +5,7 @@ import UIKit
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct WatermarkCameraBatchTests {
     @Test func logGroupingUsesCapturedProjectIDsAndRejectsMixedSelection() throws {
         let projectA = UUID()

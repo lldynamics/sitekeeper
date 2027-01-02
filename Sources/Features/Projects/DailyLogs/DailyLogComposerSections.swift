@@ -82,34 +82,7 @@ struct DailyLogWatermarkPhotoSection: View {
                     }
                 }
             } label: {
-                ZStack(alignment: .bottomLeading) {
-                    if let uiImage = UIImage(data: draft.data) {
-                        Image(uiImage: uiImage)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(minWidth: 0, maxWidth: .infinity)
-                            .aspectRatio(1, contentMode: .fill)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    } else {
-                        Rectangle()
-                            .fill(Color(uiColor: .tertiarySystemFill))
-                            .aspectRatio(1, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-
-                    // 底部半透明标签条
-                    HStack(spacing: 4) {
-                        Text(draft.tag.displayName)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 4))
-                    .padding(4)
-                }
+                taggedThumbnail(draft)
             }
             .buttonStyle(.plain)
             .overlay(
@@ -132,6 +105,37 @@ struct DailyLogWatermarkPhotoSection: View {
             }
             .buttonStyle(.plain)
             .offset(x: 10, y: -10)
+        }
+    }
+
+    private func taggedThumbnail(_ draft: PhotoDraft) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            DraftThumbnail(id: draft.id, data: draft.data, points: 260) { image in
+                image
+                    .resizable()
+                    .scaledToFill()
+                    .frame(minWidth: 0, maxWidth: .infinity)
+                    .aspectRatio(1, contentMode: .fill)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } placeholder: {
+                Rectangle()
+                    .fill(Color(uiColor: .tertiarySystemFill))
+                    .aspectRatio(1, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            // 底部半透明标签条
+            HStack(spacing: 4) {
+                Text(draft.tag.displayName)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 4))
+            .padding(4)
         }
     }
 

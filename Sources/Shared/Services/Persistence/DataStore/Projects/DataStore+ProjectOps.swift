@@ -22,6 +22,6 @@ extension DataStore {
     }
 
     func mergeProjectsByID(_ values: [Project]) {
-        replaceProjects(mergedProjectActivityElementsByID(projects, with: values))
+        replaceProjects(mergedUniqueByID(projects, with: values))
     }
 }

@@ -1,35 +1,42 @@
 import SwiftUI
 
 struct QuickNoteView: View {
-    @Environment(DataStore.self) private var store
+    @Environment(DataStore.self) var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) var emptyStateHeight: CGFloat = 300
+    @State var composerHeight: CGFloat = 0
     @Environment(\.expandedPhoneWorkspaceWidth) private var rootWorkspaceWidth
     let focusedNoteId: UUID?
     let embedsNavigationStack: Bool
     @State private var searchText = ""
     @State private var searchModel = QuickNoteSearchModel()
-    @State private var draftContent = ""
-    @State private var draftProjectId: UUID?
-    @State private var draftAttachments: [QuickNoteAttachment] = []
-    @State private var editingNote: QuickNote?
-    @State private var previewAttachment: QuickNoteAttachment?
+    @State var draftContent = ""
+    @State var draftProjectId: UUID?
+    @AppStorage(UserPreferenceKeys.dashboardCurrentProjectId) private var selectedProjectRaw = ""
+    @State var hasExplicitDraftProject = false
+    @State var draftAttachments: [QuickNoteAttachment] = []
+    @State var editingNote: QuickNote?
+    @State var previewAttachment: QuickNoteAttachment?
     @State private var showClearComposerConfirm = false
-    @State private var operationNotice: OperationToastNotice?
-    @State private var publishNotice: OperationToastNotice?
-    @State private var isPublishing = false
-    @State private var publishingNoteId: UUID?
-    @State private var lastSavedNoteId: UUID?
-    @State private var undoableDeletion = UndoableDeletionCoordinator()
-    @State private var didOpenFocusedNote = false
-    @State private var didRestoreDraft = false
-    @State private var workspaceSelection = QuickNoteWorkspaceSelection.all
+    @State var operationNotice: OperationToastNotice?
+    @State var publishNotice: OperationToastNotice?
+    @State var isPublishing = false
+    @State var publishingNoteId: UUID?
+    @State var lastSavedNoteId: UUID?
+    @State var undoableDeletion = UndoableDeletionCoordinator()
+    @State var didOpenFocusedNote = false
+    @State var didRestoreDraft = false
+    @State var workspaceSelection = QuickNoteWorkspaceSelection.all
+    @State var quickFilter: QuickNoteQuickFilter = .all
     @State private var projectSearchText = ""
     @State private var containerWidth: CGFloat = 0
-    @State private var hasAttachmentActivity = false
+    @State var hasAttachmentActivity = false
+    @State var draftSaveTask: Task<Void, Never>?
     @FocusState private var isProjectSearchFocused: Bool
     @ScaledMetric(relativeTo: .body) private var workspaceMinimumWidth: CGFloat = 820
-    @AppStorage(UserPreferenceKeys.quickNoteDraftContent) private var storedDraftContent = ""
-    @AppStorage(UserPreferenceKeys.quickNoteDraftProjectId) private var storedDraftProjectId = ""
-    @AppStorage(UserPreferenceKeys.quickNoteDraftAttachments) private var storedDraftAttachments = ""
+    @AppStorage(UserPreferenceKeys.quickNoteDraftContent) var storedDraftContent = ""
+    @AppStorage(UserPreferenceKeys.quickNoteDraftProjectId) var storedDraftProjectId = ""
+    @AppStorage(UserPreferenceKeys.quickNoteDraftAttachments) var storedDraftAttachments = ""
 
     init(focusedNoteId: UUID? = nil, embedsNavigationStack: Bool = true) {
         self.focusedNoteId = focusedNoteId
@@ -46,6 +53,7 @@ struct QuickNoteView: View {
             if embedsNavigationStack {
                 NavigationStack {
                     quickNoteSurface
+                        .phoneTabRoot(.quickNote)
                 }
             } else {
                 quickNoteSurface
@@ -87,15 +95,16 @@ struct QuickNoteView: View {
                 HStack(spacing: 0) {
                     Color(.secondarySystemGroupedBackground)
                         .frame(width: workspaceSidebarWidth)
-                    Color(.systemGroupedBackground)
+                    Color.appCanvasBackground
                 }
                 .ignoresSafeArea(.container, edges: [.bottom, .trailing])
             } else {
-                Color(.systemGroupedBackground).ignoresSafeArea()
+                Color.appCanvasBackground.ignoresSafeArea()
             }
         }
         .modifier(ExpandedPhoneScrollEdgeModifier(isExpanded: usesExpandedWorkspace))
         .navigationTitle(AppLocalization.string("随手记"))
+        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .automatic)
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索随手记"))
         .task(id: searchRequest) {
             await searchModel.refresh(notes: store.quickNotes, projects: store.projects, keyword: searchText)
@@ -103,13 +112,22 @@ struct QuickNoteView: View {
         .scrollDismissesKeyboard(.interactively)
         .onChange(of: draftContent) { _, _ in
             followWorkspaceSelectionIfDraftIsEmpty()
-            saveDraftState()
+            scheduleDraftStateSave()
         }
         .onChange(of: draftAttachments.map(\.id)) { _, _ in
             followWorkspaceSelectionIfDraftIsEmpty()
             saveDraftState()
         }
+        .onChange(of: selectedProjectRaw) { _, _ in
+            if !hasDraft { hasExplicitDraftProject = false }
+            followWorkspaceSelectionIfDraftIsEmpty()
+        }
         .onChange(of: draftProjectId) { _, _ in saveDraftState() }
+        .onChange(of: store.loadState) { _, state in
+            guard state == .ready, let id = draftProjectId,
+                  !store.projects.contains(where: { $0.id == id }) else { return }
+            draftProjectId = nil
+        }
         .onChange(of: usesExpandedWorkspace) { _, expanded in
             if !expanded { isProjectSearchFocused = false }
         }
@@ -133,6 +151,7 @@ struct QuickNoteView: View {
         }
         .onAppear {
             restoreDraftIfNeeded()
+            followWorkspaceSelectionIfDraftIsEmpty()
             openFocusedNoteIfNeeded()
         }
         .onDisappear {
@@ -141,8 +160,10 @@ struct QuickNoteView: View {
         }
         .operationToast(notice: $operationNotice)
     }
+}
 
-    private var usesExpandedWorkspace: Bool {
+extension QuickNoteView {
+    var usesExpandedWorkspace: Bool {
         ExpandedPhoneWorkspaceLayout.isAvailable(width: availableWorkspaceWidth, minimumWidth: workspaceMinimumWidth)
     }
 
@@ -160,9 +181,11 @@ struct QuickNoteView: View {
         !draftContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty
     }
 
-    private var visibleNotes: [QuickNote] {
-        searchModel.notes.filter { note in
+    var visibleNotes: [QuickNote] {
+        if workspaceSelection == .all, publishingNoteId == nil, quickFilter == .all { return searchModel.notes }
+        return searchModel.notes.filter { note in
             guard note.id != publishingNoteId else { return false }
+            guard quickFilter.matches(note) else { return false }
             switch workspaceSelection {
             case .all: return true
             case .unlinked: return note.projectId == nil
@@ -171,64 +194,19 @@ struct QuickNoteView: View {
         }
     }
 
-    private var workspaceTitle: String {
+    var workspaceTitle: String {
         switch workspaceSelection {
         case .all: AppLocalization.string("quick_note_workspace_all")
         case .unlinked: AppLocalization.string("quick_note_composer_no_project_option")
-        case let .project(id): store.projects.first(where: { $0.id == id })?.name
+        case let .project(id): store.projectStore.projectsByID[id]?.name
                 ?? AppLocalization.string("quick_note_workspace_missing_project")
         }
-    }
-
-    private var noteList: some View {
-        List {
-            if usesExpandedWorkspace || workspaceSelection != .all {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(workspaceTitle)
-                        .font(.title2.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    if workspaceSelection != .all {
-                        Button(AppLocalization.string("quick_note_workspace_all")) { workspaceSelection = .all }
-                            .frame(minHeight: 44)
-                    }
-                }
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-            }
-
-            // The draft's project stays explicit even when browsing a different project's history.
-            QuickNoteProjectSelectionCard(
-                projects: store.projects,
-                projectId: draftProjectBinding,
-                title: AppLocalization.string("quick_note_workspace_draft_project")
-            )
-                .disabled(isPublishing || hasAttachmentActivity)
-                .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-
-            QuickNoteTimelineView(
-                notes: visibleNotes,
-                projects: store.projects,
-                confirmedSavedNoteId: lastSavedNoteId,
-                usesWorkspaceCards: usesExpandedWorkspace,
-                onEdit: { editingNote = $0 },
-                onConvert: { editingNote = $0 },
-                onDelete: deleteNotes(_:),
-                onPreview: { previewAttachment = $0 }
-            )
-            .disabled(isPublishing)
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .accessibilityIdentifier("quick-note-records-pane")
-        .safeAreaInset(edge: .bottom) { messageComposer }
     }
 
     private var draftProjectBinding: Binding<UUID?> {
         Binding(get: { draftProjectId }, set: { id in
             guard !isPublishing, !hasAttachmentActivity else { return }
+            hasExplicitDraftProject = true
             draftProjectId = id
         })
     }
@@ -262,6 +240,7 @@ struct QuickNoteView: View {
 
     private func workspaceProjectRow(title: String, selection: QuickNoteWorkspaceSelection) -> some View {
         Button {
+            hasExplicitDraftProject = false
             workspaceSelection = selection
             followWorkspaceSelectionIfDraftIsEmpty()
         } label: {
@@ -283,21 +262,35 @@ struct QuickNoteView: View {
         .frame(maxWidth: usesExpandedWorkspace ? .infinity : nil, alignment: .leading)
         .contentShape(Rectangle())
         .listRowInsets(usesExpandedWorkspace ? EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12) : nil)
-        .listRowBackground(workspaceSelection == selection ? Color.appPrimaryAction.opacity(0.08) : Color.clear)
+        .listRowBackground(
+            (workspaceSelection == selection ? Color.appPrimarySurfaceSubtle : Color.clear)
+                .overlay(alignment: .leading) {
+                    if workspaceSelection == selection {
+                        Rectangle()
+                            .fill(Color.appPrimaryAction)
+                            .frame(width: 3)
+                    }
+                }
+        )
         .accessibilityAddTraits(workspaceSelection == selection ? .isSelected : [])
     }
 
-    private func followWorkspaceSelectionIfDraftIsEmpty() {
-        guard !hasDraft, !hasAttachmentActivity, !isPublishing else { return }
+    func followWorkspaceSelectionIfDraftIsEmpty() {
+        guard !hasDraft, !hasAttachmentActivity, !isPublishing, !hasExplicitDraftProject else { return }
         switch workspaceSelection {
-        case .all: break
+        case .all: draftProjectId = store.currentEntryProjectID
         case .unlinked: draftProjectId = nil
         case let .project(id): draftProjectId = id
         }
     }
 
-    private var messageComposer: some View {
+    var messageComposer: some View {
         VStack(spacing: 0) {
+            QuickNoteProjectSelectionCard(projects: store.projects, projectId: draftProjectBinding,
+                                          title: AppLocalization.string("quick_note_workspace_draft_project"))
+                .disabled(isPublishing || hasAttachmentActivity)
+                .padding(.horizontal, 12)
+                .background(.regularMaterial)
             if hasAttachmentActivity {
                 Text(String(format: AppLocalization.string("quick_note_workspace_attachment_in_progress"), draftProjectTitle))
                     .font(.caption)
@@ -326,7 +319,10 @@ struct QuickNoteView: View {
                 onAttachmentAdded: { _ in
                     saveDraftState()
                 },
-                onAttachmentRemoved: { _ in
+                onAttachmentRemoved: { removed in
+                DataStoreDeferredFileCleanup.quickNoteAttachments(
+                    store.unusedNoteAttachments([removed], drafts: draftAttachments), summary: "quickNoteComposer.removeAttachment"
+                )?.perform()
                     saveDraftState()
                 },
                 onDiscardDraftRequest: {
@@ -355,263 +351,58 @@ struct QuickNoteView: View {
     }
 
     private var draftProjectTitle: String {
-        store.projects.first(where: { $0.id == draftProjectId })?.name
+        draftProjectId.flatMap { store.projectStore.projectsByID[$0]?.name }
             ?? AppLocalization.string("quick_note_composer_no_project_option")
     }
 }
 
-private enum QuickNoteWorkspaceSelection: Equatable {
+enum QuickNoteWorkspaceSelection: Equatable {
     case all
     case unlinked
     case project(UUID)
 }
 
-private extension QuickNoteView {
-    func publishDraft() {
-        guard !isPublishing, !hasAttachmentActivity else { return }
-        let originalContent = draftContent
-        let content = draftContent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty || !draftAttachments.isEmpty else { return }
-        let note = QuickNote(
-            title: QuickNoteText.title(from: content, attachments: draftAttachments),
-            content: content,
-            projectId: draftProjectId,
-            attachments: draftAttachments
-        )
-        saveDraftState()
-        isPublishing = true
-        publishingNoteId = note.id
-        Task { @MainActor in
-            defer {
-                isPublishing = false
-                publishingNoteId = nil
-                followWorkspaceSelectionIfDraftIsEmpty()
-            }
-            let expectedFingerprint = BusinessDraftStore.fingerprint(note)
-            var didInsert = false
-            do {
-                await store.awaitInitialLoad()
-                try store.requireBusinessWritesAllowed()
-                guard expectedFingerprint != nil else { throw CocoaError(.fileWriteUnknown) }
-                store.insertQuickNoteAtTop(note)
-                didInsert = true
-                try await store.flushSaveOrThrow()
+enum QuickNoteQuickFilter: String, CaseIterable, Identifiable {
+    case all
+    case unorganized
+    case photo
+    case audio
+    case file
 
-                // A media import already in flight can append to the next draft while saving.
-                if draftContent == originalContent { draftContent = "" }
-                let publishedAttachmentIds = Set(note.attachments.map(\.id))
-                draftAttachments.removeAll { publishedAttachmentIds.contains($0.id) }
-                saveDraftState()
-                lastSavedNoteId = note.id
-                publishNotice = .info(AppLocalization.string("quick_note_saved_notice"))
-            } catch {
-                if didInsert, let expectedFingerprint,
-                   let current = store.quickNotes.first(where: { $0.id == note.id }),
-                   BusinessDraftStore.fingerprint(current) == expectedFingerprint {
-                    store.replaceQuickNotes(store.quickNotes.filter { $0.id != note.id })
-                }
-                saveDraftState()
-                publishNotice = .info(String(
-                    format: AppLocalization.string("quick_note_save_failed_notice"),
-                    error.localizedDescription
-                ))
-            }
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: AppLocalization.string("全部")
+        case .unorganized: AppLocalization.string("quick_note_filter_unorganized")
+        case .photo: AppLocalization.string("quick_note_filter_photo")
+        case .audio: AppLocalization.string("quick_note_filter_audio")
+        case .file: AppLocalization.string("quick_note_filter_file")
         }
     }
 
-    func saveEditedNote(original: QuickNote, updated: QuickNote) {
-        let updatedFileNames = Set(updated.attachments.map(\.fileName))
-        let removedAttachments = original.attachments.filter { !updatedFileNames.contains($0.fileName) }
-        if store.quickNotes.contains(where: { $0.id == updated.id }) {
-            let restoreSnapshot = store.quickNotes.map { note in
-                guard note.id == updated.id else { return note }
-                var restore = updated
-                restore.attachments = uniqueAttachments(original.attachments + updated.attachments)
-                return restore
-            }
-            if lastSavedNoteId == updated.id { lastSavedNoteId = nil }
-            store.updateQuickNote(updated)
-            store.scheduleSave()
-            queueAttachmentRemovalUndo(
-                removedAttachments,
-                restoreSnapshot: restoreSnapshot,
-                noteId: updated.id
-            )
+    var systemImage: String {
+        switch self {
+        case .all: "tray.full"
+        case .unorganized: "sparkles"
+        case .photo: "photo"
+        case .audio: "waveform"
+        case .file: "doc"
         }
     }
 
-    func deleteNotes(_ notes: [QuickNote]) {
-        let ids = Set(notes.map(\.id))
-        guard !ids.isEmpty else { return }
-
-        let requestedByID = Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let restoreSnapshot = store.quickNotes.map { note in
-            requestedByID[note.id] ?? note
+    func matches(_ note: QuickNote) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .unorganized:
+            return QuickNoteConversionMarkerStore.markers(for: note.id).isEmpty
+        case .photo:
+            return note.attachments.contains { [.photo, .drawing, .video].contains($0.attachmentKind) }
+        case .audio:
+            return note.attachments.contains { $0.attachmentKind == .audio }
+        case .file:
+            return note.attachments.contains { $0.attachmentKind == .file }
         }
-        let targets = restoreSnapshot.filter { ids.contains($0.id) }
-        guard !targets.isEmpty else { return }
-
-        let attachments = uniqueAttachments(
-            targets.flatMap(\.attachments) + notes.flatMap(\.attachments)
-        )
-        let deletion = store.removeQuickNotes(
-            ids: ids,
-            audit: DataStoreDeletionAuditContext(
-                summary: String(format: AppLocalization.string("删除随手记 %lld 条"), Int64(targets.count)),
-                detail: String(format: AppLocalization.string("关联附件文件 %lld 个"), Int64(attachments.count)),
-                source: "QuickNoteView"
-            ),
-            deferredFileCleanup: DataStoreDeferredFileCleanup.quickNoteAttachments(
-                attachments,
-                summary: "quickNote.attachments"
-            )
-        )
-        guard !deletion.isEmpty else { return }
-        if let lastSavedNoteId, ids.contains(lastSavedNoteId) { self.lastSavedNoteId = nil }
-
-        undoableDeletion.queue(
-            notice: $operationNotice,
-            message: String(format: AppLocalization.string("已删除 %lld 条随手记"), Int64(deletion.deletedCount)),
-            commit: {
-                deletion.performDeferredFileCleanup()
-                store.scheduleSave()
-            },
-            undo: {
-                store.replaceQuickNotes(UndoableDeletionCoordinator.restoringItems(
-                    snapshot: restoreSnapshot,
-                    current: store.quickNotes,
-                    deletedIDs: ids
-                ))
-                store.scheduleSave()
-            },
-            audit: deletion.audit.map(UndoableDeletionAuditContext.init)
-        )
-    }
-
-    func uniqueAttachments(_ attachments: [QuickNoteAttachment]) -> [QuickNoteAttachment] {
-        var seen = Set<String>()
-        return attachments.filter { attachment in
-            guard !attachment.fileName.isEmpty else { return false }
-            return seen.insert(attachment.fileName).inserted
-        }
-    }
-
-    func queueAttachmentRemovalUndo(
-        _ attachments: [QuickNoteAttachment],
-        restoreSnapshot: [QuickNote],
-        noteId: UUID
-    ) {
-        let dedupedAttachments = uniqueAttachments(attachments)
-        guard !dedupedAttachments.isEmpty else { return }
-
-        undoableDeletion.queue(
-            notice: $operationNotice,
-            message: String(format: AppLocalization.string("已移除 %lld 个随手记附件"), Int64(dedupedAttachments.count)),
-            commit: {
-                DataStoreDeferredFileCleanup.quickNoteAttachments(
-                    dedupedAttachments,
-                    summary: "quickNote.removeAttachments"
-                )?.perform()
-                store.scheduleSave()
-            },
-            undo: {
-                store.replaceQuickNotes(UndoableDeletionCoordinator.restoringItems(
-                    snapshot: restoreSnapshot,
-                    current: store.quickNotes,
-                    deletedIDs: Set([noteId])
-                ))
-                store.scheduleSave()
-            },
-            audit: UndoableDeletionAuditContext(
-                summary: String(format: AppLocalization.string("删除随手记附件 %lld 个"), Int64(dedupedAttachments.count)),
-                detail: dedupedAttachments.map(\.displayName).joined(separator: "、"),
-                source: "QuickNoteView"
-            )
-        )
-    }
-
-    func openFocusedNoteIfNeeded() {
-        guard let focusedNoteId, !didOpenFocusedNote,
-              let note = store.quickNotes.first(where: { $0.id == focusedNoteId }) else { return }
-        didOpenFocusedNote = true
-        Task { @MainActor in
-            editingNote = note
-        }
-    }
-
-    func restoreDraftIfNeeded() {
-        guard !didRestoreDraft else { return }
-        didRestoreDraft = true
-        draftContent = storedDraftContent
-        draftProjectId = UUID(uuidString: storedDraftProjectId)
-        if let data = storedDraftAttachments.data(using: .utf8) {
-            do {
-                let decoded = try JSONDecoder().decode([QuickNoteAttachment].self, from: data)
-                draftAttachments = decoded.filter { QuickNoteAttachmentStorage.exists(fileName: $0.fileName) }
-            } catch {
-                StorageIssueLog.recordEvent(
-                    "quick_note.draft_attachments_decode_failed",
-                    category: .dataStore,
-                    details: [
-                        "source": "QuickNoteView.restoreDraftIfNeeded",
-                        "stored_bytes": "\(data.count)"
-                    ],
-                    error: error
-                )
-            }
-        }
-        saveDraftState()
-    }
-
-    func saveDraftState() {
-        guard didRestoreDraft else { return }
-        storedDraftContent = draftContent
-        storedDraftProjectId = draftProjectId?.uuidString ?? ""
-        do {
-            let data = try JSONEncoder().encode(draftAttachments)
-            if let text = String(data: data, encoding: .utf8) {
-                storedDraftAttachments = text
-            } else {
-                StorageIssueLog.recordEvent(
-                    "quick_note.draft_attachments_utf8_encode_failed",
-                    category: .dataStore,
-                    details: [
-                        "source": "QuickNoteView.saveDraftState",
-                        "attachment_count": "\(draftAttachments.count)"
-                    ]
-                )
-            }
-        } catch {
-            StorageIssueLog.recordEvent(
-                "quick_note.draft_attachments_encode_failed",
-                category: .dataStore,
-                details: [
-                    "source": "QuickNoteView.saveDraftState",
-                    "attachment_count": "\(draftAttachments.count)"
-                ],
-                error: error
-            )
-        }
-    }
-
-    func clearStoredDraft() {
-        storedDraftContent = ""
-        storedDraftProjectId = ""
-        storedDraftAttachments = ""
-    }
-
-    func clearComposerDraft(deleteFiles: Bool) {
-        guard !isPublishing, !hasAttachmentActivity else { return }
-        if deleteFiles {
-            DataStoreDeferredFileCleanup.quickNoteAttachments(
-                draftAttachments,
-                summary: "quickNote.clearDraftAttachments"
-            )?.perform()
-        }
-        draftContent = ""
-        draftProjectId = nil
-        draftAttachments = []
-        clearStoredDraft()
-        followWorkspaceSelectionIfDraftIsEmpty()
     }
 }

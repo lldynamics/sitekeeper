@@ -3,6 +3,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct BackupExportLeaseTests {
     private enum TestFailure: Error { case expected }
 

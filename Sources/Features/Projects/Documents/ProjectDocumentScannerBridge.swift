@@ -22,7 +22,7 @@ enum CameraWatermarkTemplate: String, CaseIterable, Codable, Sendable {
         case .constructionLog: "book.pages.fill"
         case .rectification: "wrench.adjustable.fill"
         case .paymentProof: "doc.text.magnifyingglass"
-        case .receipt: "receipt.fill"
+        case .receipt: AppSymbol.receiptFilled
         }
     }
 }
@@ -87,13 +87,6 @@ struct CameraWatermarkContext: Codable, Equatable, Sendable {
     }
 
     func lines(capturedAt: Date) -> [String] {
-        func cleaned(_ value: String) -> String {
-            value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        }
-        func field(_ title: String, _ value: String) -> String {
-            let value = cleaned(value)
-            return String(format: AppLocalization.string("%@: %@"), title, value.isEmpty ? AppLocalization.string("未填写") : value)
-        }
         let project = cleaned(projectName ?? "")
         var result = [String(format: AppLocalization.string("工程: %@"), project.isEmpty ? AppLocalization.string("未指定项目") : project),
                       String(format: AppLocalization.string("时间: %@"), Formatters.dateTime.string(from: capturedAt))]
@@ -102,6 +95,25 @@ struct CameraWatermarkContext: Codable, Equatable, Sendable {
             result.append(field(AppLocalization.string("施工段"), workSection))
             if template != .receipt { result.append(field(AppLocalization.string("楼层/部位"), floor)) }
         }
+        appendTemplateFields(to: &result)
+        if style.detail == .full {
+            for (title, value) in [(AppLocalization.string("标签"), tag), (AppLocalization.string("拍摄"), photographer), (AppLocalization.string("位置"), locationText)] {
+                if !cleaned(value).isEmpty { result.append(field(title, value)) }
+            }
+            appendLocation(to: &result, capturedAt: capturedAt)
+        }
+        return result
+    }
+
+    private func cleaned(_ value: String) -> String {
+        value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+    private func field(_ title: String, _ value: String) -> String {
+        let value = cleaned(value)
+        return String(format: AppLocalization.string("%@: %@"), title, value.isEmpty ? AppLocalization.string("未填写") : value)
+    }
+
+    private func appendTemplateFields(to result: inout [String]) {
         switch template {
         case .constructionLog:
             result.append(field(AppLocalization.string("施工工序"), process))
@@ -114,24 +126,21 @@ struct CameraWatermarkContext: Codable, Equatable, Sendable {
         case .receipt:
             result.append(field(AppLocalization.string("票据说明"), receiptNote))
         }
-        if style.detail == .full {
-            for (title, value) in [(AppLocalization.string("标签"), tag), (AppLocalization.string("拍摄"), photographer), (AppLocalization.string("位置"), locationText)] {
-                if !cleaned(value).isEmpty { result.append(field(title, value)) }
+    }
+
+    private func appendLocation(to result: inout [String], capturedAt: Date) {
+        if let snapshot = locationSnapshot, snapshot.provenance == .device,
+           snapshot.text == locationText {
+            let provenance: String
+            switch snapshot.freshness(at: capturedAt) {
+            case .fresh: provenance = AppLocalization.string("设备定位")
+            case .stale: provenance = AppLocalization.string("历史定位")
+            case .invalid: provenance = AppLocalization.string("无效定位，请核对")
+            case .manual: provenance = AppLocalization.string("手动填写")
             }
-            if let snapshot = locationSnapshot, snapshot.provenance == .device,
-               snapshot.text == locationText {
-                let provenance: String
-                switch snapshot.freshness(at: capturedAt) {
-                case .fresh: provenance = AppLocalization.string("设备定位")
-                case .stale: provenance = AppLocalization.string("历史定位")
-                case .invalid: provenance = AppLocalization.string("无效定位，请核对")
-                case .manual: provenance = AppLocalization.string("手动填写")
-                }
-                let fixTime = snapshot.timestamp.map { Formatters.dateTime.string(from: $0) } ?? AppLocalization.string("未知时间")
-                result.append(String(format: AppLocalization.string("定位: %@ · %@"), provenance, fixTime))
-            }
+            let fixTime = snapshot.timestamp.map { Formatters.dateTime.string(from: $0) } ?? AppLocalization.string("未知时间")
+            result.append(String(format: AppLocalization.string("定位: %@ · %@"), provenance, fixTime))
         }
-        return result
     }
 }
 
@@ -151,58 +160,86 @@ struct ProjectScanTarget: Identifiable {
 }
 
 struct DocumentScannerView: UIViewControllerRepresentable {
+    @Environment(\.dismiss) private var dismiss
     let onSave: (Data, Int) -> Void
     var onError: (String) -> Void = { _ in }
+    var onCancel: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSave: onSave, onError: onError)
+        Coordinator(onSave: onSave, onError: onError, onCancel: onCancel)
     }
 
     func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
         let controller = VNDocumentCameraViewController()
+        context.coordinator.dismiss = { dismiss() }
         controller.delegate = context.coordinator
         return controller
     }
 
-    func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {
+        context.coordinator.dismiss = { dismiss() }
+        context.coordinator.onSave = onSave
+        context.coordinator.onError = onError
+        context.coordinator.onCancel = onCancel
+    }
+
+    static func dismantleUIViewController(_ controller: VNDocumentCameraViewController, coordinator: Coordinator) {
+        controller.delegate = nil
+        coordinator.worker?.cancel()
+    }
 
     @MainActor
     final class Coordinator: NSObject, @preconcurrency VNDocumentCameraViewControllerDelegate {
-        let onSave: (Data, Int) -> Void
-        let onError: (String) -> Void
+        var onSave: (Data, Int) -> Void
+        var onError: (String) -> Void
+        var onCancel: () -> Void
+        var dismiss: () -> Void = {}
+        var worker: Task<Void, Never>?
+        private var completed = false
 
-        init(onSave: @escaping (Data, Int) -> Void, onError: @escaping (String) -> Void) {
+        init(onSave: @escaping (Data, Int) -> Void, onError: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
             self.onSave = onSave
             self.onError = onError
+            self.onCancel = onCancel
         }
 
         func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
-            let data = makePDF(from: scan)
-            onSave(data, scan.pageCount)
-            controller.dismiss(animated: true)
+            finish(pageCount: scan.pageCount) { index in
+                autoreleasepool { scan.imageOfPage(at: index) }
+            }
+        }
+
+        func finish(pageCount: Int, imageAt: @escaping @MainActor @Sendable (Int) -> UIImage) {
+            guard !completed else { return }
+            completed = true
+            worker = Task { @MainActor [weak self] in
+                let result = await ScannedDocumentPDF.make(pageCount: pageCount, imageAt: imageAt)
+                guard let self, !Task.isCancelled else { return }
+                dismiss()
+                guard let result, !result.isEmpty else {
+                    onError(AppLocalization.string("导出失败"))
+                    return
+                }
+                onSave(result, pageCount)
+            }
         }
 
         func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
-            controller.dismiss(animated: true)
+            cancel()
+        }
+
+        func cancel() {
+            guard !completed else { return }
+            completed = true
+            dismiss()
+            onCancel()
         }
 
         func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
+            guard !completed else { return }
+            completed = true
+            dismiss()
             onError(String(format: AppLocalization.string("扫描失败：%@"), error.localizedDescription))
-            controller.dismiss(animated: true)
-        }
-
-        private func makePDF(from scan: VNDocumentCameraScan) -> Data {
-            let firstImage = scan.pageCount > 0 ? scan.imageOfPage(at: 0).resizedForDocument(longEdge: 1800) : UIImage()
-            let pageSize = firstImage.size == .zero ? CGSize(width: 595, height: 842) : firstImage.size
-            let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: pageSize))
-            return renderer.pdfData { context in
-                for index in 0..<scan.pageCount {
-                    let image = scan.imageOfPage(at: index).resizedForDocument(longEdge: 1800)
-                    let compressed = UIImage(data: image.jpegData(compressionQuality: 0.7) ?? Data()) ?? image
-                    context.beginPage()
-                    compressed.draw(in: CGRect(origin: .zero, size: pageSize))
-                }
-            }
         }
     }
 }
@@ -227,13 +264,7 @@ struct ImagePickerView: UIViewControllerRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(
-            sourceType: sourceType,
-            watermarkContext: watermarkContext,
-            onPickedWithTimestamp: onPickedWithTimestamp,
-            onPicked: onPicked,
-            dismiss: dismiss
-        )
+        Coordinator(parent: self)
     }
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
@@ -244,56 +275,72 @@ struct ImagePickerView: UIViewControllerRepresentable {
         return picker
     }
 
-    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    static func dismantleUIViewController(_ picker: UIImagePickerController, coordinator: Coordinator) {
+        picker.delegate = nil
+        coordinator.worker?.cancel()
+    }
 
     @MainActor
     final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
-        let sourceType: UIImagePickerController.SourceType
-        let watermarkContext: CameraWatermarkContext?
-        let onPickedWithTimestamp: ((UIImage, Date) -> Void)?
-        let onPicked: (UIImage) -> Void
-        let dismiss: DismissAction
+        var parent: ImagePickerView
+        var worker: Task<Void, Never>?
 
-        init(
-            sourceType: UIImagePickerController.SourceType,
-            watermarkContext: CameraWatermarkContext?,
-            onPickedWithTimestamp: ((UIImage, Date) -> Void)?,
-            onPicked: @escaping (UIImage) -> Void,
-            dismiss: DismissAction
-        ) {
-            self.sourceType = sourceType
-            self.watermarkContext = watermarkContext
-            self.onPickedWithTimestamp = onPickedWithTimestamp
-            self.onPicked = onPicked
-            self.dismiss = dismiss
+        init(parent: ImagePickerView) {
+            self.parent = parent
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-            dismiss()
+            worker?.cancel()
+            parent.dismiss()
         }
 
         func imagePickerController(
             _ picker: UIImagePickerController,
             didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
-            if let image = info[.originalImage] as? UIImage {
-                let outputImage: UIImage
-                if sourceType == .camera {
-                    let capturedAt = Date()
-                    outputImage = watermarkContext.map {
-                        image.applyingCameraWatermark(context: $0, capturedAt: capturedAt)
-                    } ?? image
-                    if let onPickedWithTimestamp {
-                        onPickedWithTimestamp(outputImage, capturedAt)
-                    } else {
-                        onPicked(outputImage)
-                    }
-                } else {
-                    outputImage = image
-                    onPicked(outputImage)
-                }
+            guard let image = info[.originalImage] as? UIImage else {
+                parent.dismiss()
+                return
             }
-            dismiss()
+            deliver(image, source: picker.sourceType) { [weak self] in self?.parent.dismiss() }
+        }
+
+        func deliver(_ image: UIImage, source: UIImagePickerController.SourceType, completion: @escaping () -> Void = {}) {
+            worker?.cancel()
+            guard source == .camera else {
+                parent.onPicked(image)
+                completion()
+                return
+            }
+            let capturedAt = Date()
+            guard let context = parent.watermarkContext else {
+                deliverCameraImage(image, capturedAt: capturedAt)
+                completion()
+                return
+            }
+            worker = Task { @MainActor [weak self] in
+                let output = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool {
+                        image.resizedForDocument(longEdge: 2400)
+                            .applyingCameraWatermark(context: context, capturedAt: capturedAt)
+                    }
+                }.cancellationLinkedValue
+                guard let self, !Task.isCancelled else { return }
+                deliverCameraImage(output, capturedAt: capturedAt)
+                completion()
+            }
+        }
+
+        private func deliverCameraImage(_ output: UIImage, capturedAt: Date) {
+            if let onPickedWithTimestamp = parent.onPickedWithTimestamp {
+                onPickedWithTimestamp(output, capturedAt)
+            } else {
+                parent.onPicked(output)
+            }
         }
     }
 }
@@ -304,8 +351,10 @@ extension UIImage {
         let baseRect = CGRect(origin: .zero, size: size)
         guard size.width > 0, size.height > 0 else { return self }
         let layout = WatermarkCameraLayout.make(context: watermarkContext, capturedAt: capturedAt, canvasSize: size)
-        let format = UIGraphicsImageRendererFormat.default()
+        let format = UIGraphicsImageRendererFormat()
         format.scale = scale
+        format.opaque = true
+        format.preferredRange = .standard
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         return renderer.image { _ in
             draw(in: baseRect)
@@ -315,10 +364,14 @@ extension UIImage {
 
     func resizedForDocument(longEdge: CGFloat) -> UIImage {
         let currentLongEdge = max(size.width, size.height)
-        guard currentLongEdge > longEdge, currentLongEdge > 0 else { return self }
+        guard currentLongEdge * scale > longEdge, currentLongEdge > 0 else { return self }
         let ratio = longEdge / currentLongEdge
         let newSize = CGSize(width: size.width * ratio, height: size.height * ratio)
-        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
         return renderer.image { _ in
             draw(in: CGRect(origin: .zero, size: newSize))
         }

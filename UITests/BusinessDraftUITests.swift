@@ -1,13 +1,33 @@
 import XCTest
-
-private enum DuoFoldTransitionError: Error {
-    case invalidInitialWidth(stage: String)
-    case resizeNotObserved(stage: String)
-    case targetNotHittable(stage: String)
-    case unverifiedDevice
-}
+import UIKit
 
 extension SitekeeperUITests {
+    func testPhoneResumesDailyDraftFromProjectAfterRestart() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let project = "Resume Draft Project"
+        let text = "Unfinished daily report from this project."
+        var app = launchApp(resetState: true)
+        createBusinessDraftTestProject(app, named: project)
+        XCTAssertFalse(app.buttons["project-resume-daily-draft"].exists)
+        openDailyLogDraftFromDashboard(app, projectName: project)
+        let field = businessDraftField(app, identifier: "daily-log-compose-content")
+        focusDailyLogContent(field, in: app)
+        field.typeText(text)
+        assertBusinessDraftValue(field, equals: text)
+        cancelBusinessDraftForm(app, title: "写日志", field: field)
+        app.terminate()
+        app = launchApp()
+        tapPrimaryModule(app, name: "项目")
+        XCTAssertTrue(app.staticTexts[project].firstMatch.waitForExistence(timeout: 10))
+        let resume = app.buttons["project-resume-daily-draft"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 8))
+        resume.tap()
+        let restored = businessDraftField(app, identifier: "daily-log-compose-content")
+        assertBusinessDraftValue(restored, equals: text)
+        discardBusinessDraft(app, identifier: "daily-log-discard-draft", field: restored)
+        XCTAssertTrue(resume.waitForNonExistence(timeout: 5))
+    }
+
     func testDailyLogDraftKeepsTextAndKeyboardAcrossRotation() {
         XCUIDevice.shared.orientation = .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -17,10 +37,7 @@ extension SitekeeperUITests {
         createBusinessDraftTestProject(app, named: name)
         openDailyLogDraftFromDashboard(app, projectName: name)
         let content = businessDraftField(app, identifier: "daily-log-compose-content")
-        content.tap()
-        // A tap can stop the animated form scroll before it focuses the editor.
-        if !app.keyboards.firstMatch.waitForExistence(timeout: 2) { content.tap() }
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        focusDailyLogContent(content, in: app)
         content.typeText(text)
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
             rotateAndVerifySupportedSceneGeometry(app, to: orientation)
@@ -48,7 +65,9 @@ extension SitekeeperUITests {
         createBusinessDraftTestProject(app, named: projectName)
         openDailyLogDraftFromDashboard(app, projectName: projectName)
         let content = businessDraftField(app, identifier: "daily-log-compose-content")
-        content.tap()
+        XCTAssertFalse(app.buttons["daily-log-discard-draft"].exists)
+        XCTAssertTrue(app.buttons["dictate-log-content"].exists)
+        focusDailyLogContent(content, in: app)
         content.typeText(contentText)
         assertBusinessDraftValue(content, equals: contentText)
         attachScreenshot(app, named: "Unfinished daily log before forced termination")
@@ -98,19 +117,10 @@ extension SitekeeperUITests {
     func testFinancialDraftRestoresRawAmountAndNoteThenCommitsExactlyOnce() {
         let projectName = "Financial Draft Recovery Project"
         let noteText = "Draft finance once-only ledger evidence"
-        var app = launchApp(resetState: true)
+        var app = launchApp(resetState: true, disableAnimations: true)
         createBusinessDraftTestProject(app, named: projectName)
         openFinancialDraftFromDashboard(app, projectName: projectName)
-        let amount = businessDraftField(app, identifier: "finance-draft-amount")
-        amount.tap()
-        amount.typeText("12.")
-        dismissFloatingKeyboardPreview(app)
-        let note = businessDraftField(app, identifier: "finance-draft-note")
-        note.tap()
-        note.typeText(noteText)
-        assertBusinessDraftValue(amount, equals: "12.")
-        assertBusinessDraftValue(note, equals: noteText)
-        attachScreenshot(app, named: "Raw unfinished financial amount before forced termination")
+        enterFinancialDraft(app, noteText: noteText)
 
         // Relaunch without resetting or manually saving the business record.
         app.terminate()
@@ -122,8 +132,9 @@ extension SitekeeperUITests {
         assertBusinessDraftValue(recoveredNote, equals: noteText)
         attachScreenshot(app, named: "Exact financial draft values recovered after restart")
 
-        let amountToFinish = visibleFinancialDraftAmount(app)
-        amountToFinish.tap()
+        let amountToFinish = businessDraftField(app, identifier: "finance-draft-amount", searchingUp: true)
+        assertBusinessDraftValue(amountToFinish, equals: "12.")
+        focusFinancialAmount(amountToFinish, in: app)
         amountToFinish.typeText("34")
         assertBusinessDraftValue(amountToFinish, equals: "12.34")
         dismissFloatingKeyboardPreview(app)
@@ -133,9 +144,11 @@ extension SitekeeperUITests {
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: save)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
+        waitForStableControl(save, in: app)
         // A rapid repeated confirmation must not append a second ledger record.
         save.doubleTap()
         XCTAssertTrue(amountToFinish.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["项目记账"].waitForNonExistence(timeout: 10))
         assertSingleFinancialDraftLedgerRecord(app, note: noteText)
 
         app.terminate()
@@ -148,110 +161,6 @@ extension SitekeeperUITests {
         attachScreenshot(app, named: "New financial form blank after successful draft commit")
         cancelBusinessDraftForm(app, title: "项目记账", field: freshAmount)
         assertSingleFinancialDraftLedgerRecord(app, note: noteText)
-    }
-
-    func testProjectWorkspaceSelectionAndEditorSurviveRotation() {
-        let app = launchApp(resetState: true)
-        let first = "Split Project Alpha"
-        let second = "Split Project Beta"
-        createBusinessDraftTestProject(app, named: first)
-        createBusinessDraftTestProject(app, named: second)
-        app.staticTexts[first].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars[first].waitForExistence(timeout: 5))
-        let more = app.buttons["project-detail-more-menu"]
-        XCTAssertTrue(more.waitForExistence(timeout: 5))
-        more.tap()
-        app.buttons["编辑项目资料"].tap()
-        let name = app.textFields["工程名称"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.tap()
-        name.typeText(" draft")
-        XCTAssertEqual(name.value as? String, first + " draft")
-        let originalOrientation = XCUIDevice.shared.orientation
-        defer { XCUIDevice.shared.orientation = originalOrientation }
-        // This covers rotation only. Native Duo folding has a separate preflight and case.
-        XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertEqual(name.value as? String, first + " draft")
-        XCTAssertTrue(app.keyboards.firstMatch.exists)
-        attachScreenshot(app, named: "Project split editor after rotation")
-        XCUIDevice.shared.orientation = .portrait
-        XCTAssertEqual(name.value as? String, first + " draft")
-        app.navigationBars["编辑资料"].buttons["取消"].tap()
-        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars[first].exists)
-
-        let secondRow = app.staticTexts[second].firstMatch
-        if !secondRow.isHittable {
-            // Duo may place the system back control in its side toolbar.
-            let back = app.buttons["BackButton"].firstMatch
-            XCTAssertTrue(back.waitForExistence(timeout: 3))
-            back.tap()
-        }
-        XCTAssertTrue(secondRow.waitForExistence(timeout: 5))
-        XCTAssertTrue(secondRow.isHittable)
-        secondRow.tap()
-        XCTAssertTrue(app.navigationBars[second].waitForExistence(timeout: 5))
-        attachScreenshot(app, named: "Project split changed selection after editor cancellation")
-    }
-
-    func testDuoProjectWorkspaceEditorSurvivesNativeFoldCycle() throws {
-        try requireDuoFoldSession()
-        let app = launchApp(resetState: true)
-        let project = "Duo Split Project"
-        let otherProject = "Duo Other Project"
-        createBusinessDraftTestProject(app, named: project)
-        createBusinessDraftTestProject(app, named: otherProject)
-        app.staticTexts[project].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars[project].waitForExistence(timeout: 5))
-        app.buttons["project-detail-more-menu"].tap()
-        app.buttons["编辑项目资料"].tap()
-        let name = app.textFields["工程名称"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.tap()
-        name.typeText(" draft")
-        XCTAssertEqual(name.value as? String, project + " draft")
-        XCTAssertTrue(app.keyboards.firstMatch.exists)
-        attachScreenshot(app, named: "Project editor draft before native fold cycle")
-        let foldedWidth = app.frame.width
-        // Scene geometry supplements the native controller receipt; field width alone is insufficient.
-        try waitForDuoResize(app, app: app, stage: "project-editor-expand")
-        XCTAssertEqual(name.value as? String, project + " draft")
-        XCTAssertTrue(app.keyboards.firstMatch.exists)
-        app.typeText(" retained")
-        try waitForDuoResize(app, app: app, stage: "project-editor-fold", returningToWidth: foldedWidth)
-        XCTAssertEqual(name.value as? String, project + " draft retained")
-        let done = app.buttons["keyboard-done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
-        XCTAssertTrue(done.isHittable)
-        done.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(name.value as? String, project + " draft retained")
-        attachScreenshot(app, named: "Project editor retained through native fold cycle")
-        app.navigationBars["编辑资料"].buttons["取消"].tap()
-        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars[project].exists)
-
-        // Cancelling the retained editor must return to the same selected project.
-        app.buttons["project-detail-more-menu"].tap()
-        app.buttons["编辑项目资料"].tap()
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertEqual(name.value as? String, project)
-        app.navigationBars["编辑资料"].buttons["取消"].tap()
-        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
-
-        // A stale split selection must not prevent opening another project after folding.
-        let otherProjectRow = app.staticTexts[otherProject].firstMatch
-        if !otherProjectRow.isHittable {
-            let back = app.buttons["BackButton"].firstMatch
-            XCTAssertTrue(back.waitForExistence(timeout: 3))
-            back.tap()
-        }
-        XCTAssertTrue(otherProjectRow.waitForExistence(timeout: 5))
-        XCTAssertTrue(otherProjectRow.isHittable)
-        otherProjectRow.tap()
-        XCTAssertTrue(app.navigationBars[otherProject].waitForExistence(timeout: 5))
-        attachScreenshot(app, named: "Duo project selection usable after native fold and editor cancellation")
     }
 
     // Opt-in native Device Hub fold/unfold run; never substitute rotation or a trait override.
@@ -269,12 +178,14 @@ extension SitekeeperUITests {
         XCTAssertTrue(app.navigationBars["写日志"].exists)
         assertBusinessDraftValue(content, equals: "Duo unsaved inspection")
         XCTAssertTrue(app.keyboards.firstMatch.exists)
+        waitForStableControl(content, in: app, forInput: true)
         app.typeText(" retained")
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         try waitForDuoResize(content, app: app, stage: "editor-fold", returningToWidth: foldedWidth)
         XCTAssertTrue(app.navigationBars["写日志"].exists)
         assertBusinessDraftValue(content, equals: "Duo unsaved inspection retained")
         XCTAssertTrue(app.keyboards.firstMatch.exists)
+        waitForStableControl(content, in: app, forInput: true)
         app.typeText(" twice")
         let done = app.buttons["keyboard-done"]
         XCTAssertTrue(done.waitForExistence(timeout: 5))
@@ -292,68 +203,44 @@ extension SitekeeperUITests {
                                 equals: "Duo unsaved inspection retained twice")
     }
 
-    func requireDuoFoldSession() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["SITEKEEPER_DUO_INTERACTIVE"] == "1" else {
-            throw XCTSkip("Requires the dedicated Duo device and native Device Hub fold controls.")
-        }
-        try XCTSkipUnless(
-            environment["SITEKEEPER_DUO_POSTURE_VERIFIED"] == "1",
-            "Requires a successful native posture-control preflight for this device session."
-        )
-        let session = environment["SITEKEEPER_DUO_PREFLIGHT_SESSION"] ?? ""
-        try XCTSkipUnless(UUID(uuidString: session) != nil, "Requires this run's native preflight receipt UUID.")
-        guard let expected = UUID(uuidString: environment["SITEKEEPER_DUO_EXPECTED_UDID"] ?? ""),
-              let actual = UUID(uuidString: environment["SIMULATOR_UDID"] ?? ""), expected == actual else {
-            throw DuoFoldTransitionError.unverifiedDevice
-        }
-        FileHandle.standardOutput.write(Data("DUO_SESSION \(session) device=\(actual.uuidString)\n".utf8))
-    }
-
-    func waitForDuoResize(
-        _ element: XCUIElement, app: XCUIApplication, stage: String, returningToWidth: CGFloat? = nil
-    ) throws {
-        // Measure the scene: a capped form or PDF search field need not widen when it does.
-        // Geometry alone is not native-fold evidence; requireDuoFoldSession gates the session.
-        let width = app.frame.width
-        guard width > 0 else { throw DuoFoldTransitionError.invalidInitialWidth(stage: stage) }
-        FileHandle.standardOutput.write(Data("DUO_READY \(stage) width=\(width)\n".utf8))
-        let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard element.exists, abs(app.frame.width - width) > 60 else { return false }
-            return returningToWidth.map { abs(app.frame.width - $0) <= 8 } ?? true
-        }, object: nil)
-        guard XCTWaiter.wait(for: [resized], timeout: 90) == .completed else {
-            throw DuoFoldTransitionError.resizeNotObserved(stage: stage)
-        }
-        // Native display handoff updates scene bounds before UIKit finishes its
-        // keyboard, sheet and hit-test layout. Require the target to settle too.
-        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            element.exists && element.isHittable
-        }, object: nil)
-        guard XCTWaiter.wait(for: [hittable], timeout: 20) == .completed else {
-            let hierarchy = XCTAttachment(string: app.debugDescription)
-            hierarchy.name = "Native transition target unavailable \(stage)"
-            hierarchy.lifetime = .keepAlways
-            add(hierarchy)
-            attachScreenshot(app, named: "Native transition target unavailable \(stage)")
-            throw DuoFoldTransitionError.targetNotHittable(stage: stage)
-        }
-        attachScreenshot(app, named: "Duo native transition \(stage)")
-        FileHandle.standardOutput.write(Data("DUO_RESIZED \(stage) width=\(app.frame.width)\n".utf8))
-    }
-
-    private func createBusinessDraftTestProject(_ app: XCUIApplication, named projectName: String) {
-        tapPrimaryModule(app, name: "项目")
+    func createBusinessDraftTestProject(_ app: XCUIApplication, named projectName: String) {
         let create = app.buttons["project-create-open"]
+        if !create.exists || !create.isHittable { tapPrimaryModule(app, name: "项目") }
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.tap()
         let name = app.textFields["project-create-name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
+        waitForStableControl(name, in: app, forInput: true)
         name.typeText(projectName)
-        app.buttons["project-create-submit"].tap()
+        XCTAssertEqual(name.value as? String, projectName)
+        tapEditorAction(app.buttons["project-create-submit"], in: app)
         XCTAssertTrue(name.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts[projectName].firstMatch.waitForExistence(timeout: 8))
+    }
+
+    func selectCreatedProjectWithBackupTip(_ app: XCUIApplication, named projectName: String) {
+        // Identify the project list by its selectable rows.
+        let projects = app.collectionViews.containing(.button, identifier: "project-list-row").firstMatch
+        XCTAssertTrue(projects.waitForExistence(timeout: 5))
+        XCTAssertEqual(projects.buttons.matching(identifier: "project-list-row").count, 1)
+        let setup = app.buttons["project-backup-setup"]
+        if !setup.exists || !setup.isHittable { projects.swipeUp() }
+        revealFormControl(setup, in: projects, app: app, title: "项目")
+        XCTAssertTrue(setup.isHittable)
+        XCTAssertGreaterThanOrEqual(setup.frame.height, 44)
+        attachInterfaceSnapshot(app, named: "Project backup tip after creation")
+
+        let project = app.staticTexts[projectName].firstMatch
+        revealFormControl(project, in: projects, app: app, title: "项目", searchingUp: true)
+        XCTAssertTrue(project.isHittable)
+        if setup.exists { XCTAssertFalse(setup.frame.intersects(project.frame)) }
+        let row = projects.buttons["project-list-row"].firstMatch
+        XCTAssertTrue(row.isHittable)
+        let title = app.staticTexts["iCloud 自动备份"].firstMatch
+        if title.exists { XCTAssertLessThanOrEqual(row.frame.maxY, title.frame.minY) }
+        attachInterfaceSnapshot(app, named: "Project name clear of backup tip")
+        project.tap()
     }
 
     private func openBusinessDraftDashboard(_ app: XCUIApplication, projectName: String) {
@@ -361,6 +248,21 @@ extension SitekeeperUITests {
         tapPrimaryModule(app, name: "项目")
         XCTAssertTrue(app.staticTexts[projectName].firstMatch.waitForExistence(timeout: 10))
         tapPrimaryModule(app, name: "工作台")
+        let dashboard = app.buttons["primary-module-dashboard"]
+        if UIDevice.current.userInterfaceIdiom == .phone, dashboard.exists {
+            XCTAssertTrue(dashboard.wait(for: \.isSelected, toEqual: true, timeout: 8),
+                          "The compact navigation did not switch back to the dashboard")
+        } else if UIDevice.current.userInterfaceIdiom == .phone {
+            // Accessibility sizes replace the tab buttons with a menu whose
+            // value is the title of the selected module.
+            let menu = app.buttons["primary-module-menu"]
+            let selected = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND value == %@", "工作台"),
+                object: menu
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 8), .completed,
+                           "The navigation menu did not switch back to the dashboard")
+        }
     }
 
     private func openDailyLogDraftFromDashboard(_ app: XCUIApplication, projectName: String) {
@@ -380,23 +282,75 @@ extension SitekeeperUITests {
         XCTAssertTrue(app.navigationBars["项目记账"].waitForExistence(timeout: 5))
     }
 
-    private func businessDraftField(_ app: XCUIApplication, identifier: String) -> XCUIElement {
-        let field = element(app, identifier: identifier, scrollingAttempts: 10)
+    func focusDailyLogContent(_ content: XCUIElement, in app: XCUIApplication) {
+        let bar = app.navigationBars["写日志"]
+        let form = app.collectionViews.containing(.textField, identifier: "daily-log-compose-content").firstMatch
+        // A few visible points below the navigation bar can satisfy isHittable
+        // while the center of the editor is still covered by the bar.
+        for _ in 0..<3 {
+            if content.frame.minY >= bar.frame.maxY { break }
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+            let offset = bar.frame.maxY - content.frame.minY + 100
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: offset)),
+                        withVelocity: .slow, thenHoldForDuration: 0)
+        }
+        XCTAssertGreaterThanOrEqual(content.frame.minY, bar.frame.maxY)
+        content.tap()
+        let focused = NSPredicate { _, _ in
+            content.debugDescription.split(separator: "\n").first?.contains("Keyboard Focused") == true
+        }
+        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: content)], timeout: 5) != .completed {
+            content.tap()
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    }
+
+    private func businessDraftField(
+        _ app: XCUIApplication, identifier: String, searchingUp: Bool = false
+    ) -> XCUIElement {
+        let field = app.textFields[identifier].firstMatch
+        let title = identifier.hasPrefix("finance-") ? "项目记账" : "写日志"
+        let form = sheetForm(app, title: title)
+        revealFormControl(field, in: form, app: app, title: title, searchingUp: searchingUp,
+                          dragInMargin: identifier == "daily-log-compose-content")
         XCTAssertTrue(field.exists)
         XCTAssertTrue(field.isHittable)
         return field
     }
 
-    private func visibleFinancialDraftAmount(_ app: XCUIApplication) -> XCUIElement {
-        let identifier = "finance-draft-amount"
-        let amount = businessDraftField(app, identifier: identifier)
-        let navigationBar = app.navigationBars["项目记账"]
-        // XCTest can report the amount as hittable while it is clipped under the navigation bar.
-        if amount.frame.minY < navigationBar.frame.maxY {
-            app.collectionViews.containing(.textField, identifier: identifier).firstMatch.swipeDown()
-            XCTAssertGreaterThanOrEqual(amount.frame.minY, navigationBar.frame.maxY)
+    private func focusFinancialAmount(_ amount: XCUIElement, in app: XCUIApplication) {
+        amount.tap()
+        // iPad can present a decimal keypad as a popover with no docked keyboard.
+        let keypad = app.popovers.keys["1"]
+        if UIDevice.current.userInterfaceIdiom == .pad, keypad.waitForExistence(timeout: 3) {
+            waitForStableControl(keypad, in: app)
+            XCTAssertTrue(app.buttons["keyboard-done"].exists)
+        } else {
+            waitForStableControl(amount, in: app, forInput: true)
         }
-        return amount
+    }
+
+    private func enterFinancialDraft(_ app: XCUIApplication, noteText: String) {
+        let amount = businessDraftField(app, identifier: "finance-draft-amount")
+        focusFinancialAmount(amount, in: app)
+        amount.typeText("12.")
+        assertBusinessDraftValue(amount, equals: "12.")
+        dismissFloatingKeyboardPreview(app)
+        let done = app.buttons["keyboard-done"].firstMatch
+        if done.exists && done.isHittable {
+            done.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        }
+        let note = businessDraftField(app, identifier: "finance-draft-note")
+        note.tap()
+        waitForStableControl(note, in: app, forInput: true)
+        note.typeText(noteText)
+        assertBusinessDraftValue(note, equals: noteText)
+        dismissKeyboardUsingToolbar(app)
+        // At large sizes the note and amount occupy separate screens in the lazy Form.
+        let original = businessDraftField(app, identifier: "finance-draft-amount", searchingUp: true)
+        assertBusinessDraftValue(original, equals: "12.")
+        attachScreenshot(app, named: "Raw unfinished financial amount before forced termination")
     }
 
     private func assertBusinessDraftValue(_ field: XCUIElement, equals value: String, line: UInt = #line) {
@@ -416,12 +370,15 @@ extension SitekeeperUITests {
     private func cancelBusinessDraftForm(_ app: XCUIApplication, title: String, field: XCUIElement) {
         let cancel = app.navigationBars[title].buttons["取消"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        cancel.tap()
+        tapEditorAction(cancel, in: app)
         XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars[title].waitForNonExistence(timeout: 5))
     }
 
     private func discardBusinessDraft(_ app: XCUIApplication, identifier: String, field: XCUIElement) {
-        let discard = button(app, identifier: identifier, scrollingAttempts: 10)
+        let discard = app.buttons[identifier]
+        revealFormControl(discard, in: sheetForm(app, title: "写日志"), app: app, title: "写日志",
+                          searchingUp: true, dragInMargin: true)
         XCTAssertTrue(discard.isHittable)
         discard.tap()
         // Exclude the form's trigger, which has the same visible destructive title.
@@ -431,6 +388,7 @@ extension SitekeeperUITests {
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
         confirmation.tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["写日志"].waitForNonExistence(timeout: 5))
     }
 
     private func assertSingleFinancialDraftLedgerRecord(_ app: XCUIApplication, note: String) {

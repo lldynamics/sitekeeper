@@ -2,6 +2,117 @@ import Foundation
 import Testing
 @testable import sitekeeper
 
+extension ProjectDetailRoutingHelpersTests {
+    @Test func deliveryChecklistCountsTheFullPeriodButListsOnlyTwentyMissingDates() {
+        var project = Project(name: "A", location: "", startDate: .init(legacyText: "2020-01-01"),
+                              expectedEndDate: .init(legacyText: "2021-01-05"))
+        func checklist(_ logs: [DailyLog] = []) -> String {
+            ReportBuilder.projectDeliveryChecklistText(
+                project: project, logs: logs, drawings: [], contacts: [], financialRecords: [],
+                documents: [], todos: [], quickNotes: []
+            )
+        }
+        let log = DailyLog(date: .init(legacyText: "2020-01-01"), weather: "", content: "", workers: 1)
+        let report = checklist([log, log])
+        #expect(report.contains(ReportBuilder.locFormat("   - 应覆盖施工日: %lld 天", Int64(371))))
+        #expect(report.contains(ReportBuilder.locFormat("   - 结果: 缺 %lld 天", Int64(370))))
+        #expect(report.contains("2020-01-21"))
+        #expect(!report.contains("2020-01-22"))
+
+        project.startDate = .init(legacyText: "2999-01-01")
+        project.expectedEndDate = .empty
+        let future = checklist()
+        #expect(future.contains(ReportBuilder.loc("开工前")))
+        #expect(future.contains(ReportBuilder.locFormat("   - 应覆盖施工日: %lld 天", Int64(0))))
+        let noLogs = ReportBuilder.loc("   - 结果: 未设置开工日期，且未记录施工日志")
+        #expect(!future.contains(noLogs))
+        project.startDate = .empty
+        #expect(checklist().contains(noLogs))
+        #expect(checklist([log]).contains(ReportBuilder.loc("   - 结果: 未设置完整工期，按现有日志交付")))
+    }
+
+    @Test func coverageCountsAllProjectDaysAndExcludesFutureDates() throws {
+        let today = try #require(CalendarDay("2025-01-05"))
+        var project = Project(name: "A", location: "", startDate: .init(legacyText: "2024-01-01"))
+        let log = DailyLog(date: .init(legacyText: "2024-01-01"), weather: "", content: "", workers: 1)
+        let result = ProjectDeliveryLogCoverage.calculate(project: project, logs: [log, log], today: today, timeZone: .gmt)
+        #expect(result.expectedCount == 371)
+        #expect(result.missingCount == 370)
+        #expect(result.samples.count == 5)
+        #expect(result.samples.first == "2024-01-02")
+        project.startDate = .init(legacyText: "2025-01-06")
+        let future = ProjectDeliveryLogCoverage.calculate(project: project, logs: [], today: today, timeZone: .gmt)
+        #expect(future.expectedCount == 0 && future.missingCount == 0)
+    }
+
+    @MainActor @Test func projectFormRejectsBlankNameReversedDatesAndFractionalCents() {
+        let draft = ProjectEditDraft(project: Project(name: "A", location: ""))
+        #expect(draft.canSave)
+        draft.name = "  "
+        #expect(!draft.canSave)
+        draft.name = "B"
+        draft.startDate = .init(legacyText: "2026-04-23")
+        draft.expectedEndDate = .init(legacyText: "2026-04-22")
+        #expect(!draft.canSave)
+        draft.expectedEndDate = draft.startDate
+        draft.contractAmount = "123.456"
+        #expect(!draft.canSave)
+        draft.contractAmount = "123.45"
+        #expect(draft.canSave)
+    }
+
+    @Test func counterpartyGroupsUseOnlyFormalRowsAndExactNames() throws {
+        let projectID = UUID()
+        let records = [
+            ProjectFinancialRecord(projectId: projectID, amount: 2, counterparty: " ACME "),
+            ProjectFinancialRecord(projectId: projectID, amount: 3, counterparty: "acme"),
+            ProjectFinancialRecord(projectId: projectID, amount: 8, counterparty: "ACME", status: .draft),
+            ProjectFinancialRecord(projectId: projectID, amount: 9, counterparty: "ACME", status: .archived)
+        ]
+        let directory = BookCounterpartyDirectory(
+            records: records, supplierProfiles: [],
+            projectContacts: [ProjectContact(projectId: projectID, name: "ACME South")],
+            projectCustomerName: ""
+        )
+        let totals = directory.counterpartySummaries { _ in false }
+        #expect(totals.count == 1)
+        let total = try #require(totals.first)
+        #expect(total.expenseAmount == 5)
+        #expect(total.match.isEmpty)
+        #expect(directory.counterpartyRecords(for: total.id).count == 2)
+    }
+
+    @Test func payableAllocationsRequireLiveMatchingPlanAndInstallment() {
+        let part = ProjectPaymentInstallment(title: "Part", dueDate: .today(), amount: 150)
+        let plan = ProjectPaymentPlan(title: "Plan", direction: .expense, counterparty: "", installments: [part])
+        let project = Project(name: "A", location: "", paymentPlans: [plan])
+        var row = ProjectFinancialRecord(projectId: project.id, amount: 25,
+            paymentAllocation: .init(planID: plan.id, installmentID: part.id))
+        #expect(ProjectPaymentMetrics.hasValidPayableAllocations(project: project, records: [row]))
+        #expect(!ProjectPaymentMetrics.hasValidPayableAllocations(project: project, records: [row, row]))
+        row.paymentAllocation?.installmentID = UUID()
+        #expect(!ProjectPaymentMetrics.hasValidPayableAllocations(project: project, records: [row]))
+        row.status = .draft
+        #expect(ProjectPaymentMetrics.hasValidPayableAllocations(project: project, records: [row]))
+    }
+
+    @Test(arguments: ProjectFieldAction.allCases)
+    func fieldActionsRequireAnEditableLiveProjectAndKeepTheFirstRoute(_ action: ProjectFieldAction) {
+        let id = UUID()
+        var state = ProjectDetailRouteState(mode: .assets)
+        state.openFieldAction(action, projectID: id, liveProjectID: nil, canEdit: true)
+        state.openFieldAction(action, projectID: id, liveProjectID: UUID(), canEdit: true)
+        state.openFieldAction(action, projectID: id, liveProjectID: id, canEdit: false)
+        #expect(state.presentation == nil && state.fieldCameraProjectID == nil)
+        state.openFieldAction(action, projectID: id, liveProjectID: id, canEdit: true)
+        state.openFieldAction(action == .camera ? .log : .camera, projectID: id, liveProjectID: id, canEdit: true)
+        let sheetID = action == .camera ? nil : (action == .log ? "quickAdd-log" : "addFinancial")
+        #expect(state.presentation?.id == sheetID)
+        #expect(state.fieldCameraProjectID == (action == .camera ? id : nil))
+        #expect(state.mode == .assets)
+    }
+}
+
 struct ProjectDetailRoutingHelpersTests {
     @Test func explicitSectionSelectionCanRepeatWithoutDuplicatingAutomaticSync() throws {
         var state = ProjectDetailRouteState(mode: .overview)
@@ -42,13 +153,21 @@ struct ProjectDetailRoutingHelpersTests {
         #expect(compact.anchorRequest == nil)
     }
 
-    @Test(arguments: [AppLanguage.chinese, .english])
+    @Test(arguments: [AppLanguage.chinese, .traditionalChinese, .english])
     func methodPreviewFormatsKeepNumericAndObjectArgumentsDistinct(language: AppLanguage) {
         let bundle = AppLocalization.localizedBundle(language: language)
         let preview = bundle.localizedString(forKey: "将生成 %1$lld 条待办 + 2 份资料（%2$@）", value: nil, table: nil)
         let body = bundle.localizedString(forKey: "%1$lld 行 · %2$@", value: nil, table: nil)
-        #expect(String(format: preview, Int64(3), "7") == (language == .english
-            ? "Will create 3 tasks and 2 documents (7)" : "将生成 3 条待办 + 2 份资料（7）"))
+        let expectedPreview: String
+        switch language {
+        case .english:
+            expectedPreview = "Will create 3 tasks and 2 documents (7)"
+        case .traditionalChinese:
+            expectedPreview = "將生成 3 條待辦 + 2 份資料（7）"
+        case .chinese, .system:
+            expectedPreview = "将生成 3 条待办 + 2 份资料（7）"
+        }
+        #expect(String(format: preview, Int64(3), "7") == expectedPreview)
         #expect(String(format: body, Int64(4), "Checklist") == (language == .english
             ? "4 lines · Checklist" : "4 行 · Checklist"))
     }

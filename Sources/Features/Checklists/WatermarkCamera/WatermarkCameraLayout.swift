@@ -115,13 +115,17 @@ struct WatermarkCameraLayout {
 struct WatermarkCameraLiveOverlay: View {
     let context: CameraWatermarkContext
     let capturedAt: Date
-    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { proxy in
             let layout = WatermarkCameraLayout.make(context: context, capturedAt: capturedAt, canvasSize: proxy.size)
-            Image(uiImage: layout.overlayImage(scale: displayScale))
-                .resizable()
+            Canvas { graphics, _ in
+                graphics.withCGContext { context in
+                    UIGraphicsPushContext(context)
+                    defer { UIGraphicsPopContext() }
+                    layout.draw()
+                }
+            }
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .accessibilityLabel(layout.lines.map(\.text).joined(separator: "，"))
         }

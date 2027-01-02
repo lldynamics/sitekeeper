@@ -3,6 +3,71 @@ import Testing
 @testable import sitekeeper
 
 struct ZipArchiveInteropTests {
+    @Test func compressionBudgetAppliesToTheWholeArchiveWithoutOverflow() {
+        let small: UInt64 = 32 * 1024 * 1024
+        #expect(ZipArchiveEnvelope.withinCompressionBudget(expanded: small, compressed: 1))
+        #expect(!ZipArchiveEnvelope.withinCompressionBudget(expanded: 3 * small, compressed: 3))
+        #expect(ZipArchiveEnvelope.withinCompressionBudget(expanded: 3 * small, compressed: 3 * small / 512))
+        #expect(!ZipArchiveEnvelope.withinCompressionBudget(expanded: UInt64.max, compressed: 0))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func streamDescriptorsMustMatchTheCentralDirectory(zip64: Bool, signed: Bool) throws {
+        var archive = ZipInteropFixtures.stored
+        let central = try #require(archive.range(of: Data([0x50, 0x4B, 0x01, 0x02]))?.lowerBound)
+        archive[6] |= 8
+        archive[central + 8] |= 8
+        if zip64 {
+            archive[4] = 45
+            archive[central + 6] = 45
+        }
+        let crc = Data(archive[14..<18])
+        let width = zip64 ? 8 : 4
+        let size = Data([9]) + Data(repeating: 0, count: width - 1)
+        let signature = signed ? Data([0x50, 0x4B, 0x07, 0x08]) : Data()
+        let descriptor = signature + crc + size + size
+        archive.replaceSubrange(14..<26, with: Data(repeating: 0, count: 12))
+        archive.insert(contentsOf: descriptor, at: central)
+        archive[archive.count - 6] = UInt8(central + descriptor.count)
+        let entries = try SimpleZipArchiveReader.read(archive)
+        #expect(entries.map(\.data) == [Data("123456789".utf8)])
+
+        let offset = central + signature.count
+        for field in [offset, offset + 4, offset + 4 + width] {
+            var inconsistent = archive
+            inconsistent[field] ^= 1
+            try assertRejectedBeforeReading(inconsistent)
+        }
+        archive.remove(at: central + descriptor.count - 1)
+        archive[archive.count - 6] -= 1
+        try assertRejectedBeforeReading(archive)
+    }
+
+    private func assertRejectedBeforeReading(_ data: Data) throws {
+        let url = try archiveURL(data)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var called = false
+        #expect(throws: SimpleZipArchiveReader.ZipReadError.self) {
+            try SimpleZipArchiveReader.scan(fileURL: url) { _, _, _ in called = true }
+        }
+        #expect(!called)
+    }
+
+    @Test(arguments: ["manifest.json", "data/backup.json"])
+    func rejectsAmbiguousControlPathsBeforeCallbacks(path: String) throws {
+        let url = StreamingZipArchiveWriter.makeTemporaryFileURL(prefix: "control-path")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var writer = try StreamingZipArchiveWriter(fileURL: url)
+        try writer.addFile(path: path, data: Data())
+        try writer.addFile(path: path.uppercased(), data: Data())
+        _ = try writer.finish()
+        var called = false
+        #expect(throws: SimpleZipArchiveReader.ZipReadError.self) {
+            try SimpleZipArchiveReader.scan(fileURL: url) { _, _, _ in called = true }
+        }
+        #expect(!called)
+    }
+
     @Test func pythonStoredDeflatedAndZIP64ArchivesRoundTrip() throws {
         for data in [ZipInteropFixtures.stored, ZipInteropFixtures.zip64] {
             let entries = try SimpleZipArchiveReader.read(data)
@@ -13,9 +78,41 @@ struct ZipArchiveInteropTests {
         #expect(entries.first?.data == Data(repeating: 65, count: 1_048_576))
     }
 
+    @Test(arguments: [false, true])
+    func zip64WithOrdinaryNonSaturatedEndFieldsIsAccepted(hasExtensibleData: Bool) throws {
+        var archive = ZipInteropFixtures.zip64
+        // Some compliant writers emit ZIP64 records for small archives without
+        // replacing the ordinary end record's representable values with sentinels.
+        let end = archive.count - 22
+        let zip64 = end - 76
+        let count = Data(archive[(zip64 + 32)..<(zip64 + 34)])
+        let size = Data(archive[(zip64 + 40)..<(zip64 + 44)])
+        let offset = Data(archive[(zip64 + 48)..<(zip64 + 52)])
+        archive.replaceSubrange((end + 8)..<(end + 10), with: count)
+        archive.replaceSubrange((end + 10)..<(end + 12), with: count)
+        archive.replaceSubrange((end + 12)..<(end + 16), with: size)
+        archive.replaceSubrange((end + 16)..<(end + 20), with: offset)
+        if hasExtensibleData {
+            let extensionRecord: [UInt8] = [0xfe, 0xff, 0, 0, 0, 0]
+            archive[zip64 + 4] = UInt8(44 + extensionRecord.count)
+            archive.insert(contentsOf: extensionRecord, at: zip64 + 56)
+        }
+        let entries = try SimpleZipArchiveReader.read(archive)
+        #expect(entries.map(\.data) == [Data("123456789".utf8)])
+    }
+
+    @Test func payloadRangeIsCheckedWithTheCallerBudgetBeforeIteration() throws {
+        let url = try archiveURL(ZipInteropFixtures.stored)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(try ZipArchiveEnvelope.entryCount(at: url, maximumEntryBytes: 9) == 1)
+        #expect(throws: SimpleZipArchiveReader.ZipReadError.self) {
+            try ZipArchiveEnvelope.entryCount(at: url, maximumEntryBytes: 8)
+        }
+    }
+
     @Test func fixedHistoricalBackupRetainsMetadataAndOriginalAttachment() throws {
         let data = try #require(Data(
-            base64Encoded: BackupImportExportTestSupport.fixedLegacyBackupZipFixtureBase64,
+            base64Encoded: LegacyBackupZipFixtureData.fixedLegacyBackupZipFixtureBase64,
             options: .ignoreUnknownCharacters
         ))
         let entries = try SimpleZipArchiveReader.read(data)

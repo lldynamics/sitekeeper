@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import Foundation
 import UIKit
+import PDFKit
 
 /// One process-wide budget for photo, project-file and quick-note thumbnails.
 enum StorageThumbnailCache {
@@ -56,14 +57,53 @@ enum StorageThumbnailCache {
         }.map { UIImage(cgImage: $0.image) }
     }
 
+    /// Keep PDF and photo previews under the same decoded-byte budget. A
+    /// replacement at the same path must never inherit its predecessor's image.
+    static func preview(
+        url: URL, size: CGSize, variant: String, isPDF: Bool,
+        image: @escaping @Sendable () async -> CGImage?
+    ) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        let load: @Sendable () async -> DecodedThumbnail? = {
+            if isPDF { return await PDFRenderer.shared.firstPage(url: url, size: size) }
+            return await image().map(DecodedThumbnail.init(image:))
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let stamp = attrs[.modificationDate] as? Date,
+              let inode = attrs[.systemFileNumber] as? NSNumber,
+              let length = attrs[.size] as? NSNumber else {
+            // A provider without revision metadata can still supply a usable image.
+            return await load().map { UIImage(cgImage: $0.image) }
+        }
+        let key = ThumbnailCacheKey(
+            resourceURL: url, maxPixelSize: max(size.width, size.height),
+            variant: "\(variant)-\(isPDF)-\(size.width)x\(size.height)-\(inode)-\(length)-\(stamp.timeIntervalSince1970)"
+        )
+        return await self.image(for: key, loader: load)
+    }
+
+    private actor PDFRenderer {
+        static let shared = PDFRenderer()
+
+        func firstPage(url: URL, size: CGSize) -> DecodedThumbnail? {
+            guard !Task.isCancelled else { return nil }
+            return autoreleasepool {
+                guard let page = PDFDocument(url: url)?.page(at: 0),
+                      let pixels = page.thumbnail(of: size, for: .cropBox).cgImage else { return nil }
+                return DecodedThumbnail(image: pixels)
+            }
+        }
+    }
+
     static func invalidate(resourceURL: URL) {
-        let path = resourceURL.standardizedFileURL.path
+        let path = ThumbnailCachePath.canonicalPath(for: resourceURL)
         storage.cache.invalidate { $0.resource == path }
         notify(.resource(resourceURL))
     }
 
     static func invalidate(directoryURL: URL) {
-        let prefix = directoryURL.standardizedFileURL.path + "/"
+        let directory = ThumbnailCachePath.canonicalPath(for: directoryURL)
+        let prefix = directory.hasSuffix("/") ? directory : directory + "/"
         storage.cache.invalidate { $0.resource.hasPrefix(prefix) }
         notify(.directory(directoryURL))
     }

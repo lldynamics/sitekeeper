@@ -13,7 +13,7 @@ extension LaborRecordView {
     }
 
     func requestBulkUnitConfirmation(_ unit: LaborWorkloadUnit) {
-        guard unit != .legacyUnspecified else { return }
+        guard store.canEditBusinessData, unit != .legacyUnspecified else { return }
         let visibleIDs = Set(filtered.map(\.id))
         let recordIDs = LaborUnitConfirmation.eligibleRecordIDs(in: filtered, limitedTo: visibleIDs)
         guard !recordIDs.isEmpty else { return }
@@ -32,7 +32,7 @@ extension LaborRecordView {
     }
 
     func applyBulkUnitConfirmation() {
-        guard let pendingBulkUnit else { return }
+        guard store.canEditBusinessData, let pendingBulkUnit else { return }
         let ids = LaborUnitConfirmation.eligibleRecordIDs(
             in: store.laborRecords,
             limitedTo: pendingBulkRecordIDs

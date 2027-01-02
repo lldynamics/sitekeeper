@@ -4,7 +4,6 @@ import PhotosUI
 struct ProfileIdentityView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let displayUserName: String
-    let appVersion: String
     let avatarImage: UIImage?
     let hasCustomAvatar: Bool
     let onChooseAvatar: () -> Void
@@ -45,7 +44,7 @@ struct ProfileIdentityView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(AppLocalization.string("编辑用户名"))
             .accessibilityIdentifier("profile-edit-username")
-            Text("\(AppBrand.displayName) · v\(appVersion)")
+            Text(AppBrand.displayName)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -79,7 +78,7 @@ struct ProfileIdentityView: View {
 
                 Image(systemName: "camera.fill")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.appOnPrimaryAction)
                     .padding(5)
                     .background(Color.appPrimaryAction, in: Circle())
                     .offset(x: 1, y: 1)

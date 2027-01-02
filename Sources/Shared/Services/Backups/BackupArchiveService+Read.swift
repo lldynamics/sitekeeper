@@ -35,7 +35,7 @@ extension BackupArchiveService {
         try failIfCancelled()
         let (metadataData, manifestData) = try contents.validatedMetadataData(eventPrefix: "preview")
         let manifest = try decodeManifest(from: manifestData)
-        let snapshot = try decodeJSONSnapshot(from: metadataData)
+        let snapshot = try decodeJSONSnapshot(from: metadataData, manifest: manifest)
         report(totalBytes, totalBytes, loc("读取完成"))
         return BackupImportPreview(
             snapshot: snapshot.withoutEmbeddedFiles(),
@@ -83,8 +83,8 @@ extension BackupArchiveService {
 
         try failIfCancelled()
         let (metadataData, manifestData) = try contents.validatedMetadataData(eventPrefix: "decode")
-        _ = try decodeManifest(from: manifestData)
-        var snapshot = try decodeJSONSnapshot(from: metadataData)
+        let manifest = try decodeManifest(from: manifestData)
+        var snapshot = try decodeJSONSnapshot(from: metadataData, manifest: manifest)
         snapshot.photoFiles = contents.photoFiles
         snapshot.drawingFiles = contents.drawingFiles
         snapshot.documentFiles = contents.documentFiles

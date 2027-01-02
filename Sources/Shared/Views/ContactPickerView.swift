@@ -105,7 +105,7 @@ struct ContactPickerView: View {
     }
 
     private func normalizedPhone(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines).filter(\.isNumber)
+        ContactPhone.dialString(raw)
     }
 }
 
@@ -120,7 +120,7 @@ struct ContactPickerRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: AppSpacing.tight) {
-                Text(contact.name.isEmpty ? "未命名联系人" : contact.name)
+                Text(contact.name.isEmpty ? AppLocalization.string("未命名联系人") : contact.name)
                     .font(.body.weight(.semibold))
                 Spacer(minLength: AppSpacing.tight)
                 Text(contact.roleDisplayName)
@@ -130,7 +130,9 @@ struct ContactPickerRowView: View {
                     .padding(.vertical, 3)
                     .background(Color.appDocSurfaceSubtle)
                     .clipShape(Capsule())
-                contactActionLinks(phone: contact.phone)
+                if showsPhoneActions {
+                    contactActionLinks(phone: contact.phone)
+                }
             }
             if showsProjectName {
                 Text(projectName)
@@ -138,7 +140,10 @@ struct ContactPickerRowView: View {
                     .foregroundStyle(Color.appPrimaryAction)
             }
             if !linkedProjectNames.isEmpty {
-                Text("🔗 \(linkedProjectNames.joined(separator: "、"))")
+                Label(
+                    linkedProjectNames.joined(separator: AppLocalization.string("、")),
+                    systemImage: "link"
+                )
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -168,26 +173,33 @@ struct ContactPickerRowView: View {
         let tel = telURL(for: phone)
         let sms = smsURL(for: phone)
         if tel != nil || sms != nil {
-            HStack(spacing: AppSpacing.tight) {
+            HStack(spacing: 4) {
                 if let tel {
                     Link(destination: tel) {
                         Image(systemName: "phone.fill")
-                            .font(.footnote)
+                            .font(.subheadline)
                             .foregroundStyle(Color.appSuccess)
-                            .frame(width: 24, height: 24)
-                            .background(Color.appSuccess.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                            .frame(width: 34, height: 34)
+                            .background(Color.appSuccess.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel(AppLocalization.string("contact.action.call"))
                 }
                 if let sms {
                     Link(destination: sms) {
                         Image(systemName: "message.fill")
-                            .font(.footnote)
+                            .font(.subheadline)
                             .foregroundStyle(Color.appPrimaryAction)
-                            .frame(width: 24, height: 24)
-                            .background(Color.appPrimaryAction.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                            .frame(width: 34, height: 34)
+                            .background(Color.appPrimaryAction.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel(AppLocalization.string("contact.action.message"))
                 }
             }
+            .padding(.vertical, -8)
             .buttonStyle(.plain)
         }
     }
@@ -205,6 +217,18 @@ struct ContactPickerRowView: View {
     }
 
     private func normalizedPhone(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines).filter(\.isNumber)
+        ContactPhone.dialString(raw)
+    }
+}
+
+enum ContactPhone {
+    static func dialString(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = trimmed.compactMap { character -> String? in
+            guard character.isNumber, let digit = character.wholeNumberValue, (0...9).contains(digit) else { return nil }
+            return String(digit)
+        }.joined()
+        guard !digits.isEmpty else { return "" }
+        return (trimmed.first == "+" || trimmed.first == "＋" ? "+" : "") + digits
     }
 }

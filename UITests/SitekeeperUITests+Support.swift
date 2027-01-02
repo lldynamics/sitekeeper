@@ -1,6 +1,80 @@
 import XCTest
 import UIKit
 
+@MainActor
+extension XCTestCase {
+    func dismissPadKeyboardIfVisible(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        let hide = keyboard.buttons.matching(NSPredicate(format: "label IN %@", ["隐藏键盘", "Hide Keyboard"])).firstMatch
+        if hide.exists && hide.isHittable {
+            hide.tap()
+            // After rotation iPadOS can keep a zero-height keyboard at the screen edge in the AX tree.
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard keyboard.exists else { return true }
+                let window = app.frame
+                guard !window.isEmpty, !hide.exists || !hide.isHittable else { return false }
+                return app.keyboards.allElementsBoundByIndex.allSatisfy { element in
+                    guard let frame = try? element.snapshot().frame else { return false }
+                    return frame.intersection(window).isEmpty
+                }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed,
+                           "The keyboard still covers the editor after dismissal", file: file, line: line)
+        }
+    }
+
+    func tapEditorAction(_ control: XCUIElement, in app: XCUIApplication,
+                         file: StaticString = #filePath, line: UInt = #line) {
+        dismissPadKeyboardIfVisible(app, file: file, line: line)
+        waitForStableControl(control, in: app, file: file, line: line)
+        XCTAssertTrue(control.isEnabled, file: file, line: line)
+        XCTAssertTrue(control.isHittable, file: file, line: line)
+        control.tap()
+    }
+
+    /// The keyboard can move an iPad form after the field has accepted its text.
+    /// Check consecutive layout samples before sending a single gesture.
+    func waitForStableControl(_ control: XCUIElement, in app: XCUIApplication, forInput: Bool = false,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        let keyboard = app.keyboards.firstMatch
+        let window = app.frame
+        let sample: () -> [CGRect]? = {
+            // A focused iPad field can be covered by the number pad. Typing targets
+            // the first responder, whereas a tap needs an unobstructed hit point.
+            guard let snapshot = try? control.snapshot(), snapshot.isEnabled,
+                  forInput || control.isHittable else { return nil }
+            let frame = snapshot.frame
+            guard !frame.isEmpty, window.intersects(frame) else { return nil }
+            var frames = [frame]
+            if forInput {
+                // A keyboard off the bottom of the scene is still in the AX tree.
+                let visible = (try? keyboard.snapshot().frame.intersection(window)) ?? .null
+                if visible.isEmpty {
+                    // Floating number pad or a hardware keyboard.
+                    guard app.popovers.keys["1"].exists ||
+                        control.debugDescription.split(separator: "\n").first?.contains("Keyboard Focused") == true else {
+                        return nil
+                    }
+                }
+                frames.append(visible)
+            }
+            return frames
+        }
+        // The first AX snapshot of a newly presented sheet can take several
+        // seconds. Obtain the baseline before timing subsequent layout samples.
+        var previous = sample()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let current = sample()
+            defer { previous = current }
+            return current != nil && current == previous
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed,
+                       "Control did not settle: \(control)", file: file, line: line)
+    }
+}
+
 extension SitekeeperUITests {
     var shouldWriteAppStoreScreenshots: Bool {
         let value = ProcessInfo.processInfo.environment["UITEST_CAPTURE_APP_STORE_SCREENSHOTS"]?.lowercased()
@@ -48,6 +122,15 @@ extension SitekeeperUITests {
         try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
+    func assertBackupReadyForStoreScreenshot(_ app: XCUIApplication) {
+        XCTAssertTrue(app.staticTexts["数据安全状态"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["data-management-import-sample-data"].exists)
+        XCTAssertFalse(app.buttons["ui-test-backup-preview"].exists)
+        XCTAssertFalse(app.buttons["ui-test-overwrite-confirm"].exists)
+        XCTAssertFalse(app.buttons["ui-test-backup-roundtrip-restore"].exists)
+        XCTAssertFalse(app.staticTexts["ui-test-backup-roundtrip-ready"].exists)
+    }
+
     func saveScreenshot(_ app: XCUIApplication, named name: String, line: UInt = #line) {
         guard shouldWriteAppStoreScreenshots else { return }
         let url = screenshotOutputDirectory.appendingPathComponent("\(name).png")
@@ -57,174 +140,6 @@ extension SitekeeperUITests {
         } catch {
             XCTFail("截图保存失败: \(error.localizedDescription)", line: line)
         }
-    }
-
-    @discardableResult
-    func launchApp(
-        skipOnboarding: Bool = true,
-        resetState: Bool = false,
-        enableBackupPreview: Bool = false,
-        allowClearWithoutBackup: Bool = false,
-        backupRoundTripSlot: String? = nil,
-        disableAnimations: Bool = false,
-        dynamicTypeSize: String? = nil,
-        languageCode: String = "zh-Hans",
-        reviewRegressionFixture: Bool = false,
-        workflowOptimizationFixture: Bool = false,
-        duoWorkflowFixture: Bool = false,
-        duoScrollFixture: Bool = false
-    ) -> XCUIApplication {
-        if ProcessInfo.processInfo.environment["UITEST_REQUIRE_ANIMATIONS"] == "1" {
-            let reducesMotion = UIAccessibility.isReduceMotionEnabled
-            XCTAssertFalse(reducesMotion, "Animation regression requires Reduce Motion to be off")
-        }
-        let app = XCUIApplication()
-        app.launchArguments += ["-ui-testing", "-languageCode", languageCode, "-AppleLanguages", "(\(languageCode))"]
-        if skipOnboarding {
-            app.launchArguments += ["-uitest-skip-onboarding"]
-            app.launchEnvironment["UITEST_SKIP_ONBOARDING"] = "1"
-        }
-        if resetState {
-            app.launchArguments += ["-uitest-reset-state"]
-            app.launchEnvironment["UITEST_RESET_STATE"] = "1"
-        }
-        if enableBackupPreview {
-            app.launchArguments += ["-uitest-backup-preview"]
-            app.launchEnvironment["UITEST_BACKUP_PREVIEW"] = "1"
-        }
-        if allowClearWithoutBackup {
-            app.launchArguments += ["-uitest-allow-clear-without-backup"]
-            app.launchEnvironment["UITEST_ALLOW_CLEAR_WITHOUT_BACKUP"] = "1"
-        }
-        if let backupRoundTripSlot {
-            app.launchEnvironment["UITEST_BACKUP_ROUNDTRIP"] = "1"
-            app.launchEnvironment["UITEST_BACKUP_ROUNDTRIP_SLOT"] = backupRoundTripSlot
-        }
-        if disableAnimations { app.launchEnvironment["UITEST_DISABLE_ANIMATIONS"] = "1" }
-        if let dynamicTypeSize {
-            app.launchArguments += ["-uitest-dynamic-type-size", dynamicTypeSize]
-            app.launchEnvironment["UITEST_DYNAMIC_TYPE_SIZE"] = dynamicTypeSize
-        }
-        if reviewRegressionFixture {
-            app.launchEnvironment["UITEST_REVIEW_REGRESSION_FIXTURE"] = "1"
-        }
-        app.launchEnvironment["UITEST_WORKFLOW_OPTIMIZATION_FIXTURE"] = workflowOptimizationFixture ? "1" : "0"
-        app.launchEnvironment["UITEST_DUO_WORKFLOW_FIXTURE"] = duoWorkflowFixture ? "1" : "0"
-        app.launchEnvironment["UITEST_DUO_SCROLL_FIXTURE"] = duoScrollFixture ? "1" : "0"
-        app.launch()
-        return app
-    }
-
-    func tapPrimaryModule(_ app: XCUIApplication, name: String) {
-        let moduleIDs = [
-            "工作台": "dashboard", "Dashboard": "dashboard", "项目": "records", "Projects": "records",
-            "工具箱": "checklist", "Toolbox": "checklist", "随手记": "quickNote", "Quick Notes": "quickNote",
-            "我的": "profile", "My Profile": "profile"
-        ]
-        if let moduleID = moduleIDs[name] {
-            let sidebarModule = app.buttons["primary-module-\(moduleID)"]
-            if sidebarModule.exists, sidebarModule.isHittable {
-                sidebarModule.tap()
-                return
-            }
-        }
-
-        let compactMenu = app.descendants(matching: .any)["primary-module-menu"].firstMatch
-        if compactMenu.exists, compactMenu.isHittable {
-            compactMenu.tap()
-            let option = app.buttons[name].firstMatch
-            guard option.waitForExistence(timeout: 3), option.isHittable else {
-                XCTFail("Missing primary module in navigation menu: \(name)")
-                return
-            }
-            option.tap()
-            return
-        }
-
-        let tabIdentifier: String? = switch name {
-        case "工作台": "house.fill"
-        case "项目": "building.2.fill"
-        case "工具箱": "books.vertical.fill"
-        case "随手记": "square.and.pencil"
-        case "我的": "person.circle"
-        default: nil
-        }
-
-        if let tabIdentifier,
-           app.tabBars.buttons[tabIdentifier].waitForExistence(timeout: 2) {
-            app.tabBars.buttons[tabIdentifier].tap()
-            return
-        }
-
-        let tabButton = app.tabBars.buttons[name]
-        if tabButton.waitForExistence(timeout: 2) {
-            tabButton.tap()
-            return
-        }
-
-        let sidebarButton = app.buttons[name]
-        if sidebarButton.waitForExistence(timeout: 2) {
-            sidebarButton.tap()
-            return
-        }
-
-        let sidebarText = app.staticTexts[name]
-        if sidebarText.waitForExistence(timeout: 2) {
-            sidebarText.tap()
-        }
-    }
-
-    func waitForPrimaryModule(_ app: XCUIApplication, name: String, timeout: TimeInterval = 5) -> Bool {
-        if app.tabBars.buttons[name].waitForExistence(timeout: timeout) {
-            return true
-        }
-        if app.buttons[name].waitForExistence(timeout: timeout) {
-            return true
-        }
-        return app.staticTexts[name].waitForExistence(timeout: timeout)
-    }
-
-    func dismissFloatingKeyboardPreview(_ app: XCUIApplication) {
-        // iPad's floating keypad captures taps and hides the form's other fields.
-        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
-        let keypad = app.popovers.keys["1"]
-        guard keypad.waitForExistence(timeout: 2) else { return }
-        let regions = app.otherElements.matching(identifier: "PopoverDismissRegion")
-        guard let dismiss = regions.allElementsBoundByIndex.last(where: { $0.isHittable }) else {
-            XCTFail("Floating keypad has no dismissal region")
-            return
-        }
-        dismiss.tap()
-        XCTAssertTrue(keypad.waitForNonExistence(timeout: 5))
-    }
-
-    func clearDataConfirmationAction(_ app: XCUIApplication, title: String) -> XCUIElement {
-        let action = app.buttons[title]
-        let form = app.scrollViews.containing(.textField, identifier: "确认删除数据").firstMatch
-        XCTAssertTrue(form.waitForExistence(timeout: 5))
-        for _ in 0..<6 {
-            var viewport = form.frame.intersection(app.frame)
-            let keyboard = app.keyboards.firstMatch
-            if keyboard.exists, keyboard.frame.intersects(viewport) {
-                viewport.size.height = max(0, min(viewport.maxY, keyboard.frame.minY) - viewport.minY)
-            }
-            // AX can mark a clipped button hittable when only its top edge is visible.
-            if action.exists, action.isHittable, viewport.insetBy(dx: 0, dy: 8).contains(action.frame) {
-                return action
-            }
-            XCTAssertGreaterThan(viewport.height, 40)
-            // Keep the drag above the keyboard, which can cover most of an iPhone form.
-            let start = form.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
-                dx: viewport.midX - form.frame.minX,
-                dy: viewport.minY - form.frame.minY + viewport.height * 0.65
-            ))
-            let distance = min(140, viewport.height * 0.35)
-            let direction: CGFloat = action.exists && action.frame.maxY < viewport.minY ? 1 : -1
-            let end = start.withOffset(CGVector(dx: 0, dy: distance * direction))
-            start.press(forDuration: 0.05, thenDragTo: end)
-        }
-        XCTFail("Clear-data action is not fully visible: \(title)")
-        return action
     }
 
     func button(
@@ -267,7 +182,7 @@ extension SitekeeperUITests {
         return match
     }
 
-    private func performSearchScroll(_ app: XCUIApplication, attempt: Int) {
+    func performSearchScroll(_ app: XCUIApplication, attempt: Int) {
         // Expand the search in both directions instead of bouncing between the
         // same two offsets, which cannot reveal a lazy row above the start.
         var remaining = attempt
@@ -290,6 +205,21 @@ extension SitekeeperUITests {
         }
         let container = (foreground.isEmpty ? visible : foreground)
             .max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+        if let container, container.identifier == "primary-module-sidebar" {
+            // A full-width detail list may report its leading edge under the sidebar.
+            // Drag within the visible portion of the detail pane.
+            let window = app.frame
+            let edge = container.frame.maxX
+            if edge < window.maxX {
+                let x = (edge + window.maxX) / 2 - window.minX
+                let delta = window.height * 0.18 * (shouldSwipeUp ? 1 : -1)
+                let mid = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: window.height / 2))
+                mid.withOffset(CGVector(dx: 0, dy: delta)).press(
+                    forDuration: 0.05, thenDragTo: mid.withOffset(CGVector(dx: 0, dy: -delta))
+                )
+                return
+            }
+        }
         if let container {
             shouldSwipeUp ? container.swipeUp() : container.swipeDown()
             return
@@ -408,6 +338,15 @@ extension SitekeeperUITests {
             return
         }
 
+        let disclosure = app.buttons["dashboard-more-overview"]
+        if disclosure.exists {
+            let toggle = button(app, identifier: "dashboard-more-overview", scrollingAttempts: 6)
+            XCTAssertTrue(toggle.isHittable)
+            toggle.tap()
+            _ = metric.waitForExistence(timeout: 3)
+            return
+        }
+
         let moreOverviewButton = app.buttons["更多概况"]
         if moreOverviewButton.waitForExistence(timeout: 2), moreOverviewButton.isHittable {
             moreOverviewButton.tap()
@@ -429,7 +368,11 @@ extension SitekeeperUITests {
     ) -> String {
         let preferredProject = app.staticTexts[preferredName]
         if preferredProject.waitForExistence(timeout: 6) {
+            XCTAssertTrue(preferredProject.wait(for: \.isHittable, toEqual: true, timeout: 6))
             preferredProject.tap()
+            if !app.navigationBars[preferredName].waitForExistence(timeout: 3) {
+                attachInterfaceSnapshot(app, named: "After selecting imported project")
+            }
             return preferredName
         }
 
@@ -463,5 +406,22 @@ extension XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+@MainActor
+extension XCUIApplication {
+    /// Match SwiftUI to UIKit for sheets and full-screen covers, without
+    /// changing any setting outside the test application process.
+    func configureTestContentSize(_ size: String) {
+        launchArguments += ["-uitest-dynamic-type-size", size]
+        launchEnvironment["UITEST_DYNAMIC_TYPE_SIZE"] = size
+        let category: UIContentSizeCategory
+        switch size {
+        case "large": category = .large
+        case "accessibility5": category = .accessibilityExtraExtraExtraLarge
+        default: return
+        }
+        launchArguments += ["-UIPreferredContentSizeCategoryName", category.rawValue]
     }
 }

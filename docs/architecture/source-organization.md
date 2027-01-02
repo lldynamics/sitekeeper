@@ -1,8 +1,21 @@
 # 工程结构与接入规范
 
-业务源码使用英文 ASCII 路径。中文标题和文案保留在本地化资源与 UI 中。`project.yml` 是 Xcode 工程的生成源；目录调整后运行 `xcodegen generate`，同时更新脚本、源码路径测试、SwiftLint baseline 中的路径和 Widget 单独编译的共享文件引用。
+业务源码使用英文 ASCII 路径。中文标题和文案保留在本地化资源与 UI 中。[project.yml](../../project.yml) 是 Xcode 工程的生成源。目录调整后运行 `xcodegen generate`，同时核对包清单、脚本、源码路径测试和 SwiftLint baseline 中的路径。
+
+## 模块和资源
+
+主应用使用 Swift 5 语言模式，`SWIFT_STRICT_CONCURRENCY` 为 `complete`。[本地包](../../Sources/Shared/Core/Package.swift) 单独使用 Swift 6，提供两个库产品。
+
+- [SitekeeperCalc](../../Sources/Shared/Core/Sources/SitekeeperCalc) 负责工程公式、单位换算、坡高计算和 `CalculationValidator` 输入校验。界面和错误文案本地化留在应用层。
+- [SitekeeperModel](../../Sources/Shared/Core/Sources/SitekeeperModel) 供应用和 Widget 共享 `WidgetSharedModels.swift` 与 `WidgetRuntime.swift`，包含快照结构、读取和刷新时间计算。项目、日志、财务等业务模型仍属应用模块。
+
+根目录 [Package.swift](../../Package.swift) 用于宿主验证。单位换算测试位于 [Tests/UnitConversion](../../Tests/UnitConversion/UnitConverterTests.swift)，备份导入流程位于 [Backups/Workflow](../../Sources/Features/Profile/Backups/Workflow/BackupImportWorkflow.swift)。宿主目标通过产品依赖和独立目录选取代码，无需枚举同级文件生成排除列表。
+
+[FieldReports.xcstrings](../../Sources/Resources/FieldReports.xcstrings) 仅试点 6 条文案，包含 4 条日报相关文案和 2 条「工地大字」设置文案，覆盖简体中文、繁体中文和英语。其他文案继续使用现有分语言资源。
 
 ## 领域目录
+
+以下路径相对于 `Sources/`。
 
 | 位置 | 职责 |
 | --- | --- |
@@ -19,9 +32,14 @@
 | `Shared/Services/Persistence` | DataStore 生命周期、领域写入口及领域存储 |
 | `Shared/Services/Repository` | SQLite 候选模型、分页查询和适配层 |
 | `Shared/Services/Backups`、`Archiving`、`Storage` | 备份协议与恢复事务、ZIP 适配、原文件存储 |
-| `Shared/Services/Reporting`、`Search`、`Notifications`、`Widgets` | 报表、检索、提醒、小组件数据契约 |
+| `Shared/Services/Reporting`、`Search`、`Notifications` | 报表、检索、提醒 |
 
-这里的领域目录仍在同一个应用模块中。目录归组本身不会建立 Swift 模块级依赖隔离；跨域写入继续通过 DataStore 明确的写入口完成。
+## 新增持久化数据
+
+1. 已有记录的字段放在对应的领域模型中。给旧记录缺少的字段提供兼容解码，验证新旧记录往返。
+2. 新增业务集合时，在 [DomainStores](../../Sources/Shared/Services/Persistence/DomainStores) 明确数据归属和变更通知，在 [DataStore](../../Sources/Shared/Services/Persistence/DataStore) 对应子域提供写入口。`DataStore.swift` 负责持有领域存储并协调生命周期。
+3. 对照 [BackupSnapshot.swift](../../Sources/Shared/Services/Backups/BackupSnapshot.swift)，同步更新[快照构造](../../Sources/Shared/Services/Persistence/DataStore/DataStore+Snapshot.swift)、[分段编码](../../Sources/Shared/Services/Persistence/DataStore/SnapshotSectionEncoder.swift)和[加载后写回领域存储](../../Sources/Shared/Services/Persistence/DataStore/DataStore+ImportMigration.swift)的逻辑。
+4. 验证保存后重开、旧备份导入、合并与覆盖恢复、删除撤销和附件引用清理。正式库使用 `sitekeeper.json`，SQLite 试用副本新增范围已冻结，详见[数据库迁移方案](database-migration.md)。
 
 ## 文件拆分
 
@@ -31,9 +49,9 @@
 
 ## 新计算器
 
-1. 在 `Features/Calculators` 添加视图；可复用公式放在 `Shared/Helpers/EngineeringCalculations.swift`。
+1. 在 `Features/Calculators` 添加视图，可复用公式放在 `SitekeeperCalc`。
 2. 在 `CalculatorDestination.swift` 添加枚举项、图标、标题、说明、分组和目标视图。
-3. `Checklists/Toolbox/QuickToolViews.swift` 自动枚举该注册表；只有增加工具箱顶级类别时才需要修改 `ToolboxCatalog`。
+3. `Features/Checklists/Toolbox/QuickToolViews.swift` 自动枚举该注册表，只有增加工具箱顶级类别时才需要修改 `ToolboxCatalog`。
 4. 公式和输入边界加入现有计算测试，确认工具箱列表与搜索均可到达。
 
 ## ZIP 依赖与备份契约

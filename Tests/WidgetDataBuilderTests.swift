@@ -1,9 +1,65 @@
 import Foundation
+import SitekeeperModel
 import Testing
 import UIKit
 @testable import sitekeeper
 
 struct WidgetDataBuilderTests {
+    @Test func duplicateIDsAndInvalidTimestampCannotDistortProjectPriority() throws {
+        let first = WidgetBuilderProjectInput(id: UUID(), name: "A", status: "active", isActive: true)
+        let invalid = WidgetBuilderProjectInput(id: UUID(), name: "B", status: "active", isActive: true)
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-03-18T00:00:00Z"))
+        let result = WidgetDataBuilder.build(
+            projects: [first, first, invalid],
+            todos: [
+                WidgetBuilderTodoInput(projectId: first.id, isDone: false, dueDate: "2026-03-30"),
+                WidgetBuilderTodoInput(projectId: invalid.id, isDone: false, dueDate: "2026-02-30T09:00:00Z")
+            ],
+            tasks: [], stockLines: [], now: now
+        )
+        #expect(result.projects.map(\.id) == [first.id, invalid.id])
+        #expect(result.activeProjectCount == 2)
+    }
+
+    @Test func sharedLogMigratesOnceAndClearsBothWriters() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let key = WidgetSharedDefaults.storageIssueLogKey
+        defaults.set((0..<120).map(String.init), forKey: key)
+        let app = WidgetSharedStorageIssueLog.LogFile(directory: folder, defaults: defaults)
+        let widget = WidgetSharedStorageIssueLog.LogFile(directory: folder, defaults: defaults)
+        #expect(widget.append("widget"))
+        #expect(app.append("app"))
+        #expect(Array(widget.entries().prefix(3)) == ["app", "widget", "0"])
+        #expect(app.entries().count == 120)
+        #expect(defaults.object(forKey: key) == nil)
+        #expect(app.clear())
+        #expect(widget.entries().isEmpty)
+    }
+
+    @Test func backgroundSnapshotIgnoresClosedProjectsButIncludesGeneralTodos() async {
+        let project = Project(name: "A", location: "", status: .paused)
+        let closed = Project(name: "B", location: "", status: .completed)
+        let snapshot = WidgetSnapshot(
+            projects: [project, closed],
+            siteTodos: [SiteTodo(title: "A", projectId: project.id), SiteTodo(title: "B", projectId: closed.id),
+                        SiteTodo(title: "通用", projectId: nil)],
+            progressTasks: [], warehouse: [:], activity: [:], priceSpikes: [project.id: 2, closed.id: 5],
+            logged: [closed.id], reminderDays: 0, latestBackupDate: nil
+        )
+        let value = await Task.detached { snapshot.build() }.value
+        #expect(value.activeProjectCount == 1)
+        #expect(value.pendingTodos == 2)
+        #expect(value.priceSpikeCount == 2)
+        #expect(value.missingTodayLogCount == 1)
+    }
+
     @Test func builderCountsActiveAndPausedProjectsOnly() {
         let active = WidgetBuilderProjectInput(id: UUID(), name: "A", status: "active", isActive: true)
         let paused = WidgetBuilderProjectInput(id: UUID(), name: "B", status: "paused", isActive: true)
@@ -17,8 +73,18 @@ struct WidgetDataBuilderTests {
         )
 
         #expect(result.projects.count == 2)
+        #expect(result.activeProjectCount == 2)
         #expect(result.projects.map(\.name).contains("A"))
         #expect(result.projects.map(\.name).contains("B"))
+    }
+
+    @Test func builderRetainsFullActiveProjectCountWhenSummariesAreCappedAtFive() {
+        let projects = (0..<8).map { index in
+            WidgetBuilderProjectInput(id: UUID(), name: "P\(index)", status: "active", isActive: true)
+        }
+        let result = WidgetDataBuilder.build(projects: projects, todos: [], tasks: [], stockLines: [])
+        #expect(result.projects.count == 5)
+        #expect(result.activeProjectCount == 8)
     }
 
     @Test func builderComputesTodoAndStockSummary() {
@@ -124,7 +190,11 @@ struct WidgetDataBuilderTests {
 
         #expect(result.projects.map(\.id) == [overdue.id, today.id, future.id])
     }
+}
 
+// MARK: - Timeline, localization and layout
+
+extension WidgetDataBuilderTests {
     @Test func backupRiskRefreshesWhenTheWidgetTimelineAdvances() {
         let lastBackup = Formatters.date.date(from: "2026-05-01")!.timeIntervalSince1970
         let data = WidgetExportData(
@@ -148,9 +218,23 @@ struct WidgetDataBuilderTests {
         let views = try Self.sourceText(root, "Widget/WidgetViews.swift")
 
         #expect(source.contains("let entry = WidgetEntry(date: now, data: data)"))
-        #expect(source.contains("data.lastUpdatedDate ?? date"))
-        #expect(views.contains("entry.lastUpdatedDate"))
+        #expect(!source.contains("data.lastUpdatedDate ?? date"))
+        #expect(source.contains("widget_updated_unknown"))
+        #expect(views.contains("entry.updateLabel"))
+        #expect(views.contains("data.isCurrentDay(at: entry.date)"))
+        #expect(source.contains("WidgetDataStore.wasRedacted(entry.data)"))
         #expect(views.contains("string(from: entry.date)") == false)
+    }
+
+    @Test func staleWidgetLogCountsExpireAndMissingTimesStayUnknown() throws {
+        let unknown = try JSONDecoder().decode(WidgetExportData.self, from: Data("{}".utf8))
+        #expect(unknown.lastUpdatedDate == nil)
+        let data = Data(#"{"missingTodayLogCount":4,"lastUpdatedAt":1700000000}"#.utf8)
+        let snapshot = try JSONDecoder().decode(WidgetExportData.self, from: data)
+        let date = try #require(snapshot.lastUpdatedDate)
+        #expect(snapshot.isCurrentDay(at: date))
+        #expect(!snapshot.isCurrentDay(at: date.addingTimeInterval(86400)))
+        #expect(!snapshot.isCurrentDay(at: date.addingTimeInterval(-600)))
     }
 
     @Test func dataHealthUsesSharedWidgetDefaultsKeys() throws {
@@ -179,15 +263,19 @@ struct WidgetDataBuilderTests {
         let integrityScript = try Self.sourceText(root, "scripts/localization/check_localization_integrity.sh")
         let widgetSource = try Self.sourceText(root, "Widget/SitekeeperWidget.swift")
         let widgetChineseStrings = try Self.sourceText(root, "Widget/zh-Hans.lproj/Localizable.strings")
+        let widgetTraditionalStrings = try Self.sourceText(root, "Widget/zh-Hant.lproj/Localizable.strings")
         let widgetEnglishStrings = try Self.sourceText(root, "Widget/en.lproj/Localizable.strings")
         let widgetChineseInfoStrings = try Self.sourceText(root, "Widget/zh-Hans.lproj/InfoPlist.strings")
+        let widgetTraditionalInfoStrings = try Self.sourceText(root, "Widget/zh-Hant.lproj/InfoPlist.strings")
         let widgetEnglishInfoStrings = try Self.sourceText(root, "Widget/en.lproj/InfoPlist.strings")
+        let widgetInfoPlist = try Self.sourceText(root, "Widget/Info.plist")
         let projectYAML = try Self.sourceText(root, "project.yml")
 
         #expect(script.contains("\"Widget\""))
         #expect(script.contains("configurationDisplayName"))
         #expect(script.contains("description\\("))
         #expect(integrityScript.contains("Widget/zh-Hans.lproj/Localizable.strings"))
+        #expect(integrityScript.contains("Widget/zh-Hant.lproj/Localizable.strings"))
         #expect(integrityScript.contains("Widget/en.lproj/Localizable.strings"))
         #expect(widgetSource.contains(".configurationDisplayName(\"") == false)
         #expect(widgetSource.contains(".description(\"") == false)
@@ -195,14 +283,54 @@ struct WidgetDataBuilderTests {
         #expect(widgetSource.contains(".description(Text(\"widget_configuration_description\"))"))
         #expect(widgetChineseStrings.contains("\"widget_configuration_display_name\" = \"工地掌柜\";"))
         #expect(widgetChineseStrings.contains("\"widget_configuration_description\" = \"今日待办、项目进度、材料库存一目了然\";"))
+        #expect(widgetTraditionalStrings.contains("\"widget_configuration_display_name\" = \"工地掌櫃\";"))
+        #expect(widgetTraditionalStrings.contains("\"widget_configuration_description\" = \"今日待辦、項目進度、材料庫存一目了然\";"))
         #expect(widgetEnglishStrings.contains("\"widget_configuration_display_name\" = \"Sitekeeper\";"))
         #expect(widgetEnglishStrings.contains("\"widget_configuration_description\" = \"Today's to-dos, project progress, and material stock at a glance\";"))
         #expect(widgetChineseInfoStrings.contains("\"CFBundleDisplayName\" = \"工地掌柜小组件\";"))
+        #expect(widgetTraditionalInfoStrings.contains("\"CFBundleDisplayName\" = \"工地掌櫃小工具\";"))
         #expect(widgetEnglishInfoStrings.contains("\"CFBundleDisplayName\" = \"Sitekeeper Widget\";"))
+        #expect(widgetInfoPlist.contains("<string>工地掌柜小组件</string>"))
+        #expect(widgetInfoPlist.contains("工地掌柜Widget") == false)
         #expect(projectYAML.contains("PRODUCT_NAME: SitekeeperWidget"))
-        #expect(projectYAML.contains("INFOPLIST_KEY_CFBundleDisplayName: 工地掌柜小组件"))
+        #expect(projectYAML.contains("INFOPLIST_KEY_CFBundleDisplayName:") == false)
         #expect(projectYAML.contains("PRODUCT_NAME: 工地掌柜Widget") == false)
-        #expect(projectYAML.contains("INFOPLIST_KEY_CFBundleDisplayName: 工地掌柜Widget") == false)
+    }
+
+    @Test func builderClampsOutOfRangeAndNonFiniteTaskCompletions() throws {
+        let project = WidgetBuilderProjectInput(id: UUID(), name: "进度校验", status: "active", isActive: true)
+        let result = WidgetDataBuilder.build(
+            projects: [project],
+            todos: [],
+            tasks: [
+                WidgetBuilderTaskInput(projectId: project.id, completion: -0.5),
+                WidgetBuilderTaskInput(projectId: project.id, completion: 1.5),
+                WidgetBuilderTaskInput(projectId: project.id, completion: .nan)
+            ],
+            stockLines: []
+        )
+        let summary = try #require(result.projects.first)
+        #expect(abs(summary.progress - (1.0 / 3.0)) < 0.0001)
+    }
+
+    @Test func builderPreservesMissingTodayLogCountAndDecodesLegacyPayloadAsZero() throws {
+        let built = WidgetDataBuilder.build(
+            projects: [WidgetBuilderProjectInput(id: UUID(), name: "P1", status: "active", isActive: true)],
+            todos: [],
+            tasks: [],
+            stockLines: [],
+            missingTodayLogCount: 3
+        )
+        #expect(built.missingTodayLogCount == 3)
+        let refreshed = built.refreshingTimeSensitiveRisks(at: Date())
+        #expect(refreshed.missingTodayLogCount == 3)
+
+        let legacyJSON = """
+        {"projects":[],"activeProjectCount":0,"pendingTodos":2,"materialStockCount":1,"lowStockCount":0}
+        """
+        let decoded = try JSONDecoder().decode(WidgetExportData.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.missingTodayLogCount == 0)
+        #expect(decoded.pendingTodos == 2)
     }
 
     @Test func widgetViewsAreSplitByFamilyAndLayoutLayers() throws {

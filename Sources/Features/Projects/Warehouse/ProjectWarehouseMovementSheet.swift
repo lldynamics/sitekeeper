@@ -29,17 +29,19 @@ struct ProjectWarehouseMovementSheet: View {
     @State private var fileImportWarningMessage = ""
     @State private var showFileImportWarning = false
     @State private var mediaImport = ProjectWarehouseMovementMediaImportHelper()
+    @State private var didCommitSave = false
     @FocusState private var movementFocusedField: MovementField?
 
     init(
         projects: [Project],
         fixedProjectId: UUID? = nil,
+        suggestedProjectID: UUID? = nil,
         onSave: @escaping (ProjectWarehouseMovement, [ProjectWarehouseAttachmentDraft]) -> Void
     ) {
         self.projects = projects
         self.fixedProjectId = fixedProjectId
         self.onSave = onSave
-        _projectId = State(initialValue: fixedProjectId ?? projects.first?.id)
+        _projectId = State(initialValue: fixedProjectId ?? suggestedProjectID ?? projects.first?.id)
     }
 
     var body: some View {
@@ -51,6 +53,7 @@ struct ProjectWarehouseMovementSheet: View {
             },
             onPrimaryAction: {
                 guard let projectId else { return }
+                didCommitSave = true
                 onSave(ProjectWarehouseMovement(
                     projectId: projectId,
                     date: date,
@@ -121,6 +124,7 @@ struct ProjectWarehouseMovementSheet: View {
                     } else {
                         ForEach(attachments) { attachment in
                             ProjectWarehouseAttachmentDraftRow(attachment: attachment) {
+                                ProjectWarehouseAttachmentImporter.cleanupTemporaryFileIfNeeded(attachment)
                                 attachments.removeAll { $0.id == attachment.id }
                             }
                         }
@@ -204,11 +208,17 @@ struct ProjectWarehouseMovementSheet: View {
         }
         .onDisappear {
             mediaImport.handleDisappear()
+            if !didCommitSave {
+                attachments.forEach { ProjectWarehouseAttachmentImporter.cleanupTemporaryFileIfNeeded($0) }
+            }
         }
     }
+}
 
+extension ProjectWarehouseMovementSheet {
     private var canSave: Bool {
-        projectId != nil
+        !mediaImport.isImporting
+            && projectId != nil
             && !materialName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && InputValidator.nonNegativeNumber(quantity)
             && NumericInputSupport.quantity(quantity).isPositive

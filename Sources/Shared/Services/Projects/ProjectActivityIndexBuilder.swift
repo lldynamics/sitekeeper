@@ -5,11 +5,26 @@ struct ProjectActivityIndexBuilder {
     let dateFormatter: DateFormatter
     var summaries: [UUID: ProjectActivitySummary] = [:]
     var todayProjectIDs: Set<UUID> = []
+    private var receiptLinks = ProjectFinancialReceiptLinks()
+    private var dayDateCache: [CalendarDay: Date] = [:]
     private(set) var processedRecordCount = 0
 
     init(context: ProjectDayContext) {
         self.context = context
         dateFormatter = Formatters.dateFormatter(timeZone: context.calendar.timeZone)
+    }
+
+    private mutating func resolvedDate(for value: BusinessDateValue) -> Date? {
+        if value.isDay, let day = value.calendarDay(in: context.calendar.timeZone) {
+            if let cached = dayDateCache[day] { return cached }
+            guard let resolved = context.calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day))
+                .map({ context.calendar.startOfDay(for: $0) }) else {
+                return nil
+            }
+            dayDateCache[day] = resolved
+            return resolved
+        }
+        return value.date(in: context.calendar.timeZone)
     }
 
     mutating func add(_ values: [DailyLog]) {
@@ -21,7 +36,7 @@ struct ProjectActivityIndexBuilder {
             if log.date.calendarDay(in: context.calendar.timeZone) == context.day {
                 todayProjectIDs.insert(projectId)
             }
-            if let logDate = dateFormatter.date(from: log.date) {
+            if let logDate = resolvedDate(for: log.date) {
                 summary.latestDailyLogDate = Self.maxDate(summary.latestDailyLogDate, logDate)
             }
             summaries[projectId] = summary
@@ -33,10 +48,10 @@ struct ProjectActivityIndexBuilder {
         for task in values {
             var summary = summaries[task.projectId] ?? ProjectActivitySummary()
             summary.progressTaskCount += 1
-            if let startDate = dateFormatter.date(from: task.startDate) {
+            if let startDate = resolvedDate(for: task.startDate) {
                 summary.latestProgressDate = Self.maxDate(summary.latestProgressDate, startDate)
             }
-            if let dueDate = dateFormatter.date(from: task.dueDate) {
+            if let dueDate = resolvedDate(for: task.dueDate) {
                 summary.latestProgressDate = Self.maxDate(summary.latestProgressDate, dueDate)
                 if task.clampedCompletion < 1, dueDate < context.dayStart {
                     summary.overdueProgressCount += 1
@@ -55,10 +70,10 @@ struct ProjectActivityIndexBuilder {
             if !todo.isDone {
                 summary.openTodoCount += 1
             }
-            if !todo.isDone, let dueDate = dateFormatter.date(from: todo.dueDate), dueDate < context.dayStart {
-                summary.overdueTodoCount += 1
-            }
-            if let dueDate = dateFormatter.date(from: todo.dueDate) {
+            if let dueDate = resolvedDate(for: todo.dueDate) {
+                if !todo.isDone, dueDate < context.dayStart {
+                    summary.overdueTodoCount += 1
+                }
                 summary.latestTodoDate = Self.maxDate(summary.latestTodoDate, dueDate)
             }
             summaries[projectId] = summary
@@ -68,13 +83,11 @@ struct ProjectActivityIndexBuilder {
     mutating func add(_ values: [ProjectDocument]) {
         processedRecordCount += values.count
         for document in values {
+            receiptLinks.add(document)
             var summary = summaries[document.projectId] ?? ProjectActivitySummary()
             summary.documentCount += 1
-            if let createdAt = Formatters.parseDateOrDateTime(document.createdAt, timeZone: context.calendar.timeZone) ?? dateFormatter.date(from: document.createdAt) {
+            if let createdAt = resolvedDate(for: document.createdAt) {
                 summary.latestDocumentDate = Self.maxDate(summary.latestDocumentDate, createdAt)
-            }
-            if let linkedFinancialRecordId = document.linkedFinancialRecordId {
-                summary.linkedFinancialRecordIDs.insert(linkedFinancialRecordId)
             }
             summaries[document.projectId] = summary
         }
@@ -84,7 +97,7 @@ struct ProjectActivityIndexBuilder {
         processedRecordCount += values.count
         for drawing in values {
             var summary = summaries[drawing.projectId] ?? ProjectActivitySummary()
-            if let importedAt = Formatters.parseDateOrDateTime(drawing.importedAt, timeZone: context.calendar.timeZone) {
+            if let importedAt = resolvedDate(for: drawing.importedAt) {
                 summary.latestDrawingDate = Self.maxDate(summary.latestDrawingDate, importedAt)
             }
             summaries[drawing.projectId] = summary
@@ -95,21 +108,16 @@ struct ProjectActivityIndexBuilder {
         processedRecordCount += values.count
         for record in values {
             var summary = summaries[record.projectId] ?? ProjectActivitySummary()
-            if let financialAt = Formatters.parseDateOrDateTime(record.date, timeZone: context.calendar.timeZone) {
+            if let financialAt = resolvedDate(for: record.date) {
                 summary.latestFinancialDate = Self.maxDate(summary.latestFinancialDate, financialAt)
             }
             if record.countsInBusinessMetrics, record.isCollectionIncome {
                 summary.collectedIncomeAmount += record.amount
             }
-            if record.countsInBusinessMetrics, record.requiresAttachment {
-                let linkedByList = !record.linkedDocumentIds.isEmpty
-                let linkedByDocument = summary.linkedFinancialRecordIDs.contains(record.id)
-                if !(linkedByList || linkedByDocument) {
-                    summary.unattachedReceiptCount += 1
-                }
+            if record.countsInBusinessMetrics, record.requiresAttachment, !receiptLinks.containsDocument(for: record) {
+                summary.unattachedReceiptCount += 1
             }
-            if record.normalizedStatus == .active,
-               !record.dueDate.isEmpty {
+            if record.isUnsettledFinancial {
                 summary.unsettledFinancialCount += 1
             }
             summaries[record.projectId] = summary
@@ -120,7 +128,7 @@ struct ProjectActivityIndexBuilder {
         processedRecordCount += values.count
         for movement in values {
             var summary = summaries[movement.projectId] ?? ProjectActivitySummary()
-            if let movementAt = Formatters.parseDateOrDateTime(movement.date, timeZone: context.calendar.timeZone) {
+            if let movementAt = resolvedDate(for: movement.date) {
                 summary.latestWarehouseDate = Self.maxDate(summary.latestWarehouseDate, movementAt)
             }
             summaries[movement.projectId] = summary
@@ -132,7 +140,7 @@ struct ProjectActivityIndexBuilder {
         for note in values {
             guard let projectId = note.projectId else { continue }
             var summary = summaries[projectId] ?? ProjectActivitySummary()
-            if let noteAt = Formatters.parseDateOrDateTime(note.createdAt, timeZone: context.calendar.timeZone) {
+            if let noteAt = resolvedDate(for: note.createdAt) {
                 summary.latestQuickNoteDate = Self.maxDate(summary.latestQuickNoteDate, noteAt)
             }
             summaries[projectId] = summary
@@ -162,7 +170,7 @@ extension ProjectActivityIndexBuilder {
     }
 
     static func hasSameActivity(_ lhs: ProjectDocument, _ rhs: ProjectDocument) -> Bool {
-        lhs.createdAt == rhs.createdAt && lhs.linkedFinancialRecordId == rhs.linkedFinancialRecordId
+        lhs.id == rhs.id && lhs.createdAt == rhs.createdAt && lhs.linkedFinancialRecordId == rhs.linkedFinancialRecordId
     }
 
     static func hasSameActivity(_ lhs: ProjectDrawing, _ rhs: ProjectDrawing) -> Bool {
@@ -174,8 +182,8 @@ extension ProjectActivityIndexBuilder {
             && lhs.countsInBusinessMetrics == rhs.countsInBusinessMetrics
             && lhs.isCollectionIncome == rhs.isCollectionIncome
             && lhs.requiresAttachment == rhs.requiresAttachment
-            && lhs.linkedDocumentIds.isEmpty == rhs.linkedDocumentIds.isEmpty
-            && lhs.normalizedStatus == rhs.normalizedStatus && lhs.dueDate.isEmpty == rhs.dueDate.isEmpty
+            && lhs.linkedDocumentIds == rhs.linkedDocumentIds
+            && lhs.isUnsettledFinancial == rhs.isUnsettledFinancial
     }
 
     static func hasSameActivity(_ lhs: ProjectWarehouseMovement, _ rhs: ProjectWarehouseMovement) -> Bool {

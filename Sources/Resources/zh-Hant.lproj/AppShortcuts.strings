@@ -1,0 +1,8 @@
+"New log in ${applicationName}" = "用${applicationName}新建日誌";
+"Write daily log in ${applicationName}" = "用${applicationName}寫施工日誌";
+"New todo in ${applicationName}" = "用${applicationName}新建待辦";
+"Add site todo in ${applicationName}" = "用${applicationName}新增工地待辦";
+"Take watermark photo in ${applicationName}" = "用${applicationName}拍攝浮水印照片";
+"Open watermark camera in ${applicationName}" = "用${applicationName}開啟浮水印相機";
+"New quick note in ${applicationName}" = "用${applicationName}新建隨手記";
+"Open quick notes in ${applicationName}" = "用${applicationName}開啟隨手記";

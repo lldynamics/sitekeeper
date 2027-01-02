@@ -37,7 +37,7 @@ extension ReportBuilder {
         drawings: [ProjectDrawing],
         todos: [SiteTodo]
     ) -> [ProjectDrawingOpenIssueRow] {
-        let todosByID = Dictionary(uniqueKeysWithValues: todos.map { ($0.id, $0) })
+        let todosByID = Dictionary(todos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return projectPackageSortedDrawings(drawings).compactMap { drawing in
             let openTodos = drawing.linkedTodoIDs.compactMap { todosByID[$0] }.filter { !$0.isDone }
             let hasOpenDrawingStatus = drawing.issueStatus == .open
@@ -157,237 +157,37 @@ extension ReportBuilder {
         return ([header] + rows.map { tsv($0.fields) }).joined(separator: "\n")
     }
 
-    static func projectPreDeliveryInspectionRows(
-        project: Project,
-        financialRecords: [ProjectFinancialRecord],
-        documents: [ProjectDocument],
-        drawings: [ProjectDrawing],
-        todos: [SiteTodo],
-        logs: [DailyLog],
-        quickNotes: [QuickNote],
-        backupState: ProjectDeliveryPackageBackupState = .current()
-    ) -> [ProjectPreDeliveryInspectionRow] {
-        var rows: [ProjectPreDeliveryInspectionRow] = []
-
-        func pass(
-            _ key: String,
-            _ display: String,
-            detail: String,
-            action: String = ""
-        ) {
-            rows.append(ProjectPreDeliveryInspectionRow(
-                checkKey: key,
-                checkDisplay: display,
-                statusRaw: "passed",
-                statusDisplay: loc("通过"),
-                severity: "ok",
-                objectType: "project",
-                objectId: project.id.uuidString,
-                objectName: project.name,
-                owner: "",
-                dueDate: .empty,
-                fileName: "",
-                detail: detail,
-                recommendedAction: action
-            ))
-        }
-
-        let missingDrawingOriginals = projectPackageSortedDrawings(drawings)
-            .filter { !DrawingStorage.exists(fileName: $0.fileName) }
-        if missingDrawingOriginals.isEmpty {
-            pass(
-                "missing_drawing_original",
-                loc("缺图纸原件"),
-                detail: loc("图纸台账引用的本机原件均可找到。")
-            )
-        } else {
-            rows += missingDrawingOriginals.map { drawing in
-                ProjectPreDeliveryInspectionRow(
-                    checkKey: "missing_drawing_original",
-                    checkDisplay: loc("缺图纸原件"),
-                    statusRaw: "failed",
-                    statusDisplay: loc("未通过"),
-                    severity: "blocker",
-                    objectType: "drawing",
-                    objectId: drawing.id.uuidString,
-                    objectName: drawingDisplayName(drawing),
-                    owner: drawing.receiver,
-                    dueDate: drawing.issuedAt,
-                    fileName: drawing.fileName,
-                    detail: locFormat("图纸原件不存在，文件状态 %@。", drawing.fileAvailabilityStatus.displayName),
-                    recommendedAction: loc("恢复原件文件，或重新导入该图纸当前版后再导出交付包。")
-                )
-            }
-        }
-
-        let openTodos = todos
-            .filter { !$0.isDone }
-            .sorted { lhs, rhs in
-                if lhs.dueDate == rhs.dueDate {
-                    return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-                }
-                return lhs.dueDate < rhs.dueDate
-            }
-        if openTodos.isEmpty {
-            pass("open_todo", loc("未结待办"), detail: loc("没有未完成现场待办。"))
-        } else {
-            rows += openTodos.map { todo in
-                ProjectPreDeliveryInspectionRow(
-                    checkKey: "open_todo",
-                    checkDisplay: loc("未结待办"),
-                    statusRaw: "failed",
-                    statusDisplay: loc("未通过"),
-                    severity: todo.priority == .high ? "blocker" : "warning",
-                    objectType: "todo",
-                    objectId: todo.id.uuidString,
-                    objectName: todo.title,
-                    owner: todo.owner,
-                    dueDate: todo.dueDate,
-                    fileName: "",
-                    detail: locFormat("%@待办，类型 %@。%@", todo.priority.displayName, todo.issueType.displayName, todo.note),
-                    recommendedAction: loc("交付前关闭待办，或在交付说明中明确遗留责任和完成时间。")
-                )
-            }
-        }
-
-        let missingReceipts = projectPackageMissingReceiptRecords(
-            financialRecords: financialRecords,
-            documents: documents
-        )
-        if missingReceipts.isEmpty {
-            pass("missing_receipt", loc("缺票据"), detail: loc("需要留票的账目均已关联票据或资料。"))
-        } else {
-            rows += projectMissingReceiptInspectionRows(missingReceipts)
-        }
-
-        rows += projectRectificationOriginalInspectionRows(todos)
-
-        if backupState.isFresh {
-            pass(
-                "backup_freshness",
-                loc("未备份"),
-                detail: backupState.detail
-            )
-        } else {
-            rows.append(ProjectPreDeliveryInspectionRow(
-                checkKey: "backup_freshness",
-                checkDisplay: loc("未备份"),
-                statusRaw: "failed",
-                statusDisplay: loc("未通过"),
-                severity: "warning",
-                objectType: "project",
-                objectId: project.id.uuidString,
-                objectName: project.name,
-                owner: "",
-                dueDate: .empty,
-                fileName: "",
-                detail: backupState.detail,
-                recommendedAction: loc("导出最终交付包前先完成一次本地或 iCloud 备份。")
-            ))
-        }
-
-        let drawingGroupsWithoutCurrent = projectPackageDrawingGroupsWithoutCurrentVersion(drawings)
-        if drawingGroupsWithoutCurrent.isEmpty {
-            pass(
-                "missing_current_drawing_version",
-                loc("当前版缺失"),
-                detail: drawings.isEmpty ? loc("项目暂无图纸，已由缺图纸检查覆盖。") : loc("所有图纸组均已标记当前版。")
-            )
-        } else {
-            rows += drawingGroupsWithoutCurrent.map { groupName in
-                ProjectPreDeliveryInspectionRow(
-                    checkKey: "missing_current_drawing_version",
-                    checkDisplay: loc("当前版缺失"),
-                    statusRaw: "failed",
-                    statusDisplay: loc("未通过"),
-                    severity: "warning",
-                    objectType: "drawing_group",
-                    objectId: "",
-                    objectName: groupName,
-                    owner: "",
-                    dueDate: .empty,
-                    fileName: "",
-                    detail: loc("该图纸组存在版本记录，但没有任何一版标记为当前版。"),
-                    recommendedAction: loc("在图纸台账中确认最终版本，并标记为当前版。")
-                )
-            }
-        }
-
-        return rows
-    }
-
-    private static func projectMissingReceiptInspectionRows(
-        _ missingReceipts: [ProjectFinancialRecord]
-    ) -> [ProjectPreDeliveryInspectionRow] {
-        missingReceipts.map { record in
-            let name = [
-                Formatters.displayDateText(record.date),
-                record.direction.displayName,
-                record.category.displayName,
-                money(record.amount),
-                record.counterparty
-            ].filter { !$0.isEmpty }.joined(separator: " ")
-            return ProjectPreDeliveryInspectionRow(
-                checkKey: "missing_receipt",
-                checkDisplay: loc("缺票据"),
-                statusRaw: "failed",
-                statusDisplay: loc("未通过"),
-                severity: "warning",
-                objectType: "financial_record",
-                objectId: record.id.uuidString,
-                objectName: name,
-                owner: record.counterparty,
-                dueDate: record.dueDate,
-                fileName: "",
-                detail: locFormat("%@账目需要票据，但未关联票据/资料。", record.category.displayName),
-                recommendedAction: loc("补拍或导入票据原件，并关联到该账目。")
-            )
-        }
-    }
-
-    private static func projectRectificationOriginalInspectionRows(_ todos: [SiteTodo]) -> [ProjectPreDeliveryInspectionRow] {
-        let references = projectPackageSourceReferences(documents: [], drawings: [], logs: [], quickNotes: [], todos: todos)
-        return references.filter { !$0.exists }.map { reference in
-            ProjectPreDeliveryInspectionRow(
-                checkKey: "missing_rectification_original",
-                checkDisplay: loc("project.deliveryInspection.issue.missingFiles"),
-                statusRaw: "failed",
-                statusDisplay: loc("未通过"),
-                severity: "blocker",
-                objectType: "todo",
-                objectId: reference.issueDetails["todo_id"] ?? "",
-                objectName: reference.missingDescription,
-                owner: "",
-                dueDate: .empty,
-                fileName: reference.fileName,
-                detail: reference.missingDescription,
-                recommendedAction: loc("重新导入")
-            )
-        }
-    }
-
-    static func projectPackageMissingReceiptRecords(
-        financialRecords: [ProjectFinancialRecord],
-        documents: [ProjectDocument]
-    ) -> [ProjectFinancialRecord] {
-        financialRecords.filter { record in
-            guard record.requiresAttachment else { return false }
-            let linkedByRecord = !record.linkedDocumentIds.isEmpty
-            let linkedByDocument = documents.contains { $0.linkedFinancialRecordId == record.id }
-            return !(linkedByRecord || linkedByDocument)
-        }
-    }
-
     static func projectPackageMissingOriginalEntries(
         documents: [ProjectDocument],
         drawings: [ProjectDrawing],
         logs: [DailyLog],
         quickNotes: [QuickNote],
-        todos: [SiteTodo] = []
+        todos: [SiteTodo] = [], acceptanceRecords: [ProjectAcceptanceRecord] = []
     ) -> [String] {
         projectPackageSourceReferences(
-            documents: documents, drawings: drawings, logs: logs, quickNotes: quickNotes, todos: todos
+            documents: documents, drawings: drawings, logs: logs, quickNotes: quickNotes, todos: todos,
+            acceptanceRecords: acceptanceRecords
         ).filter { !$0.exists }.map(\.missingDescription)
+    }
+
+    static func appendAcceptancePhotos(
+        _ records: [ProjectAcceptanceRecord], to references: inout [ProjectPackageSourceReference],
+        uniqueArchivePath: (String) -> String
+    ) {
+        let label = loc("acceptance.section.basic")
+        for record in records {
+            let directory = "\(ProjectPackageSchema.photoDirectory)/acceptance/\(record.id.uuidString)"
+            for name in record.photoFileNames where !name.isEmpty {
+                references.append(ProjectPackageSourceReference(
+                    storage: .photo, sourceID: record.id, fileName: name,
+                    archivePath: uniqueArchivePath("\(directory)/\(name)"),
+                    missingDescription: locFormat("照片 %@ %@", label, record.title),
+                    checkProgress: locFormat("检查照片 %@ %@", label, record.title),
+                    writeProgress: locFormat("打包照片 %@ %@", label, record.title),
+                    issueDetails: ["asset_type": "acceptance_photo", "file_name": name, "acceptance_id": record.id.uuidString]
+                ))
+            }
+        }
     }
 
     static func projectPackageDrawingGroupsWithoutCurrentVersion(_ drawings: [ProjectDrawing]) -> [String] {

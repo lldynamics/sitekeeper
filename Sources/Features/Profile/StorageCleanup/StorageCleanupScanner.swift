@@ -1,10 +1,9 @@
 import Foundation
 import SwiftUI
 
-@MainActor
 enum StorageCleanupScanner {
     static func scan(
-        store: DataStore,
+        store: BackupSnapshot,
         cloudBackups: [CloudBackupFile],
         projectBackupEstimateByID: [UUID: Int],
         largeFileThresholdBytes: Int,
@@ -59,6 +58,7 @@ enum StorageCleanupScanner {
         )
     }
 
+    @MainActor
     static func cleanupPreview(
         store: DataStore,
         projectId: UUID,
@@ -141,14 +141,14 @@ enum StorageCleanupScanner {
     nonisolated static func estimateBackupBytes(for snapshot: BackupSnapshot) -> Int {
         let metadataBytes = (try? JSONEncoder().encode(snapshot).count) ?? 0
 
-        let photoNames = Set(
-            snapshot.dailyLogs.flatMap(\.allPhotoFileNames).filter { !$0.isEmpty }
-                + snapshot.siteTodos.compactMap(\.rectificationBeforePhotoFileName).filter { !$0.isEmpty }
-                + snapshot.siteTodos.compactMap(\.rectificationAfterPhotoFileName).filter { !$0.isEmpty }
-        )
+        let photoNames = PhotoStorage.referencedFileNames(
+            logs: snapshot.dailyLogs, todos: snapshot.siteTodos, projects: snapshot.projects
+        ).filter { !$0.isEmpty }
         let drawingNames = Set(snapshot.projectDrawings.map(\.fileName).filter { !$0.isEmpty })
         let documentNames = Set(snapshot.projectDocuments.map(\.fileName).filter { !$0.isEmpty })
-        let attachmentNames = Set(snapshot.quickNotes.flatMap { $0.attachments.map(\.fileName) }.filter { !$0.isEmpty })
+        let attachments = snapshot.quickNotes.flatMap(\.attachments)
+            + snapshot.constructionMethods.flatMap { $0.attachments + $0.tutorialAttachments }
+        let attachmentNames = Set(attachments.map(\.fileName).filter { !$0.isEmpty })
 
         let rawFilesBytes =
             sumFileBytes(fileNames: photoNames, size: PhotoStorage.fileSize(for:))

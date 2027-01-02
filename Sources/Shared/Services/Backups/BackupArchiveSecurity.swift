@@ -12,9 +12,13 @@ enum BackupArchiveSecurity {
     static func sha256Hex(of fileURL: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
+        return try sha256Hex(ofOpenedFile: handle)
+    }
 
+    static func sha256Hex(ofOpenedFile handle: FileHandle) throws -> String {
         var hasher = SHA256()
         while true {
+            try Task.checkCancellation()
             let chunk = try handle.read(upToCount: readChunkSize) ?? Data()
             guard !chunk.isEmpty else { break }
             hasher.update(data: chunk)
@@ -41,6 +45,26 @@ enum BackupArchiveSecurity {
             }
         }
         _ = try BackupArchiveService.validateArchive(at: fileURL)
+    }
+
+    static var protectedAtomicWriteOptions: Data.WritingOptions {
+        #if os(iOS)
+        return [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        return [.atomic]
+        #endif
+    }
+
+    static var protectedFileAttributes: [FileAttributeKey: Any]? {
+        #if os(iOS)
+        return [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        #else
+        return nil
+        #endif
+    }
+
+    static func writeProtectedAtomically(_ data: Data, to fileURL: URL) throws {
+        try data.write(to: fileURL, options: protectedAtomicWriteOptions)
     }
 
     @discardableResult
@@ -82,6 +106,7 @@ extension BackupArchiveService {
             fileURL: fileURL,
             limits: .backup,
             verifyAllEntries: true,
+            shouldCancel: { Task.isCancelled },
             onEntry: { entry, readData, _ in
                 switch entry.path {
                 case manifestPath:
@@ -97,7 +122,7 @@ extension BackupArchiveService {
         guard let manifestData else { throw BackupArchiveError.missingManifest }
         guard let metadataData else { throw BackupArchiveError.missingMetadata }
         let manifest = try decodeManifest(from: manifestData)
-        _ = try decodeJSONSnapshot(from: metadataData)
+        _ = try decodeJSONSnapshot(from: metadataData, manifest: manifest)
         return manifest
     }
 }

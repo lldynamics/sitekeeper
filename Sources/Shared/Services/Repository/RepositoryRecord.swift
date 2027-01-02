@@ -24,6 +24,9 @@ struct RepositoryRecord: Equatable, Sendable {
             throw RepositoryError.invalidRecord(collection.rawValue)
         }
         self.collection = collection
+        if collection == .projects || collection == .projectDrawings {
+            try CandidateFiles.validateChildren(object, path: collection.rawValue)
+        }
         id = uuid.uuidString
         if let value = object["projectId"] as? String {
             guard let uuid = UUID(uuidString: value) else { throw RepositoryError.invalidRecord("projectId") }
@@ -105,6 +108,9 @@ struct RepositoryRecord: Equatable, Sendable {
 }
 
 struct RepositoryLink: Hashable, Sendable {
+    // BusinessRecordOrigin remains meaningful after the source record has been deleted.
+    var isHistorical: Bool { field.hasPrefix("origin.") }
+
     let owner: RepositoryCollection
     let ownerID: String
     let field: String
@@ -136,12 +142,13 @@ enum RepositoryContract {
         var income = Decimal.zero
         var expense = Decimal.zero
         for (amount, direction) in amounts {
-            guard let amount, !amount.isEmpty else { continue }
-            guard let number = Decimal(string: amount, locale: Locale(identifier: "en_US_POSIX")), !number.isNaN else {
-                throw RepositoryError.invalidRecord("amount")
+            guard let amount, let number = RepositoryMoney.parse(amount),
+                  let direction = direction.flatMap(ProjectFinancialDirection.init(rawValue:)) else {
+                throw RepositoryError.invalidAmount
             }
-            if direction == ProjectFinancialDirection.income.rawValue { income += number }
-            if direction == ProjectFinancialDirection.expense.rawValue { expense += number }
+            let total = DecimalMath.add(direction == .income ? income : expense, number)
+            guard !total.isNaN else { throw RepositoryError.invalidAmount }
+            if direction == .income { income = total } else { expense = total }
         }
         return RepositorySummary(count: count, income: income, expense: expense)
     }

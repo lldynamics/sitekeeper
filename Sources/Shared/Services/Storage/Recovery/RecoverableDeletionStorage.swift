@@ -84,6 +84,7 @@ enum RecoverableDeletionStorage {
         try AttachmentStoragePath.validateFile(manifestURL)
         let data = try JSONEncoder().encode(manifest)
         try data.write(to: manifestURL, options: .atomic)
+        _ = BackupArchiveSecurity.applyDataProtection(to: manifestURL)
     }
 
     static func purgeExpiredItems<Item>(
@@ -116,6 +117,15 @@ enum RecoverableDeletionStorage {
         }
 
         return (remaining, purgedCount)
+    }
+
+    @MainActor
+    static func withAsyncRootURLForTesting<T>(
+        _ rootURL: URL, rootDirectoryName: String, perform body: @MainActor () async throws -> T
+    ) async rethrows -> T {
+        let previous = setRootOverride(rootURL, for: rootDirectoryName)
+        defer { restoreRootOverride(previous, for: rootDirectoryName) }
+        return try await body()
     }
 
     static func withRootURLForTesting<T>(

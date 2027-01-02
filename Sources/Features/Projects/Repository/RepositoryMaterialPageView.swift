@@ -7,8 +7,7 @@ struct RepositoryMaterialPageView: View {
     @State private var searchText = ""
     @State private var order = RepositoryOrder.newestFirst
     @State private var status: MaterialPurchaseStatus?
-    @State private var editor: MaterialEditorDestination?
-    @Environment(\.scenePhase) private var scenePhase
+    @State private var editor: RepositoryEditorDestination?
 
     init(session: RepositoryWorkspaceSession, projectID: UUID?) {
         self.session = session
@@ -37,7 +36,7 @@ struct RepositoryMaterialPageView: View {
             if let summary = page.materialSummary { RepositoryMaterialSummarySection(summary: summary) }
             Section {
                 ForEach(page.items, id: \.id) { item in
-                    Button { editor = MaterialEditorDestination(recordID: item.id) } label: {
+                    Button { editor = RepositoryEditorDestination(recordID: item.id) } label: {
                         RepositoryMaterialRow(item: item)
                     }
                     .buttonStyle(.plain)
@@ -50,23 +49,16 @@ struct RepositoryMaterialPageView: View {
         .safeAreaInset(edge: .bottom) { RepositoryPageNavigation(page: page) }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索材料、规格、品牌或供应商"))
         .toolbar {
-            Button(AppLocalization.string("新建材料")) { editor = MaterialEditorDestination(recordID: nil) }
+            Button(AppLocalization.string("新建材料")) { editor = RepositoryEditorDestination(recordID: nil) }
                 .accessibilityIdentifier("repository-material-create")
         }
         .sheet(item: $editor) { destination in
             RepositoryMaterialEditorView(session: session, projectID: projectID, id: destination.recordID)
         }
-        .task(id: query) { await page.reset(to: query) }
-        .onChange(of: session.changeID) { _, _ in Task { await page.reset(to: query) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await page.reset(to: query) } } }
-        .refreshable { await page.reset(to: query) }
-        .onDisappear { page.cancel() }
+        .repositoryPageRefresh(query: query, changeID: session.changeID, cancel: page.cancel) {
+            await page.reset(to: $0)
+        }
     }
-}
-
-private struct MaterialEditorDestination: Identifiable {
-    let id = UUID()
-    let recordID: UUID?
 }
 
 private struct RepositoryMaterialRow: View {
@@ -75,7 +67,7 @@ private struct RepositoryMaterialRow: View {
         if let fields = item.material {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).foregroundStyle(.primary).lineLimit(2)
-                Text([fields.quantity, fields.unit, "×", fields.unitPrice.isEmpty ? AppLocalization.string("未填单价") : fields.unitPrice].joined(separator: " "))
+                Text([fields.quantity, fields.unit, "×", fields.unitPrice.isEmpty ? AppLocalization.string("未填单价") : AppPrivacyMask.displayMoney(fields.unitPrice)].joined(separator: " "))
                     .font(.headline).monospacedDigit()
                 Text([fields.specification, fields.brand, fields.supplier, item.sortKey,
                       AppLocalization.string(String.LocalizationValue(fields.purchaseStatus.rawValue))].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -90,10 +82,10 @@ private struct RepositoryMaterialSummarySection: View {
     var body: some View {
         Section(AppLocalization.string("全部筛选结果的材料金额")) {
             LabeledContent(AppLocalization.string("材料条数"), value: String(summary.count))
-            LabeledContent(AppLocalization.string("材料总额"), value: summary.total.map(RepositoryMoney.display) ?? AppLocalization.string("金额待核对"))
+            LabeledContent(AppLocalization.string("材料总额"), value: summary.total.map(RepositoryMoney.displayAmount) ?? AppLocalization.string("金额待核对"))
                 .accessibilityIdentifier("repository-material-total")
             if summary.total == nil {
-                LabeledContent(AppLocalization.string("可计算部分金额"), value: summary.knownSubtotal.map(RepositoryMoney.display) ?? AppLocalization.string("金额待核对"))
+                LabeledContent(AppLocalization.string("可计算部分金额"), value: summary.knownSubtotal.map(RepositoryMoney.displayAmount) ?? AppLocalization.string("金额待核对"))
                 Text(String(format: AppLocalization.string("未填单价 %lld 条，数值待核对 %lld 条"), Int64(summary.unpricedCount), Int64(summary.invalidValueCount)))
             }
             if summary.hasPrecisionError {

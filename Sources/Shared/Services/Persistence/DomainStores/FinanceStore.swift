@@ -1,6 +1,12 @@
 import Foundation
 import Observation
 
+struct MaterialPriceHistoryPoint: Identifiable, Hashable {
+    let id: String
+    let date: BusinessDateValue
+    let price: MoneyValue
+}
+
 struct MaterialPriceSpikeDetail: Identifiable, Hashable {
     let id: String
     let projectId: UUID
@@ -13,6 +19,7 @@ struct MaterialPriceSpikeDetail: Identifiable, Hashable {
     let previousDate: BusinessDateValue
     let ratio: Decimal
     let isIgnored: Bool
+    var priceHistory: [MaterialPriceHistoryPoint] = []
 }
 
 @MainActor
@@ -20,9 +27,11 @@ struct MaterialPriceSpikeDetail: Identifiable, Hashable {
 final class FinanceStore {
     var dashboardCollectionVersions: [String: UInt64] { mutationSink.versions }
     @ObservationIgnored private let mutationSink: DomainStoreMutationSink
+    @ObservationIgnored private var editingSingleMaterial = false
     private(set) var materialItems: [MaterialItem] = [] {
         didSet {
             mutationSink.didMutate("materialItems")
+            guard !editingSingleMaterial else { return }
             materialItemsByProjectID = Self.groupedByProjectID(materialItems) { $0.projectId }
             rebuildMaterialPriceSpikeIndex()
         }
@@ -123,7 +132,9 @@ final class FinanceStore {
         UserPreferencesStore.shared.set(rawValue, for: UserPreferenceKeys.materialPriceSpikeIgnoredKeys)
         rebuildMaterialPriceSpikeIndex()
     }
+}
 
+extension FinanceStore {
     private static func groupedByProjectID<Value>(
         _ values: [Value],
         projectID: (Value) -> UUID?
@@ -202,18 +213,24 @@ final class FinanceStore {
 
         for (materialKey, groupItems) in keyedGroups {
             let detailKey = materialPriceSpikeDetailKey(projectId: projectId, materialKey: materialKey)
-            let records = groupItems.sorted { lhs, rhs in
-                compareMaterialPurchaseDate(lhs.arrivalDate, rhs.arrivalDate) == .orderedDescending
+            // Later offsets win date ties, matching the original descending sort.
+            var newest: (Date, MaterialItem)?
+            var previousPurchase: (Date, MaterialItem)?
+            for item in groupItems {
+                guard let date = Formatters.parseDateOrDateTime(item.arrivalDate) else { continue }
+                if newest.map({ date >= $0.0 }) ?? true {
+                    previousPurchase = newest
+                    newest = (date, item)
+                } else if previousPurchase.map({ date >= $0.0 }) ?? true {
+                    previousPurchase = (date, item)
+                }
             }
-            guard records.count >= 2 else { continue }
-
-            let latestRecord = records[0]
-            let previousRecord = records[1]
+            guard let latestRecord = newest?.1, let previousRecord = previousPurchase?.1 else { continue }
             let latest = latestRecord.unitPrice
             let previous = previousRecord.unitPrice
             guard previous > 0 else { continue }
             let ratio = (latest - previous) / previous
-            guard ratio >= Decimal(threshold) else { continue }
+            guard threshold.isFinite, ratio >= Decimal(Int((min(1, max(0, threshold)) * 100).rounded())) / 100 else { continue }
 
             let latestName = latestRecord.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let previousName = previousRecord.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -234,12 +251,32 @@ final class FinanceStore {
                     latestDate: latestRecord.arrivalDate,
                     previousDate: previousRecord.arrivalDate,
                     ratio: ratio,
-                    isIgnored: ignoredDetailKeys.contains(detailKey)
+                    isIgnored: ignoredDetailKeys.contains(detailKey),
+                    priceHistory: materialPriceHistory(groupItems)
                 )
             )
         }
 
         return details.sorted(by: compareMaterialPriceSpikeDetails)
+    }
+
+    private static func materialPriceHistory(_ groupItems: [MaterialItem]) -> [MaterialPriceHistoryPoint] {
+        let datedItems: [(date: Date, offset: Int, item: MaterialItem)] = groupItems.enumerated().compactMap { offset, item in
+            guard let parsedDate = Formatters.parseDateOrDateTime(item.arrivalDate) else { return nil }
+            return (date: parsedDate, offset: offset, item: item)
+        }
+        return datedItems
+            .sorted { lhs, rhs in
+                if lhs.date != rhs.date { return lhs.date < rhs.date }
+                return lhs.offset < rhs.offset
+            }
+            .map { entry in
+                MaterialPriceHistoryPoint(
+                    id: "\(entry.item.id.uuidString)-\(entry.offset)",
+                    date: entry.item.arrivalDate,
+                    price: entry.item.unitPrice
+                )
+            }
     }
 
     private static func compareMaterialPriceSpikeDetails(
@@ -261,7 +298,8 @@ final class FinanceStore {
     }
 
     private static func clampedMaterialPriceSpikeThreshold(_ value: Double) -> Double {
-        min(max(value, 0.01), 1.0)
+        guard value.isFinite else { return 0.10 }
+        return (min(max(value, 0.01), 1.0) * 100).rounded() / 100
     }
 
     private static func loadMaterialPriceSpikeThreshold() -> Double {
@@ -286,19 +324,60 @@ final class FinanceStore {
     }
 
     private static func materialPriceKey(for item: MaterialItem) -> String {
-        [
-            item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            item.specification.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            item.unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        ]
-            .joined(separator: "|")
+        MaterialIdentity.key(
+            name: item.name,
+            specification: item.specification,
+            unit: item.unit
+        )
     }
 
-    private static func compareMaterialPurchaseDate(_ lhs: BusinessDateValue, _ rhs: BusinessDateValue) -> ComparisonResult {
-        let leftDate = Formatters.parseDateOrDateTime(lhs) ?? .distantPast
-        let rightDate = Formatters.parseDateOrDateTime(rhs) ?? .distantPast
-        if leftDate == rightDate { return .orderedSame }
-        return leftDate > rightDate ? .orderedDescending : .orderedAscending
+    func appendMaterialItem(_ item: MaterialItem) {
+        editingSingleMaterial = true
+        materialItems.append(item)
+        editingSingleMaterial = false
+        guard let id = item.projectId else { return }
+        materialItemsByProjectID[id, default: []].append(item)
+        refreshPriceGroups(project: id, keys: [Self.materialPriceKey(for: item)])
+    }
+
+    func updateMaterialItem(_ item: MaterialItem) -> Bool {
+        guard let index = materialItems.firstIndex(where: { $0.id == item.id }) else { return false }
+        let old = materialItems[index]
+        editingSingleMaterial = true
+        materialItems[index] = item
+        editingSingleMaterial = false
+
+        for id in Set([old.projectId, item.projectId].compactMap({ $0 })) {
+            if old.projectId == item.projectId,
+               let position = materialItemsByProjectID[id]?.firstIndex(where: { $0.id == item.id }) {
+                materialItemsByProjectID[id]?[position] = item
+            } else {
+                // Reassignment must keep the global order for equal-date purchases.
+                let rows = materialItems.filter { $0.projectId == id }
+                materialItemsByProjectID[id] = rows.isEmpty ? nil : rows
+            }
+            var keys = Set<String>()
+            if old.projectId == id { keys.insert(Self.materialPriceKey(for: old)) }
+            if item.projectId == id { keys.insert(Self.materialPriceKey(for: item)) }
+            refreshPriceGroups(project: id, keys: keys)
+        }
+        return true
+    }
+
+    private func refreshPriceGroups(project id: UUID, keys: Set<String>) {
+        let rows = materialItemsByProjectID[id] ?? []
+        let changed = rows.filter { keys.contains(Self.materialPriceKey(for: $0)) }
+        let removed = Set(keys.map { Self.materialPriceSpikeDetailKey(projectId: id, materialKey: $0) })
+        var details = (materialPriceSpikeDetailsByProjectID[id] ?? []).filter { !removed.contains($0.id) }
+        details += Self.materialPriceSpikeDetails(
+            in: changed, projectId: id, ignoredDetailKeys: ignoredMaterialPriceSpikeKeys,
+            threshold: materialPriceSpikeThreshold
+        )
+        details.sort(by: Self.compareMaterialPriceSpikeDetails)
+        let count = details.reduce(0) { $0 + ($1.isIgnored ? 0 : 1) }
+        totalMaterialPriceSpikeCount += count - (materialPriceSpikeCountByProjectID[id] ?? 0)
+        materialPriceSpikeCountByProjectID[id] = count > 0 ? count : nil
+        materialPriceSpikeDetailsByProjectID[id] = details.isEmpty ? nil : details
     }
 
     func setMaterialItems(_ value: [MaterialItem]) { materialItems = value }

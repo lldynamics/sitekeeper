@@ -13,13 +13,59 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--output", type=Path)
+parser.add_argument("--prepare-only", type=Path, help=argparse.SUPPRESS)
 parser.add_argument("--no-nested-sandbox", action="store_true",
                     help="For managed environments that already sandbox the process and reject sandbox-exec nesting")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-dest = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix="sitekeeper-practical-"))
-if args.output:
-    dest.mkdir(parents=True, exist_ok=False)
+
+
+def coordinated(tool, command):
+    # Use this host's shared slots when available, keeping the harness portable.
+    coordinator = Path.home() / ".codex/bin" / tool
+    return [str(coordinator), "--", *command] if coordinator.is_file() else command
+
+
+def validate(dest):
+    # Release the copy slot before requesting build capacity. The child prepares
+    # only the portable sources, tests and manifest in this fresh directory.
+    prepare = [sys.executable, "-B", str(Path(__file__).resolve()), "--prepare-only", str(dest)]
+    subprocess.run(coordinated("copy-session.py", prepare), check=True)
+    tests = dest / "Tests/CoreTests"
+    expected = sum(len(re.findall(r"@Test\s+func\s+", p.read_text())) for p in tests.glob("*.swift"))
+    environment = os.environ.copy()
+    environment["CLANG_MODULE_CACHE_PATH"] = str(dest / "module-cache")
+    environment["SWIFT_MODULECACHE_PATH"] = str(dest / "module-cache")
+    command = ["swift", "test", "--package-path", str(dest), "--cache-path", str(dest / "cache"),
+               "--config-path", str(dest / "config"), "--security-path", str(dest / "security")]
+    if args.no_nested_sandbox:
+        command.append("--disable-sandbox")
+    with (dest / "test.log").open("w") as out:
+        result = subprocess.run(coordinated("build-session.py", command),
+                                cwd=dest, env=environment, stdout=out, stderr=subprocess.STDOUT)
+    log = (dest / "test.log").read_text()
+    match = re.search(r"Test run with (\d+) tests? in .* passed", log)
+    passed = int(match.group(1)) if match else 0
+    summary = {"expected": expected, "passed": passed, "exit_code": result.returncode,
+        "success": result.returncode == 0 and passed == expected and expected > 0,
+        "scope": "Synthetic Foundation models, core report text, backup Codable and injected in-memory store; no device, live data, UIKit or PDF rendering."}
+    (dest / "summary.json").write_text(json.dumps(summary, indent=2))
+    print(json.dumps(summary))
+    print("Evidence:", dest)
+    if not summary["success"]:
+        print(log[-14000:])
+    return 0 if summary["success"] else 1
+
+
+if not args.prepare_only:
+    dest = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix="sitekeeper-practical-"))
+    if args.output:
+        dest.mkdir(parents=True, exist_ok=False)
+    sys.exit(validate(dest))
+
+dest = args.prepare_only.resolve()
+if args.output or not dest.is_dir() or any(dest.iterdir()):
+    parser.error("Preparation requires an empty output directory")
 src = dest / "Sources/sitekeeper"
 tests = dest / "Tests/CoreTests"
 src.mkdir(parents=True)
@@ -43,7 +89,7 @@ for path in sorted((root / "Sources/Shared/Models").rglob("*.swift")):
     save_source(path, data, data != path.read_bytes())
 for name in ["DecimalFieldStorage.swift", "DecimalValueObjects.swift", "ExactDecimalCoefficient.swift",
              "NumericInputSupport.swift", "DataValueParser.swift", "CodableEnumFallbacks.swift",
-             "BusinessDateValue.swift", "Formatters.swift", "AppPolicyAndBrand.swift"]:
+             "BusinessDateValue.swift", "Formatters.swift", "Formatters+CurrencySpellout.swift", "AppPolicyAndBrand.swift"]:
     path = root / "Sources/Shared/Helpers" / name
     data = path.read_bytes()
     if name == "AppPolicyAndBrand.swift":
@@ -60,7 +106,6 @@ for relative in [
     "Sources/Shared/Services/Reporting/ReportBuilder+ChangeOrder.swift",
     "Sources/Shared/Services/Backups/BackupSnapshot.swift",
     "Sources/Shared/Services/Backups/Cloud/CloudBackupPolicy.swift",
-    "Sources/Features/Projects/Drafts/SiteTodoFormDraft.swift",
 ]:
     path = root / relative
     if path.name == "CloudBackupPolicy.swift":
@@ -75,6 +120,10 @@ cloud_text = cloud_path.read_text()
 save_source(cloud_path, ("import Foundation\n" + cloud_text[cloud_text.index("extension BackupSnapshot {"):]).encode(), True)
 
 blocks = []
+from backup_host_support import include_display_models, include_archive_error, include_cad_models
+include_display_models(root, manifest, blocks)
+include_cad_models(root, manifest, blocks)
+include_archive_error(root, manifest, blocks)
 for name, token in [("Photos/PhotoStorage.swift", "struct PhotoBackupFile:"),
                     ("Drawings/DrawingStorage.swift", "struct DrawingBackupFile:"),
                     ("Documents/ProjectDocumentStorage.swift", "struct ProjectDocumentBackupFile:"),
@@ -97,16 +146,21 @@ def function(text, token):
     raise ValueError(token)
 
 photo_path = root / "Sources/Shared/Services/Storage/Photos/PhotoStorage.swift"
-save_source(photo_path, ("import Foundation\n" + function(photo_path.read_text(), "extension DailyLog {") + "\n").encode(), True)
+save_source(photo_path, ("import CryptoKit\nimport Foundation\n" + function(photo_path.read_text(), "extension DailyLog {") + "\n").encode(), True)
 subtitle_path = root / "Sources/Features/Dashboard/DashboardCardViews.swift"
 save_source(subtitle_path, ("import Foundation\n" + function(subtitle_path.read_text(), "enum DashboardSubtitleBuilder {") + "\n").encode(), True)
 
 report_path = root / "Sources/Shared/Services/Reporting/ReportBuilder+FieldReports.swift"
 report = report_path.read_text()
 pure_functions = [function(report, token) for token in [
-    "static func fieldReportLines(", "static func customerStatementLines(",
+    "static func fieldReportContentLines(", "static func fieldReportLines(", "static func customerStatementLines(",
     "static func fieldReportMoney(", "static func fieldReportDate(", "private static func appendFieldText("]]
 save_source(report_path, ("import Foundation\nextension ReportBuilder {\n" + "\n".join(pure_functions) + "\n}\n").encode(), True)
+# The portable target uses the draft value and its real fingerprint. The
+# BusinessDraftStore extension in the same file needs the native disk store.
+todo_path = root / "Sources/Features/Projects/Drafts/SiteTodoFormDraft.swift"
+todo_value = function(todo_path.read_text(), "struct SiteTodoFormDraft:")
+save_source(todo_path, ("import Foundation\n" + todo_value + "\n").encode(), True)
 draft_path = root / "Sources/Shared/Services/Drafts/BusinessDraftStore.swift"
 fingerprint = function(draft_path.read_text(), "static func fingerprint<")
 save_source(draft_path, ("import Foundation\nenum BusinessDraftStore {\n" + fingerprint + "\n}\n").encode(), True)
@@ -114,8 +168,8 @@ save_source(draft_path, ("import Foundation\nenum BusinessDraftStore {\n" + fing
 (src / "PortableBoundary.swift").write_text("import Foundation\n" + "\n".join(blocks) + '''
 // Only localization and amount-display adapters replace iOS dependencies.
 enum AppLocalization {
-    static func string(_ key: String.LocalizationValue) -> String {
-        let raw = String(localized: key)
+    static func string(_ key: String.LocalizationValue, language: AppLanguage? = nil) -> String {
+        let raw = String(localized: key, locale: language?.preferredLocale ?? .current)
         return Bundle.module.localizedString(forKey: raw, value: raw, table: nil)
     }
 }
@@ -143,8 +197,33 @@ names = ["civilDayRangeUsesLocalBoundariesAndRejectsUnknownDates", "fieldReportS
          "historicalManualPaidNeverBecomesPeriodIncomeAndOnlyIncomePlansAreExported", "legacySinglePhotoSelectionKeepsStableIdentity"]
 prefix = text[text.index("    private let zone"):text.index("    private func pdfText")]
 cases = ["    @Test " + function(text, "func " + name + "(") for name in names]
-(tests / "PracticalPortableReportTests.swift").write_text("import Foundation\nimport Testing\n@testable import sitekeeper\n@MainActor struct PracticalPortableReportTests {\n" + prefix + "\n".join(cases) + "\n}\n")
+cases.append(r'''
+    @Test func reportBodyScopesCaptionsToIncludedLogsAndKeepsTheTextOnlyExportSeparate() {
+        let project = Project(name: "SITE", location: "")
+        let own = DailyLog(date: date("2026-10-02"), weather: "", content: "ONSITE", workers: 1,
+                           photos: [LogPhoto(fileName: "onsite.jpg", note: "PHOTO_NOTE")], projectId: project.id)
+        let late = DailyLog(date: date("2026-10-08"), weather: "", content: "LATE_LOG", workers: 1, projectId: project.id)
+        let other = DailyLog(date: own.date, weather: "", content: "OTHER_LOG", workers: 1, projectId: UUID())
+        let report = ProjectFieldReport(project: project, period: period(), logs: [own, late, other], todos: [], tasks: [])
+        let captions = [own.id: ["PHOTO_NOTE"], late.id: ["LATE_NOTE"], other.id: ["OTHER_NOTE"]]
+        let body = ReportBuilder.fieldReportContentLines(report, title: "DAILY", photoCaptions: captions)
+        let plain = ReportBuilder.fieldReportLines(report, title: "DAILY", selectedPhotoIDs: Set(report.photos.map(\.id)))
+        #expect(body.filter { $0 == "PHOTO_NOTE" }.count == 1)
+        #expect(!plain.joined(separator: "\n").contains("PHOTO_NOTE"))
+        for lines in [body, plain] {
+            let output = lines.joined(separator: "\n")
+            #expect(output.contains("ONSITE"))
+            for hidden in ["OTHER_LOG", "OTHER_NOTE", "LATE_LOG", "LATE_NOTE", "onsite.jpg"] {
+                #expect(!output.contains(hidden))
+            }
+        }
+    }
+''')
+report_tests = tests / "PracticalPortableReportTests.swift"
+report_tests.write_text("import Foundation\nimport Testing\n@testable import sitekeeper\n@MainActor struct PracticalPortableReportTests {\n" + prefix + "\n".join(cases) + "\n}\n")
 manifest[str(path.relative_to(root))] = {"source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "selected_core_cases": names,
+    "compiled_sha256": hashlib.sha256(report_tests.read_bytes()).hexdigest(),
+    "host_only_cases": re.findall(r"@Test\s+func\s+(\w+)", cases[-1]),
     "excluded": ["PDF rendering and PDF text extraction; photo file I/O"]}
 (dest / "Package.swift").write_text('''// swift-tools-version: 6.0
 import PackageDescription
@@ -154,26 +233,3 @@ let package = Package(name: "PracticalWorkflowValidation", defaultLocalization: 
 ], swiftLanguageModes: [.v5])
 ''')
 (dest / "source-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
-expected = sum(len(re.findall(r"@Test\s+func\s+", p.read_text())) for p in tests.glob("*.swift"))
-with (dest / "test.log").open("w") as out:
-    environment = os.environ.copy()
-    environment["CLANG_MODULE_CACHE_PATH"] = str(dest / "module-cache")
-    environment["SWIFT_MODULECACHE_PATH"] = str(dest / "module-cache")
-    command = ["swift", "test", "--package-path", str(dest), "--cache-path", str(dest / "cache"),
-               "--config-path", str(dest / "config"), "--security-path", str(dest / "security")]
-    if args.no_nested_sandbox:
-        command.append("--disable-sandbox")
-    result = subprocess.run(command,
-                            cwd=dest, env=environment, stdout=out, stderr=subprocess.STDOUT)
-log = (dest / "test.log").read_text()
-match = re.search(r"Test run with (\d+) tests? in .* passed", log)
-passed = int(match.group(1)) if match else 0
-summary = {"expected": expected, "passed": passed, "exit_code": result.returncode,
-    "success": result.returncode == 0 and passed == expected and expected > 0,
-    "scope": "Synthetic Foundation models, core report text, backup Codable and injected in-memory store; no device, live data, UIKit or PDF rendering."}
-(dest / "summary.json").write_text(json.dumps(summary, indent=2))
-print(json.dumps(summary))
-print("Evidence:", dest)
-if result.returncode:
-    print(log[-14000:])
-sys.exit(0 if summary["success"] else 1)

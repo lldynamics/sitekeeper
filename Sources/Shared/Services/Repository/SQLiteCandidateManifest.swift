@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 struct SQLiteCandidateManifest: Codable, Sendable {
     enum Phase: String, Codable, Sendable { case preserving, preserved, importing, verified, ready, failed, rolledBack }
@@ -47,9 +48,72 @@ enum CandidateFiles {
     }
 
     static func readRegularFile(_ url: URL) throws -> Data {
-        let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
-        guard values.isSymbolicLink != true, values.isRegularFile == true else { throw RepositoryError.invalidRecord(url.lastPathComponent) }
-        return try Data(contentsOf: url)
+        try withRegularFile(url) { handle, size in
+            let data = try handle.readToEnd() ?? Data()
+            guard data.count == size else { throw RepositoryError.sourceChanged }
+            return data
+        }
+    }
+
+    /// Bind the bytes and metadata to one open inode. A fresh lstat also detects
+    /// replacement of the original pathname while the descriptor was being read.
+    private static func withRegularFile<T>(_ url: URL, read: (FileHandle, Int) throws -> T) throws -> T {
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard descriptor >= 0 else { throw RepositoryError.invalidRecord(url.lastPathComponent) }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var before = stat()
+        guard fstat(descriptor, &before) == 0, before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              let size = Int(exactly: before.st_size), size >= 0 else {
+            throw RepositoryError.invalidRecord(url.lastPathComponent)
+        }
+        let result = try read(handle, size)
+        var after = stat()
+        guard lstat(url.path, &after) == 0, before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+              before.st_size == after.st_size,
+              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec else {
+            throw RepositoryError.sourceChanged
+        }
+        return result
+    }
+
+    static func freshValues(_ url: URL, keys: Set<URLResourceKey>) throws -> URLResourceValues {
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        return try fresh.resourceValues(forKeys: keys)
+    }
+
+    static func manifest(in directory: URL) throws -> SQLiteCandidateManifest {
+        for url in [directory.deletingLastPathComponent(), directory] {
+            let values = try freshValues(url, keys: [.isSymbolicLinkKey, .isDirectoryKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else { throw RepositoryError.invalidCandidate }
+        }
+        let data = try readRegularFile(directory.appendingPathComponent("candidate.json"))
+        let manifest = try JSONDecoder().decode(SQLiteCandidateManifest.self, from: data)
+        guard manifest.version == 1, manifest.id == UUID(uuidString: directory.lastPathComponent) else {
+            throw RepositoryError.invalidCandidate
+        }
+        return manifest
+    }
+
+    private static func asset(_ reference: RepositoryAttachment, at url: URL) throws -> SQLiteCandidateAsset {
+        try withRegularFile(url) { handle, size in
+            var hasher = SHA256()
+            var remaining = size
+            while remaining > 0 {
+                try Task.checkCancellation()
+                guard let bytes = try handle.read(upToCount: min(1_048_576, remaining)), !bytes.isEmpty else {
+                    throw RepositoryError.sourceChanged
+                }
+                remaining -= bytes.count
+                hasher.update(data: bytes)
+            }
+            let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            return SQLiteCandidateAsset(family: reference.family, fileName: reference.fileName, byteCount: size, sha256: digest)
+        }
     }
 
     static func auditData(for source: URL) throws -> Data? {
@@ -72,17 +136,10 @@ enum CandidateFiles {
                 guard seen.insert(key).inserted else { continue }
                 guard let root = directories[reference.family] else { throw RepositoryError.missingAssetRoot(reference.family.rawValue) }
                 let url = root.appendingPathComponent(reference.fileName)
-                let before = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
-                guard before.isRegularFile == true, before.isSymbolicLink != true, let size = before.fileSize else {
+                guard try freshValues(root, keys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
                     throw RepositoryError.invalidRecord(reference.fileName)
                 }
-                // Stream large photos/PDFs instead of allocating one Data per attachment.
-                let digest = try BackupArchiveSecurity.sha256Hex(of: url)
-                let after = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                guard before.fileSize == after.fileSize, before.contentModificationDate == after.contentModificationDate else {
-                    throw RepositoryError.sourceChanged
-                }
-                result.append(SQLiteCandidateAsset(family: reference.family, fileName: reference.fileName, byteCount: size, sha256: digest))
+                result.append(try asset(reference, at: url))
             }
         }
         return result.sorted { ($0.family.rawValue, $0.fileName) < ($1.family.rawValue, $1.fileName) }
@@ -97,14 +154,32 @@ enum CandidateFiles {
             for object in objects {
                 guard let raw = object["id"] as? String, let id = UUID(uuidString: raw) else { throw RepositoryError.invalidRecord(collection.rawValue + "/id") }
                 guard ids.insert(id).inserted else { throw RepositoryError.duplicateID(collection.rawValue + "/" + raw) }
-                for field in ["photos", "attachments", "tutorialAttachments"] {
-                    var nestedIDs = Set<UUID>()
-                    for nested in object[field] as? [[String: Any]] ?? [] {
-                        guard let raw = nested["id"] as? String, let nestedID = UUID(uuidString: raw), nestedIDs.insert(nestedID).inserted else {
-                            throw RepositoryError.invalidRecord(collection.rawValue + "/" + field + "/id")
-                        }
-                    }
+                try validateChildren(object, path: collection.rawValue)
+            }
+        }
+    }
+
+    static func validateChildren(_ object: [String: Any], path: String) throws {
+        let fields = ["photos", "attachments", "tutorialAttachments", "paymentPlans", "installments",
+                      "changeOrders", "statusHistory", "items", "markups", "records", "acceptanceRecords",
+                      "measurements", "strokes", "issuePins"]
+        for field in fields {
+            guard let children = object[field] as? [[String: Any]] else { continue }
+            var ids = Set<UUID>()
+            for child in children {
+                guard let raw = child["id"] as? String, let id = UUID(uuidString: raw), ids.insert(id).inserted else {
+                    throw RepositoryError.invalidRecord(path + "/" + field + "/id")
                 }
+                try validateChildren(child, path: path + "/" + field)
+            }
+        }
+        if let review = object["review"] as? [String: Any], let history = review["history"], !(history is NSNull) {
+            guard let rows = history as? [[String: Any]] else { throw RepositoryError.invalidRecord(path + "/review/history") }
+            try validateChildren(["records": rows], path: path + "/review/history")
+        }
+        for key in ["cadWorkspace", "pdfWorkspace"] {
+            if let workspace = object[key] as? [String: Any] {
+                try validateChildren(workspace, path: path + "/" + key)
             }
         }
     }

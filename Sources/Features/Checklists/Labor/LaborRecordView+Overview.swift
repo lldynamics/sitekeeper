@@ -40,29 +40,11 @@ extension LaborRecordView {
         return text
     }
 
-    var totalWorkdays: QuantityValue {
-        filtered
-            .filter { $0.workloadUnit == .workday }
-            .reduce(.zero) { $0 + $1.totalWorkload }
-    }
-
-    var totalHours: QuantityValue {
-        filtered
-            .filter { $0.workloadUnit == .hour }
-            .reduce(.zero) { $0 + $1.totalWorkload }
-    }
-
-    var unconfirmedUnitCount: Int {
-        baseFiltered.filter { $0.workloadUnit == .legacyUnspecified }.count
-    }
-
-    var totalCost: MoneyValue {
-        filtered.reduce(MoneyValue.zero) { $0 + ReportBuilder.laborLineTotal($1) }
-    }
-
-    var unsettledCost: MoneyValue {
-        filtered.filter { !$0.isSettled }.reduce(MoneyValue.zero) { $0 + ReportBuilder.laborLineTotal($1) }
-    }
+    var totalWorkdays: QuantityValue { LaborSettlementTotals(filtered).workdays }
+    var totalHours: QuantityValue { LaborSettlementTotals(filtered).hours }
+    var unconfirmedUnitCount: Int { baseFiltered.filter { $0.workloadUnit == .legacyUnspecified }.count }
+    var totalCost: MoneyValue { LaborSettlementScope.total(filtered) }
+    var unsettledCost: MoneyValue { LaborSettlementScope.netTotal(filtered.filter { !$0.isSettled }) }
 
     var settlementChipBinding: Binding<LaborSettlementChip> {
         Binding(
@@ -72,136 +54,119 @@ extension LaborRecordView {
     }
 
     var body: some View {
-        List {
+        let baseRecords = baseFiltered
+        let visibleRecords = baseRecords.filter { unitFilter.matches($0) }
+        let totals = LaborSettlementTotals(visibleRecords)
+        let unconfirmedCount = baseRecords.reduce(0) { $0 + ($1.workloadUnit == .legacyUnspecified ? 1 : 0) }
+        return List {
             Section(AppLocalization.string("范围")) {
-                ProjectContextStrip(
-                    title: AppLocalization.string("当前工程"),
-                    projects: store.projects,
-                    selectedProjectId: $projectFilter,
-                    emptyText: AppLocalization.string("全部项目")
-                )
-                FilterChipBar(
-                    options: LaborSettlementChip.allCases,
-                    selection: settlementChipBinding,
-                    title: { $0.title }
-                )
-                FilterChipBar(
-                    options: LaborUnitFilterChip.allCases,
-                    selection: $unitFilter,
-                    title: { $0.title }
-                )
-                .accessibilityIdentifier("labor-unit-filter")
+                ProjectContextStrip(title: AppLocalization.string("当前工程"), projects: store.projects, selectedProjectId: $projectFilter, emptyText: AppLocalization.string("全部项目"))
+                FilterChipBar(options: LaborSettlementChip.allCases, selection: settlementChipBinding, title: { $0.title })
+                FilterChipBar(options: LaborUnitFilterChip.allCases, selection: $unitFilter, title: { $0.title })
+                    .accessibilityIdentifier("labor-unit-filter")
+                Button { showAttendanceMatrix = true } label: {
+                    Label(AppLocalization.string("labor.attendance.open"), systemImage: "calendar.day.timeline.leading")
+                }
+                .accessibilityIdentifier("labor-attendance-matrix-button")
             }
 
-            if unitFilter == .needsConfirmation, !filtered.isEmpty {
+            if unitFilter == .needsConfirmation, !visibleRecords.isEmpty {
                 Section(AppLocalization.string("批量确认计量单位")) {
                     Text(AppLocalization.string("仅更新当前筛选出的待确认记录；数值与金额保持不变。请选择这些历史记录原本使用的单位。"))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button(AppLocalization.string("批量确认为工时")) {
-                        requestBulkUnitConfirmation(.hour)
-                    }
-                    .accessibilityIdentifier("labor-bulk-confirm-hour")
-                    Button(AppLocalization.string("批量确认为工天")) {
-                        requestBulkUnitConfirmation(.workday)
-                    }
-                    .accessibilityIdentifier("labor-bulk-confirm-workday")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button(AppLocalization.string("批量确认为工时")) { requestBulkUnitConfirmation(.hour) }
+                        .accessibilityIdentifier("labor-bulk-confirm-hour")
+                    Button(AppLocalization.string("批量确认为工天")) { requestBulkUnitConfirmation(.workday) }
+                        .accessibilityIdentifier("labor-bulk-confirm-workday")
                 }
             }
 
-            if filtered.isEmpty {
+            if visibleRecords.isEmpty {
                 Section(AppLocalization.string("人工记录")) {
-                    ContentUnavailableView(AppLocalization.string("暂无人工记录"), systemImage: "person.2", description: Text(AppLocalization.string("添加人工后可按工程统计工时与成本。")))
-                    Button {
-                        showAdd = true
-                    } label: {
-                        Label(AppLocalization.string("添加人工记录"), systemImage: "plus.circle.fill")
+                    ContentUnavailableView {
+                        Label(AppLocalization.string("暂无人工记录"), systemImage: "person.2")
+                    } description: {
+                        Text(AppLocalization.string("添加人工后可按工程统计工时与成本。"))
+                    } actions: {
+                        Button(action: openNewLaborRecord) {
+                            Label(AppLocalization.string("添加人工记录"), systemImage: "plus.circle.fill")
+                        }
+                        .buttonStyle(.appProminent())
                     }
-                    .buttonStyle(.appProminent())
                 }
             } else {
-                Section(String(format: AppLocalization.string("人工记录 (%d)"), filtered.count)) {
-                    ForEach(filtered) { r in
-                        Button {
-                            editingRecord = r
-                        } label: {
-                            laborRow(r)
-                        }
-                        .buttonStyle(.plain)
+                Section(String(format: AppLocalization.string("人工记录 (%lld)"), Int64(visibleRecords.count))) {
+                    ForEach(visibleRecords) { r in
+                        Button { editingRecord = r } label: { laborRow(r) }.buttonStyle(.plain)
                     }
-                    .onDelete { idx in
-                        let ids = idx.map { filtered[$0].id }
-                        deleteLaborRecordsWithUndo(ids: ids)
-                    }
+                    .onDelete { idx in deleteLaborRecordsWithUndo(ids: idx.map { visibleRecords[$0].id }) }
                 }
             }
 
-            if !filtered.isEmpty {
+            if !visibleRecords.isEmpty {
                 Section {
                     VStack(spacing: 4) {
                         HStack {
-                            Text(AppLocalization.string("记录数"))
-                                .foregroundStyle(.secondary)
+                            Text(AppLocalization.string("记录数")).foregroundStyle(.secondary)
                             Spacer()
-                            Text(String(format: AppLocalization.string("%d 条"), filtered.count))
-                                .monospacedDigit()
+                            Text(String(format: AppLocalization.string("%lld 条"), Int64(visibleRecords.count))).monospacedDigit()
                         }
-                        if !totalWorkdays.isZero {
+                        if !totals.workdays.isZero {
                             HStack {
-                                Text(AppLocalization.string("总工天"))
-                                    .foregroundStyle(.secondary)
+                                Text(AppLocalization.string("总工天")).foregroundStyle(.secondary)
                                 Spacer()
-                                Text("\(totalWorkdays.decimal.formatted(.number.precision(.fractionLength(0...2)))) \(AppLocalization.string("工天"))")
-                                    .monospacedDigit()
+                                Text(LaborSettlementTotals.workloadText(totals.workdays, unit: AppLocalization.string("工天"))).monospacedDigit()
                             }
                         }
-                        if !totalHours.isZero {
+                        if !totals.hours.isZero {
                             HStack {
-                                Text(AppLocalization.string("总工时"))
-                                    .foregroundStyle(.secondary)
+                                Text(AppLocalization.string("总工时")).foregroundStyle(.secondary)
                                 Spacer()
-                                Text("\(totalHours.decimal.formatted(.number.precision(.fractionLength(0...2)))) \(AppLocalization.string("工时"))")
-                                    .monospacedDigit()
+                                Text(LaborSettlementTotals.workloadText(totals.hours, unit: AppLocalization.string("工时"))).monospacedDigit()
                             }
                         }
-                        if unconfirmedUnitCount > 0 {
-                            Button {
-                                unitFilter = .needsConfirmation
-                            } label: {
+                        if unconfirmedCount > 0 {
+                            Button { unitFilter = .needsConfirmation } label: {
                                 HStack {
-                                    Text(AppLocalization.string("待确认单位"))
-                                        .foregroundStyle(.appWarning)
+                                    Text(AppLocalization.string("待确认单位")).foregroundStyle(.appWarning)
                                     Spacer()
-                                    Text(String(format: AppLocalization.string("%d 条"), unconfirmedUnitCount))
-                                        .foregroundStyle(.appWarning)
-                                        .monospacedDigit()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
+                                    Text(String(format: AppLocalization.string("%lld 条"), Int64(unconfirmedCount))).foregroundStyle(.appWarning).monospacedDigit()
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                 }
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("labor-show-unconfirmed")
                         }
                         HStack {
-                            Text(AppLocalization.string("合计人工费"))
-                                .foregroundStyle(.secondary)
+                            Text(AppLocalization.string("合计人工费")).foregroundStyle(.secondary)
                             Spacer()
-                            Text(ReportBuilder.money(totalCost))
-                                .foregroundStyle(Color.appFinance)
-                                .monospacedDigit()
+                            Text(LaborSettlementScope.displayMoney(totals.total)).foregroundStyle(Color.appFinance).monospacedDigit()
                         }
-                        if unsettledCost > 0 {
+                        if totals.deduction.isPositive || !totals.deduction.isValid {
                             HStack {
-                                Text(AppLocalization.string("待结算金额"))
-                                    .foregroundStyle(.appWarning)
+                                Text(AppLocalization.string("labor.advance.column")).foregroundStyle(.secondary)
                                 Spacer()
-                                Text(ReportBuilder.money(unsettledCost))
-                                    .foregroundStyle(.appWarning)
-                                    .monospacedDigit()
+                                Text("-\(LaborSettlementScope.displayMoney(totals.deduction))").foregroundStyle(Color.appWarning).monospacedDigit()
+                            }
+                            HStack {
+                                Text(AppLocalization.string("labor.netPayable.column")).foregroundStyle(.secondary)
+                                Spacer()
+                                Text(LaborSettlementScope.displayMoney(totals.net)).foregroundStyle(Color.appSuccess).monospacedDigit()
+                            }
+                        }
+                        if !totals.unsettled.isZero {
+                            HStack {
+                                Text(AppLocalization.string("待结算金额")).foregroundStyle(.appWarning)
+                                Spacer()
+                                Text(LaborSettlementScope.displayMoney(totals.unsettled)).foregroundStyle(.appWarning).monospacedDigit()
                             }
                         }
                     }
+                    Button { showSettlementFinanceSheet = true } label: {
+                        Label(AppLocalization.string("labor.settleFinance.open"), systemImage: "checkmark.seal.text.page")
+                    }
+                    .disabled(!store.canEditBusinessData || store.projects.isEmpty)
+                    .accessibilityIdentifier("labor-settle-finance-button")
                 }
             }
         }
@@ -210,10 +175,14 @@ extension LaborRecordView {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
-                    Button { showExportConfig = true } label: {
+                    Button { showSettlementFinanceSheet = true } label: {
+                        Label(AppLocalization.string("labor.settleFinance.open"), systemImage: "checkmark.seal.text.page")
+                    }
+                    .disabled(!store.canEditBusinessData || store.projects.isEmpty)
+                    Button { openLaborExport() } label: {
                         Label(AppLocalization.string("导出人工记录"), systemImage: "square.and.arrow.up")
                     }
-                    Button { showAdd = true } label: {
+                    Button { openNewLaborRecord() } label: {
                         Label(AppLocalization.string("新增记录"), systemImage: "plus")
                     }
                 } label: {
@@ -221,7 +190,7 @@ extension LaborRecordView {
                 }
                 .buttonStyle(.appIcon())
                 .accessibilityLabel(AppLocalization.string("更多操作"))
-                Button { showAdd = true } label: {
+                Button { openNewLaborRecord() } label: {
                     Image(systemName: "plus").visibleIconStyle()
                 }
                 .buttonStyle(.appIcon())
@@ -251,7 +220,7 @@ extension LaborRecordView {
                             VStack(alignment: .trailing, spacing: 2) {
                                 HStack(spacing: 4) {
                                     TextField("0", text: $newWorkers.numericInput(.quantity))
-                                        .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                                        .formNumericKeyboard(.numberPad).multilineTextAlignment(.trailing)
                                         .accessibilityIdentifier("labor-workers-input")
                                         .focused(focusedField, equals: .workers)
                                         .frame(minWidth: 72, alignment: .trailing)
@@ -266,15 +235,26 @@ extension LaborRecordView {
                                 )
                             }
                         }
-                        LabeledContent(AppLocalization.string("出工天数")) {
+                        .id(LaborFormField.workers)
+                        Picker(AppLocalization.string("计量单位"), selection: $newWorkloadUnit) {
+                            ForEach([LaborWorkloadUnit.workday, .hour], id: \.self) { unit in
+                                Text(unit.displayName).tag(unit)
+                            }
+                        }
+                        .onChange(of: newWorkloadUnit) { previous, current in
+                            guard showAdd else { return }
+                            cacheRate(project: newProjectId, trade: newWorkType, unit: previous)
+                            refreshRate()
+                        }
+                        LabeledContent(newWorkloadUnit == .hour ? AppLocalization.string("工时") : AppLocalization.string("出工天数")) {
                             VStack(alignment: .trailing, spacing: 2) {
                                 HStack(spacing: 4) {
                                     TextField("0", text: $newDays.numericInput(.days))
-                                        .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                                        .formNumericKeyboard().multilineTextAlignment(.trailing)
                                         .accessibilityIdentifier("labor-duration-input")
                                         .focused(focusedField, equals: .hours)
                                         .frame(minWidth: 72, alignment: .trailing)
-                                    Text(AppLocalization.string("天")).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(newWorkloadUnit.displayName).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 NumericInputValidationHint(
                                     validation: InputValidator.validate(
@@ -285,15 +265,16 @@ extension LaborRecordView {
                                 )
                             }
                         }
+                        .id(LaborFormField.hours)
                         LabeledContent(AppLocalization.string("工价")) {
                             VStack(alignment: .trailing, spacing: 2) {
                                 HStack(spacing: 4) {
                                     TextField("0", text: $newUnitRate.numericInput(.laborRate))
-                                        .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                                        .formNumericKeyboard().multilineTextAlignment(.trailing)
                                         .accessibilityIdentifier("labor-rate-input")
                                         .focused(focusedField, equals: .unitRate)
                                         .frame(minWidth: 88, alignment: .trailing)
-                                    Text(AppLocalization.string("元/天")).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(newWorkloadUnit == .hour ? AppLocalization.string("工价（每工时）") : AppLocalization.string("元/天")).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 NumericInputValidationHint(
                                     validation: InputValidator.validate(
@@ -304,12 +285,14 @@ extension LaborRecordView {
                                 )
                             }
                         }
+                        .id(LaborFormField.unitRate)
                         LabeledContent(AppLocalization.string("合计人工费")) {
-                            Text(ReportBuilder.money(newLaborTotal))
+                            Text(AppPrivacyMask.displayMoney(newLaborTotal))
                                 .fontWeight(.semibold)
                                 .foregroundStyle(Color.appFinance)
                                 .monospacedDigit()
                         }
+                        addAdvanceDeductionRow(focusedField: focusedField)
                     } header: { Text(AppLocalization.string("人工明细")).font(.headline) }
 
                     Section {
@@ -318,25 +301,32 @@ extension LaborRecordView {
                             Text(AppLocalization.string("无归属")).tag(nil as UUID?)
                             ForEach(store.projects) { p in Text(p.name).tag(p.id as UUID?) }
                         }
+                        .onChange(of: newProjectId) { previous, _ in
+                            pendingUnitRates = [:]
+                            cacheRate(project: previous, trade: newWorkType, unit: newWorkloadUnit)
+                            refreshRate()
+                        }
                         TextField(AppLocalization.string("备注"), text: $newNote, axis: .vertical).lineLimit(2...4)
                     }
                 }
-                .keyboardBar {
+                .keyboardBar { proxy in
                     KeyboardNavigationToolbar(
                         focusedField: focusedField,
                         currentField: currentField,
-                        fields: [.workers, .hours, .unitRate]
+                        fields: [.workers, .hours, .unitRate, .advanceDeduction], scrollProxy: proxy
                     )
                 }
             }
         }
         .sheet(item: $editingRecord) { record in
             LaborRecordEditSheet(record: record, projects: store.projects) { updated in
+                guard isCurrentLaborRecord(record) else { return }
                 if store.updateLaborRecord(updated) {
                     store.scheduleSave()
                     operationNotice = .info(AppLocalization.string("已更新人工记录"))
                 }
             } onDelete: { target in
+                guard isCurrentLaborRecord(target) else { return }
                 deleteLaborRecordsWithUndo(ids: [target.id])
             }
         }
@@ -355,8 +345,16 @@ extension LaborRecordView {
         .onDisappear {
             flushPendingLaborDeletionIfNeeded()
         }
-        .sheet(isPresented: $showExportConfig) {
+        .sheet(isPresented: $showExportConfig, onDismiss: finishLaborExportConfiguration) {
             laborExportSheet
+        }
+        .sheet(isPresented: $showAttendanceMatrix) {
+            LaborAttendanceMatrixSheet(initialProjectId: projectFilter)
+        }
+        .sheet(isPresented: $showSettlementFinanceSheet) {
+            LaborSettlementFinanceSheet(initialProjectID: projectFilter) { message in
+                operationNotice = .info(message)
+            }
         }
         .fileExporter(
             isPresented: $showExporter,
@@ -364,6 +362,7 @@ extension LaborRecordView {
             contentType: exportPayload?.contentType ?? .commaSeparatedText,
             defaultFilename: exportPayload?.defaultFilename ?? AppLocalization.string("人工记录.csv")
         ) { result in
+            defer { exportPayload = nil }
             switch result {
             case .success(let exportedURL):
                 guard Self.isValidExportedFile(at: exportedURL) else {
@@ -372,7 +371,6 @@ extension LaborRecordView {
                     return
                 }
                 AppHaptics.success()
-                exportPayload = nil
             case .failure(let error):
                 guard (error as NSError).code != NSUserCancelledError else { return }
                 AppHaptics.error()

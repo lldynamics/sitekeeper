@@ -14,10 +14,19 @@ struct ToolboxIconCard: View {
                 Image(systemName: icon)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(color)
+                    .frame(width: 38, height: 38)
+                    .background(
+                        RoundedRectangle(cornerRadius: AppCornerRadius.small + 2, style: .continuous)
+                            .fill(color.opacity(0.14))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AppCornerRadius.small + 2, style: .continuous)
+                            .stroke(color.opacity(0.28), lineWidth: 1)
+                    )
                 Spacer(minLength: 0)
             }
             Text(title)
-                .font(.headline)
+                .font(.headline.weight(.bold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
             Text(desc)
@@ -25,11 +34,15 @@ struct ToolboxIconCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
         }
-        .frame(maxWidth: .infinity, minHeight: 108, alignment: .topLeading)
-        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .padding(AppSpacing.normal)
         .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                .fill(Color.appCardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                .stroke(Color.appEngineeringStroke, lineWidth: 1)
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)

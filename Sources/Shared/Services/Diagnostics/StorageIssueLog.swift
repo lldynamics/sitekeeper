@@ -1,4 +1,5 @@
 import Foundation
+import SitekeeperModel
 
 enum StorageIssueCategory: String {
     case cloudBackup = "cloud-backup"
@@ -10,6 +11,7 @@ enum StorageIssueCategory: String {
 enum StorageIssueLog {
     private static let localFallbackKey = WidgetSharedDefaults.storageIssueLogKey
     private static let maxEntries = 120
+    private static let localFallbackLock = NSLock()
 
     static func record(_ message: String, category: StorageIssueCategory? = nil) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -22,22 +24,29 @@ enum StorageIssueLog {
     }
 
     static func entries() -> [String] {
-        let preferenceStore = UserPreferencesStore.shared
+        localFallbackLock.lock()
+        let localEntries = UserPreferencesStore.shared.stringArray(localFallbackKey)
+        localFallbackLock.unlock()
         return combinedEntries(
             shared: WidgetSharedStorageIssueLog.entries(),
-            localFallback: preferenceStore.stringArray(localFallbackKey)
+            localFallback: localEntries
         )
     }
 
     static func clear() {
         WidgetSharedStorageIssueLog.clear()
+        localFallbackLock.lock()
+        defer { localFallbackLock.unlock() }
         UserPreferencesStore.shared.removeObject(for: localFallbackKey)
     }
 
     private static func recordLocalFallback(_ message: String) {
+        let entry = "[\(Formatters.now())] \(message)"
+        localFallbackLock.lock()
+        defer { localFallbackLock.unlock() }
         let preferenceStore = UserPreferencesStore.shared
         var entries = preferenceStore.stringArray(localFallbackKey)
-        entries.insert("[\(Formatters.now())] \(message)", at: 0)
+        entries.insert(entry, at: 0)
         if entries.count > maxEntries {
             entries = Array(entries.prefix(maxEntries))
         }

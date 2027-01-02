@@ -237,6 +237,47 @@ struct WatermarkCameraDraftTests {
         await reopened.restore()
         #expect(reopened.photos.map(\.id) == first.photos.map(\.id))
     }
+}
+
+extension WatermarkCameraDraftTests {
+    @Test func clearPreviewCountsUnarchivedDraftsAndRejectsChangedInventory() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("sitekeeper.json")
+        let storage = WatermarkCameraDraftStorage(directory: WatermarkCameraDraftStorage.scopedDirectory(for: storeURL))
+        #expect(try WatermarkDraftInventory.read(beside: storeURL).entries.isEmpty)
+        let result = await storage.capture(images: [image(), image()], capturedAt: .now, context: context(), projectId: nil)
+        let preview = try WatermarkDraftInventory.read(beside: storeURL)
+        #expect(preview.entries.count == 2)
+        #expect(preview.unarchived.count == 2)
+        var photo = try #require(result.photos.first)
+        photo.archiveStatus = .completed
+        try await storage.updateStatus(photo)
+        #expect(throws: (any Error).self) { try preview.verify(beside: storeURL) }
+        #expect(try WatermarkDraftInventory.read(beside: storeURL).unarchived.count == 1)
+    }
+
+    @Test func recoveryNeverTraversesLinksAndRemovesOnlyTheSelectedEntry() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("drafts")
+        let outside = root.appendingPathComponent("outside")
+        let marker = outside.appendingPathComponent("private.jpg")
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data([1]).write(to: marker)
+        try Data().write(to: directory.appendingPathComponent(".DS_Store"))
+        try Data().write(to: directory.appendingPathComponent("unexpected"))
+        try manager.createSymbolicLink(at: directory.appendingPathComponent("link"), withDestinationURL: outside)
+        let storage = WatermarkCameraDraftStorage(directory: directory)
+        let result = await storage.restore()
+        #expect(Set(result.recoveryItems.map(\.id)) == ["link", "unexpected"])
+        #expect(result.recoveryItems.allSatisfy { $0.availableFileNames.isEmpty })
+        for id in ["link", "unexpected"] { try await storage.removeRecovery(id: id) }
+        #expect(await storage.restore().errors.isEmpty)
+        #expect(try Data(contentsOf: marker) == Data([1]))
+    }
 
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("WatermarkDraftTests-\(UUID().uuidString)", isDirectory: true)
@@ -252,6 +293,82 @@ struct WatermarkCameraDraftTests {
         return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 600), format: format).image { renderer in
             color.setFill()
             renderer.fill(CGRect(x: 0, y: 0, width: 900, height: 600))
+        }
+    }
+}
+
+extension WatermarkCameraDraftTests {
+    @Test func pendingPhotoSurvivesLeavingTheCameraAndRetainsItsOriginalProject() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = DataStore(storageDirectory: directory)
+        let other = DataStore(storageDirectory: directory.appendingPathComponent("other"))
+        await library.awaitInitialLoad()
+        await other.awaitInitialLoad()
+        let fault = WriteFault()
+        fault.fail = true
+        let target = WatermarkCameraTarget(projectID: UUID(), context: context())
+        var first: WatermarkCameraCaptureStore? = .session(for: library) { directory in
+            WatermarkCameraDraftStorage(directory: directory, writeData: { try fault.write($0, to: $1) })
+        }
+        let photoID = try #require(await first?.appendBatch(
+            images: [image()], capturedAt: .now, context: target.context, projectId: target.projectID
+        ).first?.id)
+        #expect(first?.hasPendingDrafts == true)
+        first = nil
+        let reopened = WatermarkCameraCaptureStore.session(for: library)
+        await reopened.restore()
+        #expect(reopened.photos.map(\.id) == [photoID])
+        #expect(reopened.photos.first?.projectId == target.projectID)
+        #expect(WatermarkCameraCaptureStore.session(for: other).photos.isEmpty)
+        fault.fail = false
+        await reopened.retryPendingDrafts()
+        #expect(!reopened.hasPendingDrafts)
+        #expect(reopened.photos.first?.isPersisted == true)
+        #expect(reopened.photos.first?.projectId == target.projectID)
+        library.persistenceEpoch &+= 1
+        WatermarkCameraCaptureStore.releaseReplacedLibraries()
+        #expect(!reopened.isCurrent(for: library))
+        #expect(WatermarkCameraCaptureStore.session(for: library) !== reopened)
+    }
+
+    @Test func cameraAuthorizationDiscardsLateResultsAfterExitOrProjectChange() async throws {
+        let gate = WatermarkCameraAuthorization()
+        let project = UUID()
+        let response = AsyncStream<Bool>.makeStream()
+        let started = AsyncStream<Void>.makeStream()
+        gate.appear()
+        let old = try #require(gate.begin(projectID: project, rectification: false) {
+            started.continuation.yield(())
+            var iterator = response.stream.makeAsyncIterator()
+            return await iterator.next() ?? true
+        })
+        var events = started.stream.makeAsyncIterator()
+        _ = await events.next()
+        gate.disappear()
+        #expect(gate.begin(projectID: project, rectification: false, authorize: { true }) == nil)
+        gate.appear()
+        let current = try #require(gate.begin(projectID: project, rectification: true) { true })
+        response.continuation.yield(true)
+        await old.value
+        await current.value
+        #expect(gate.pending?.rectification == true)
+        #expect(gate.consume(projectID: UUID(), canEdit: true, locked: false, ready: true) == nil)
+        #expect(gate.pending == nil)
+    }
+
+    @Test func cameraAuthorizationWaitsForForegroundAndRechecksLockAndEditAccess() async throws {
+        let gate = WatermarkCameraAuthorization()
+        gate.appear()
+        let project = UUID()
+        for (canEdit, locked) in [(false, false), (true, true), (true, false)] {
+            let worker = try #require(gate.begin(projectID: project, rectification: false) { true })
+            await worker.value
+            #expect(gate.consume(projectID: project, canEdit: true, locked: false, ready: false) == nil)
+            #expect(gate.pending?.granted == true)
+            let result = gate.consume(projectID: project, canEdit: canEdit, locked: locked, ready: true)
+            #expect((result != nil) == (canEdit && !locked))
+            #expect(gate.pending == nil)
         }
     }
 }

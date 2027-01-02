@@ -14,10 +14,19 @@ struct OperationToastNotice: Identifiable {
 
 private struct OperationToastBanner: View {
     let notice: OperationToastNotice
-    var actionOverride: (() -> Void)? = nil
+    let edge: VerticalEdge
+    let action: () -> Void
+
+    // High-contrast bright gold readable on the always-dark toast surface in both Light and Dark modes.
+    private static let darkSurfaceActionTint = Color(red: 1.0, green: 0.82, blue: 0.30)
 
     var body: some View {
         HStack(spacing: 10) {
+            Image(systemName: notice.actionTitle == nil ? "checkmark.circle.fill" : "arrow.uturn.backward.circle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(notice.actionTitle == nil ? Color.white.opacity(0.9) : Self.darkSurfaceActionTint)
+                .accessibilityHidden(true)
+
             Text(notice.message)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
@@ -25,21 +34,28 @@ private struct OperationToastBanner: View {
                 .multilineTextAlignment(.leading)
 
             if let actionTitle = notice.actionTitle {
-                Button(actionTitle) {
-                    actionOverride?() ?? notice.action?()
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(.subheadline.weight(.bold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(.caption.weight(.bold))
+                .accessibilityIdentifier("operation-toast-action")
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.appWarning)
+                .foregroundStyle(Self.darkSurfaceActionTint)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, notice.actionTitle == nil ? 9 : 2)
         .background(
-            Capsule().fill(Color.black.opacity(0.78))
+            Capsule().fill(Color(red: 0.11, green: 0.13, blue: 0.16).opacity(0.92))
         )
-        .padding(.top, 8)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .overlay(
+            Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.18), radius: 10, y: 4)
+        .padding(edge == .top ? .top : .bottom, 8)
+        .transition(.move(edge: edge == .top ? .top : .bottom).combined(with: .opacity))
     }
 }
 
@@ -59,6 +75,7 @@ extension UndoableDeletionAuditContext {
 final class UndoableDeletionCoordinator {
     private var pendingCommitTask: Task<Void, Never>?
     private var pendingCommit: (() -> Void)?
+    private var pendingNoticeID: UUID?
     private let delay: Duration
 
     init(delay: Duration = .seconds(4)) {
@@ -86,7 +103,11 @@ final class UndoableDeletionCoordinator {
             )
         }
 
+        var banner = OperationToastNotice(message: message, actionTitle: actionTitle, autoDismissDuration: self.delay)
+        let noticeID = banner.id
+        pendingNoticeID = noticeID
         pendingCommit = {
+            if notice.wrappedValue?.id == noticeID { notice.wrappedValue = nil }
             commit()
             if let audit {
                 OperationAuditLog.record(
@@ -101,36 +122,31 @@ final class UndoableDeletionCoordinator {
 
         let delay = delay
         pendingCommitTask = Task { @MainActor [weak self] in
-            guard await DebouncedTask.wait(for: delay) else { return }
-            self?.commitPending()
+            guard await DebouncedTask.wait(for: delay), self?.pendingNoticeID == noticeID else { return }
+            self?.flushPendingCommit()
         }
 
-        notice.wrappedValue = OperationToastNotice(
-            message: message,
-            actionTitle: actionTitle,
-            action: { [weak self] in
-                self?.cancelPendingCommit()
-                undo()
-                if let audit {
-                    OperationAuditLog.record(
-                        action: .delete,
-                        outcome: .cancelled,
-                        summary: audit.summary,
-                        detail: audit.detail,
-                        source: audit.source
-                    )
-                }
-                notice.wrappedValue = .info(undoMessage)
-            },
-            autoDismissDuration: delay
-        )
+        banner.action = { [weak self] in
+            guard let self, self.pendingNoticeID == noticeID else { return }
+            self.cancelPendingCommit()
+            undo()
+            if let audit {
+                OperationAuditLog.record(
+                    action: .delete,
+                    outcome: .cancelled,
+                    summary: audit.summary,
+                    detail: audit.detail,
+                    source: audit.source
+                )
+            }
+            notice.wrappedValue = .info(undoMessage)
+        }
+        notice.wrappedValue = banner
     }
 
     func flushPendingCommit() {
-        pendingCommitTask?.cancel()
-        pendingCommitTask = nil
         let commit = pendingCommit
-        pendingCommit = nil
+        cancelPendingCommit()
         commit?()
     }
 
@@ -138,13 +154,7 @@ final class UndoableDeletionCoordinator {
         pendingCommitTask?.cancel()
         pendingCommitTask = nil
         pendingCommit = nil
-    }
-
-    private func commitPending() {
-        let commit = pendingCommit
-        pendingCommit = nil
-        pendingCommitTask = nil
-        commit?()
+        pendingNoticeID = nil
     }
 
     static func restoringItems<Item: Identifiable>(
@@ -153,7 +163,7 @@ final class UndoableDeletionCoordinator {
         deletedIDs: Set<Item.ID>
     ) -> [Item] where Item.ID: Hashable {
         let snapshotIDs = Set(snapshot.map(\.id))
-        var currentByID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
+        var currentByID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for item in snapshot where deletedIDs.contains(item.id) {
             currentByID[item.id] = item
         }
@@ -166,25 +176,37 @@ final class UndoableDeletionCoordinator {
 struct OperationToastNoticeModifier: ViewModifier {
     @Binding var notice: OperationToastNotice?
     var onDismiss: (() -> Void)? = nil
+    var edge: VerticalEdge = .top
     @State private var hideTask: Task<Void, Never>?
 
-    func body(content: Content) -> some View {
-        content
-            .overlay(alignment: .top) {
-                if let notice {
-                    OperationToastBanner(
-                        notice: notice,
-                        actionOverride: {
-                            hideTask?.cancel()
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                self.notice = nil
-                            }
-                            onDismiss?()
-                            notice.action?()
-                        }
-                    )
-                }
+    @ViewBuilder
+    private var banner: some View {
+        if let displayed = notice {
+            OperationToastBanner(notice: displayed, edge: edge) {
+                guard notice?.id == displayed.id else { return }
+                hideTask?.cancel()
+                notice = nil
+                onDismiss?()
+                displayed.action?()
             }
+        }
+    }
+
+    @ViewBuilder
+    private func presenting(_ content: Content) -> some View {
+        if edge == .bottom {
+            // Reserve the action's own row so an underlying search field cannot take the tap.
+            VStack(spacing: 0) {
+                content
+                banner
+            }
+        } else {
+            content.overlay(alignment: .top) { banner }
+        }
+    }
+
+    func body(content: Content) -> some View {
+        presenting(content)
             .onChange(of: notice?.id) { _, newID in
                 hideTask?.cancel()
                 guard newID != nil else {
@@ -237,7 +259,7 @@ extension View {
         modifier(OperationToastMessageBridgeModifier(message: message))
     }
 
-    func operationToast(notice: Binding<OperationToastNotice?>) -> some View {
-        modifier(OperationToastNoticeModifier(notice: notice))
+    func operationToast(notice: Binding<OperationToastNotice?>, edge: VerticalEdge = .top) -> some View {
+        modifier(OperationToastNoticeModifier(notice: notice, edge: edge))
     }
 }

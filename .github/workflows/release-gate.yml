@@ -1,8 +1,15 @@
 name: Release Gate
 
+permissions:
+  contents: read
+
 on:
   pull_request:
     paths:
+      - "docs/legal/**"
+      - "AppStoreMetadata/**"
+      - "CHANGELOG.md"
+      - "RELEASE_CHECKLIST.md"
       - "project.yml"
       - "Package.swift"
       - "sitekeeper.xcodeproj/**"
@@ -15,18 +22,27 @@ on:
       - "Tests/**"
       - "HostTests/**"
       - "UITests/**"
+      - "Native/**"
+      - "Vendor/**"
+      - "THIRD_PARTY_NOTICES.md"
+      - "scripts/cad/**"
       - "scripts/release/**"
       - "scripts/dev/**"
       - "scripts/localization/**"
       - "scripts/legal/**"
       - "scripts/lib/**"
       - "scripts/tests/**"
+      - "contracts/**"
       - ".github/workflows/release-gate.yml"
 
   push:
     branches:
       - main
     paths:
+      - "docs/legal/**"
+      - "AppStoreMetadata/**"
+      - "CHANGELOG.md"
+      - "RELEASE_CHECKLIST.md"
       - "project.yml"
       - "Package.swift"
       - "sitekeeper.xcodeproj/**"
@@ -39,12 +55,17 @@ on:
       - "Tests/**"
       - "HostTests/**"
       - "UITests/**"
+      - "Native/**"
+      - "Vendor/**"
+      - "THIRD_PARTY_NOTICES.md"
+      - "scripts/cad/**"
       - "scripts/release/**"
       - "scripts/dev/**"
       - "scripts/localization/**"
       - "scripts/legal/**"
       - "scripts/lib/**"
       - "scripts/tests/**"
+      - "contracts/**"
       - ".github/workflows/release-gate.yml"
 
   workflow_dispatch:
@@ -58,7 +79,7 @@ jobs:
     name: Release boundary policies
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Ensure ripgrep
         run: sudo apt-get update && sudo apt-get install -y ripgrep
@@ -76,22 +97,88 @@ jobs:
           bash scripts/release/check_appstore_archive_config.sh
           python3 scripts/release/check_build_guard_contract.py
           bash scripts/tests/test_policy_search.sh
-          python3 -m unittest discover -s scripts/release -p 'test_check_ui_test_results.py'
+          bash scripts/tests/test_release_workspace.sh
+          bash scripts/tests/test_shared_device.sh
+          python3 -B -m unittest discover -s scripts/release -p 'test_*.py'
+          python3 -B -m unittest discover -s scripts/localization -p 'test_*.py'
           bash scripts/localization/check_localization_hardcoded_ui.sh --strict
+          python3 scripts/localization/check_unused_keys.py --strict
           python3 scripts/legal/export_privacy_policy.py --check
+
+      - name: Verify shared contract JSON and ZIP fixtures
+        run: |
+          python3 -c '
+          import glob, json, zipfile
+          for p in sorted(glob.glob("contracts/**/*.json", recursive=True)):
+              with open(p, encoding="utf-8") as f:
+                  json.load(f)
+          for zp in sorted(glob.glob("contracts/backup/fixtures/*.zip")):
+              with zipfile.ZipFile(zp) as zf:
+                  assert zf.testzip() is None, f"CRC failure in {zp}"
+                  names = set(zf.namelist())
+                  assert {"manifest.json", "data/backup.json", "README.txt"}.issubset(names), f"Missing entries in {zp}: {names}"
+                  json.loads(zf.read("manifest.json").decode("utf-8"))
+                  json.loads(zf.read("data/backup.json").decode("utf-8"))
+          print("Contracts and fixtures verified cleanly.")
+          '
+
+      - name: Run Rust CAD bridge unit tests
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          cargo +1.100.0 test --manifest-path Native/AcadRustBridge/Cargo.toml --locked
+
+  iOS-pr-validation:
+    name: iOS PR validation (lint, host tests, Debug and Release builds)
+    needs: release-boundaries
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Select pinned Xcode
+        run: |
+          echo "DEVELOPER_DIR=/Applications/Xcode_27.3.0.app/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR=/Applications/Xcode_27.3.0.app/Contents/Developer bash scripts/release/check_xcode_version.sh
+
+      - name: Install CI tools
+        run: |
+          bash scripts/release/install_ci_tools.sh "$RUNNER_TEMP/sitekeeper-tools"
+          echo "$RUNNER_TEMP/sitekeeper-tools" >> "$GITHUB_PATH"
+
+      - name: Check SwiftFormat and SwiftLint
+        run: |
+          export PATH="$RUNNER_TEMP/sitekeeper-tools:$PATH"
+          scripts/dev/check_swift_format.sh Sources Widget Tests UITests
+          scripts/dev/check_swift_lint.sh
+
+      - name: Check ZIP adapter and SwiftPM host tests
+        run: |
+          bash scripts/tests/test_zip_adapter.sh
+          swift test
+          python3 scripts/tests/run_workflow_core_tests.py
+          python3 scripts/tests/run_practical_workflow_tests.py
+
+      - name: Check generated project and build generic iOS Debug and Release
+        env:
+          DERIVED_DATA_PATH: ${{ runner.temp }}/sitekeeper-${{ github.run_id }}-${{ github.run_attempt }}-pr-derived-data
+        run: |
+          export PATH="$RUNNER_TEMP/sitekeeper-tools:$PATH"
+          scripts/release/preflight.sh --skip-tests
 
   iOS-release-gate:
     name: iOS build, unit tests and release preflight
     needs: release-boundaries
+    if: github.event_name != 'pull_request' && github.ref_protected
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Select pinned Xcode
         run: |
-          echo "DEVELOPER_DIR=/Applications/Xcode_27.1.0.app/Contents/Developer" >> "$GITHUB_ENV"
-          DEVELOPER_DIR=/Applications/Xcode_27.1.0.app/Contents/Developer bash scripts/release/check_xcode_version.sh
+          echo "DEVELOPER_DIR=/Applications/Xcode_27.3.0.app/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR=/Applications/Xcode_27.3.0.app/Contents/Developer bash scripts/release/check_xcode_version.sh
 
       - name: Install release tools
         run: |
@@ -109,9 +196,8 @@ jobs:
 
       - name: Run one-click release gate
         env:
-          DERIVED_DATA_PATH: /tmp/sitekeeper-release-derived-data
-          SIMULATOR_NAME: sitekeeper-ci-release
-          BACKUP_INTEGRATION_RESULT_BUNDLE_PATH: ${{ runner.temp }}/sitekeeper-backup-integration.xcresult
+          DERIVED_DATA_PATH: ${{ runner.temp }}/sitekeeper-${{ github.run_id }}-${{ github.run_attempt }}-release-derived-data
+          BACKUP_INTEGRATION_RESULT_BUNDLE_PATH: ${{ runner.temp }}/sitekeeper-${{ github.run_id }}-${{ github.run_attempt }}-backup-integration.xcresult
         run: |
           export PATH="$RUNNER_TEMP/sitekeeper-tools:$PATH"
           xcodegen --version
@@ -119,16 +205,17 @@ jobs:
 
       - name: Upload isolated backup integration result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: backup-integration-xcresult
-          path: ${{ runner.temp }}/sitekeeper-backup-integration.xcresult
+          path: ${{ runner.temp }}/sitekeeper-${{ github.run_id }}-${{ github.run_attempt }}-backup-integration.xcresult
           if-no-files-found: warn
           retention-days: 14
 
   ui-smoke:
     name: UI smoke (${{ matrix.device_family }})
     needs: release-boundaries
+    if: github.event_name != 'pull_request' && github.ref_protected
     runs-on: xcode-27
     timeout-minutes: 50
     strategy:
@@ -136,12 +223,12 @@ jobs:
       matrix:
         device_family: [iphone, ipad]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Select pinned Xcode
         run: |
-          echo "DEVELOPER_DIR=/Applications/Xcode_27.1.0.app/Contents/Developer" >> "$GITHUB_ENV"
-          DEVELOPER_DIR=/Applications/Xcode_27.1.0.app/Contents/Developer bash scripts/release/check_xcode_version.sh
+          echo "DEVELOPER_DIR=/Applications/Xcode_27.3.0.app/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR=/Applications/Xcode_27.3.0.app/Contents/Developer bash scripts/release/check_xcode_version.sh
 
       - name: Install UI test tools
         run: |
@@ -151,8 +238,8 @@ jobs:
       - name: Run adaptive UI smoke tests
         env:
           DEVICE_FAMILY: ${{ matrix.device_family }}
-          DERIVED_DATA_PATH: /tmp/sitekeeper-ui-smoke-derived-data
-          RESULT_BUNDLE_PATH: /tmp/sitekeeper-ui-smoke-${{ matrix.device_family }}.xcresult
+          DERIVED_DATA_PATH: ${{ runner.temp }}/sitekeeper-${{ github.run_id }}-${{ github.run_attempt }}-ui-smoke-${{ matrix.device_family }}-derived-data
+          RESULT_BUNDLE_PATH: ${{ runner.temp }}/sitekeeper-${{ github.run_id }}-${{ github.run_attempt }}-ui-smoke-${{ matrix.device_family }}.xcresult
         run: |
           export PATH="$RUNNER_TEMP/sitekeeper-tools:$PATH"
           xcodegen --version
@@ -160,9 +247,9 @@ jobs:
 
       - name: Upload UI smoke result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ui-smoke-${{ matrix.device_family }}-xcresult
-          path: /tmp/sitekeeper-ui-smoke-${{ matrix.device_family }}.xcresult
+          path: ${{ runner.temp }}/sitekeeper-${{ github.run_id }}-${{ github.run_attempt }}-ui-smoke-${{ matrix.device_family }}.xcresult
           if-no-files-found: warn
           retention-days: 14

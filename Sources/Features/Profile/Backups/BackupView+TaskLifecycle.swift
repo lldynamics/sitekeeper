@@ -8,6 +8,7 @@ extension BackupView {
         cleanupPendingFile: Bool = false,
         closePreview: Bool = false
     ) {
+        importRequestID = UUID()
         BackupTaskStateReducer.finalizeImport(
             isImportingBackup: &isImportingBackup,
             importTask: &importTask,
@@ -24,6 +25,7 @@ extension BackupView {
 
     @MainActor
     func finalizeExportTask(status: String? = nil, cleanupExportFile: Bool = false) {
+        exportRequestID = UUID()
         BackupTaskStateReducer.finalizeExport(
             isExportingArchive: &isExportingArchive,
             exportTask: &exportTask,
@@ -43,11 +45,11 @@ extension BackupView {
 
         exportTask?.cancel()
         cloudState.cloudBackupTask?.cancel()
-        importTask?.cancel()
+        if !applyingImport { importTask?.cancel() }
 
         finalizeExportTask(cleanupExportFile: true)
         finalizeCloudBackupTask()
-        finalizeImportTask(cleanupPendingFile: true)
+        if !applyingImport { finalizeImportTask(cleanupPendingFile: true) }
     }
 
     func refreshBackupEstimateIfNeeded(force: Bool = false) {
@@ -68,6 +70,7 @@ extension BackupView {
             guard !Task.isCancelled else { return }
 
             await MainActor.run {
+                guard !Task.isCancelled, signature == backupEstimateSignature else { return }
                 estimateState.backupEstimate = estimate
                 estimateState.lastBackupEstimateSignature = signature
                 estimateState.isEstimatingBackup = false
@@ -75,16 +78,26 @@ extension BackupView {
         }
     }
 
+    private func cancelCloudRefresh() {
+        guard cloudState.isRefreshingCloudBackups else { return }
+        cloudState.cloudBackupTask?.cancel()
+        cloudRequestID = nil
+        cloudState.cloudBackupTask = nil
+        cloudState.isRefreshingCloudBackups = false
+    }
+
     func beginExportTask(currentItem: String) {
-        exportTask?.cancel()
+        cancelCloudRefresh()
         AppHaptics.impact(.light)
+        exportRequestID = UUID()
         isExportingArchive = true
         exportProgress = BackupArchiveProgress(completedSteps: 0, totalSteps: 1, currentItem: currentItem)
     }
 
     func beginImportTask(title: String, totalBytes: Int64, currentItem: String) {
-        importTask?.cancel()
+        cancelCloudRefresh()
         AppHaptics.impact(.light)
+        importRequestID = UUID()
         isImportingBackup = true
         importProgressTitle = title
         importProgress = BackupImportProgress(

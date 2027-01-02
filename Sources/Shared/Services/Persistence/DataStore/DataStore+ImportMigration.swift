@@ -13,6 +13,7 @@ extension DataStore {
         let wasApplyingSnapshot = isApplyingSnapshot
         isApplyingSnapshot = true
         defer { isApplyingSnapshot = wasApplyingSnapshot }
+        lastMutationTimestamp = snapshot.backupCreatedAt
         legacyDateProvenance = snapshot.legacyDateProvenance
         projectStore.withBatchUpdates {
         replaceMaterialItems(snapshot.materialItems)

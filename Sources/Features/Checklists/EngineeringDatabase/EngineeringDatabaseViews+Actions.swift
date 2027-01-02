@@ -2,6 +2,7 @@ import SwiftUI
 
 extension ConstructionMethodLibraryView {
     func deleteMethods(_ methods: [ConstructionMethod]) {
+        guard store.canEditBusinessData else { return }
         let ids = Set(methods.map(\.id))
         guard !ids.isEmpty else { return }
 
@@ -18,10 +19,6 @@ extension ConstructionMethodLibraryView {
                 summary: String(format: AppLocalization.string("删除施工工艺 %lld 条"), Int64(targets.count)),
                 detail: ListFormatter.localizedString(byJoining: targets.map(\.title)),
                 source: "ConstructionMethodLibraryView"
-            ),
-            deferredFileCleanup: DataStoreDeferredFileCleanup.quickNoteAttachments(
-                attachments,
-                summary: "constructionMethod.attachments"
             )
         )
         guard !deletion.isEmpty else { return }
@@ -32,6 +29,7 @@ extension ConstructionMethodLibraryView {
         }
         queueMethodDeletion(
             deletion,
+            deletedAttachments: attachments,
             deletedIDs: ids,
             todoSnapshot: todoSnapshot,
             logSnapshot: logSnapshot,
@@ -64,6 +62,7 @@ extension ConstructionMethodLibraryView {
     }
 
     func importMethodPacks(_ methods: [ConstructionMethod], newCount: Int, updateCount: Int) {
+        guard store.canEditBusinessData else { return }
         guard !methods.isEmpty else { return }
         for method in methods.reversed() {
             store.upsertConstructionMethod(method, insertAtTopWhenNew: true)
@@ -83,6 +82,7 @@ extension ConstructionMethodLibraryView {
 
     func queueMethodDeletion(
         _ deletion: DataStoreRemovalResult<ConstructionMethod>,
+        deletedAttachments: [QuickNoteAttachment],
         deletedIDs: Set<UUID>,
         todoSnapshot: [SiteTodo],
         logSnapshot: [DailyLog],
@@ -93,7 +93,20 @@ extension ConstructionMethodLibraryView {
             notice: $operationNotice,
             message: String(format: AppLocalization.string("已删除 %lld 条施工工艺"), Int64(deletion.deletedCount)),
             commit: {
-                deletion.performDeferredFileCleanup()
+                let extraAttachments = store.constructionMethods.flatMap(\.attachments)
+                    + store.constructionMethods.flatMap(\.tutorialAttachments)
+                let surviving = QuickNoteAttachmentStorage.referencedFileNames(
+                    for: store.quickNotes,
+                    extraAttachments: extraAttachments
+                )
+                let survivingKeys = Set(surviving.map(AttachmentStoragePath.comparisonKey))
+                let removable = deletedAttachments
+                    .map(\.fileName)
+                    .filter { !survivingKeys.contains(AttachmentStoragePath.comparisonKey($0)) }
+                DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
+                    removable,
+                    summary: "constructionMethod.attachments"
+                )?.perform()
                 store.scheduleSave()
             },
             undo: {
@@ -150,12 +163,23 @@ extension ConstructionMethodLibraryView {
     }
 
     func updateMethod(_ updated: ConstructionMethod) {
+        guard store.canEditBusinessData else { return }
         guard let existing = constructionMethods.first(where: { $0.id == updated.id }) else { return }
         let oldFiles = Set((existing.attachments + existing.tutorialAttachments).map(\.fileName))
         let newFiles = Set((updated.attachments + updated.tutorialAttachments).map(\.fileName))
         store.upsertConstructionMethod(updated)
+        let extraAttachments = store.constructionMethods.flatMap(\.attachments)
+            + store.constructionMethods.flatMap(\.tutorialAttachments)
+        let surviving = QuickNoteAttachmentStorage.referencedFileNames(
+            for: store.quickNotes,
+            extraAttachments: extraAttachments
+        )
+        let survivingKeys = Set(surviving.map(AttachmentStoragePath.comparisonKey))
+        let removable = Array(oldFiles.subtracting(newFiles)).filter {
+            !survivingKeys.contains(AttachmentStoragePath.comparisonKey($0))
+        }
         DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
-            Array(oldFiles.subtracting(newFiles)),
+            removable,
             summary: "engineeringDatabase.updateMethodAttachments"
         )?.perform()
         selectedMethodID = updated.id

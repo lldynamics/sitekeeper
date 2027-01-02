@@ -6,11 +6,13 @@ enum ProjectConstructionMethodLoopChecklistBuilder {
         stage: ProjectDocumentRecommendationStage,
         project: Project,
         tradeFilter: String,
-        allTradesToken: String
+        allTradesToken: String,
+        existingDocuments: [ProjectDocument] = [],
+        now: Date = Date(),
+        saveText: (Data, UUID) throws -> String = { try ProjectDocumentStorage.saveDataOrThrow(data: $0, projectId: $1, fileExtension: "txt") }
     ) throws -> [ProjectDocument] {
-        let now = Date()
         let dateText = Formatters.date.string(from: now)
-        let createdAt = Formatters.now()
+        let createdAt = Formatters.timestamp(now)
         let selectedMethodIDs = methods.map(\.id)
         let tradeName = ProjectConstructionMethodLoopRecommendationSupport.tradeDisplayName(
             tradeFilter,
@@ -20,60 +22,95 @@ enum ProjectConstructionMethodLoopChecklistBuilder {
         let owner = ProjectConstructionMethodLoopRecommendationSupport.normalizeText(project.managerName)
         let responsible = owner.isEmpty ? AppLocalization.string("现场操作") : owner
 
-        let checklistFileName = try ProjectDocumentStorage.saveDataOrThrow(
-            data: Data(qualityChecklistDocumentText(methods, generatedAt: createdAt, stage: stage, project: project, tradeFilter: tradeFilter, allTradesToken: allTradesToken).utf8),
-            projectId: project.id,
-            fileExtension: "txt"
+        let context = ChecklistContext(
+            projectID: project.id, selectedMethodIDs: selectedMethodIDs,
+            responsible: responsible, workSection: workSection,
+            dateText: dateText, createdAt: createdAt, existingDocuments: existingDocuments
         )
-        let handoverFileName = try ProjectDocumentStorage.saveDataOrThrow(
-            data: Data(handoverDocumentText(methods, generatedAt: createdAt, stage: stage, project: project, tradeFilter: tradeFilter, allTradesToken: allTradesToken).utf8),
-            projectId: project.id,
-            fileExtension: "txt"
-        )
+        var generated: [ProjectDocument] = []
 
-        let checklistDocument = ProjectDocument(
-            projectId: project.id,
-            title: String(
-                format: AppLocalization.string("construction_method_loop_quality_checklist_document_title_format"),
-                stage.displayName,
-                tradeName,
-                dateText
-            ),
-            category: .constructionRecord,
-            fileName: checklistFileName,
-            fileType: "txt",
-            pageCount: 1,
-            linkedConstructionMethodIDs: selectedMethodIDs,
-            submissionStatus: .pending,
-            responsiblePerson: responsible,
-            formedAt: BusinessDateValue(legacyText: dateText),
-            workSection: workSection,
-            createdAt: BusinessDateValue(legacyText: createdAt),
-            note: AppLocalization.string("construction_method_loop_quality_checklist_note")
-        )
+        do {
+            try context.generateIfMissing(
+                generated: &generated, saveText: saveText,
+                title: String(
+                    format: AppLocalization.string("construction_method_loop_quality_checklist_document_title_format"),
+                    stage.displayName, tradeName, dateText
+                ),
+                category: .constructionRecord,
+                note: AppLocalization.string("construction_method_loop_quality_checklist_note")
+            ) {
+                qualityChecklistDocumentText(
+                    methods, generatedAt: Formatters.dateTime.string(from: now), stage: stage, project: project,
+                    tradeFilter: tradeFilter, allTradesToken: allTradesToken
+                )
+            }
+            try context.generateIfMissing(
+                generated: &generated, saveText: saveText,
+                title: String(
+                    format: AppLocalization.string("construction_method_loop_handover_document_title_format"),
+                    stage.displayName, tradeName, dateText
+                ),
+                category: .constructionTechnical,
+                note: AppLocalization.string("construction_method_loop_handover_note")
+            ) {
+                handoverDocumentText(
+                    methods, generatedAt: Formatters.dateTime.string(from: now), stage: stage, project: project,
+                    tradeFilter: tradeFilter, allTradesToken: allTradesToken
+                )
+            }
+            return generated
+        } catch {
+            context.rollback(generated)
+            throw error
+        }
+    }
 
-        let handoverDocument = ProjectDocument(
-            projectId: project.id,
-            title: String(
-                format: AppLocalization.string("construction_method_loop_handover_document_title_format"),
-                stage.displayName,
-                tradeName,
-                dateText
-            ),
-            category: .constructionTechnical,
-            fileName: handoverFileName,
-            fileType: "txt",
-            pageCount: 1,
-            linkedConstructionMethodIDs: selectedMethodIDs,
-            submissionStatus: .pending,
-            responsiblePerson: responsible,
-            formedAt: BusinessDateValue(legacyText: dateText),
-            workSection: workSection,
-            createdAt: BusinessDateValue(legacyText: createdAt),
-            note: AppLocalization.string("construction_method_loop_handover_note")
-        )
+    private struct ChecklistContext {
+        let projectID: UUID
+        let selectedMethodIDs: [UUID]
+        let responsible: String
+        let workSection: String
+        let dateText: String
+        let createdAt: String
+        let existingDocuments: [ProjectDocument]
 
-        return [checklistDocument, handoverDocument]
+        func rollback(_ generated: [ProjectDocument]) {
+            // Only roll back uncommitted output. An existing document may reference a filesystem alias.
+            let orphaned = generated.map(\.fileName).filter { name in
+                let key = AttachmentStoragePath.comparisonKey(name)
+                return !existingDocuments.contains { AttachmentStoragePath.comparisonKey($0.fileName) == key }
+            }
+            DataStoreDeferredFileCleanup.permanentlyDeleteProjectDocumentFiles(orphaned)
+        }
+
+        func generateIfMissing(
+            generated: inout [ProjectDocument], saveText: (Data, UUID) throws -> String,
+            title: String, category: ProjectDocumentCategory, note: String, text: () -> String
+        ) throws {
+            let methodIDs = Set(selectedMethodIDs)
+            // Check the same business key before creating a file, including on a partial retry.
+            guard !existingDocuments.contains(where: {
+                $0.projectId == projectID && $0.title == title && $0.category == category &&
+                Set($0.linkedConstructionMethodIDs) == methodIDs
+            }) else { return }
+
+            let fileName = try saveText(Data(text().utf8), projectID)
+            generated.append(ProjectDocument(
+                projectId: projectID,
+                title: title,
+                category: category,
+                fileName: fileName,
+                fileType: "txt",
+                pageCount: 1,
+                linkedConstructionMethodIDs: selectedMethodIDs,
+                submissionStatus: .pending,
+                responsiblePerson: responsible,
+                formedAt: BusinessDateValue(legacyText: dateText),
+                workSection: workSection,
+                createdAt: BusinessDateValue(legacyText: createdAt),
+                note: note
+            ))
+        }
     }
 
     private static func qualityChecklistDocumentText(

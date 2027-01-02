@@ -7,18 +7,18 @@ enum SQLiteLaborQueries {
         let raw: String = row["workload_unit"]
         guard let unit = LaborWorkloadUnit(rawValue: raw) else { throw RepositoryError.integrityFailure }
         return RepositoryLaborFields(workers: row["workers"], hours: row["hours"], unitRate: row["unit_rate"], workloadUnit: unit,
-            teamName: row["team_name"], workType: row["work_type"], isSettled: row["is_settled"])
+            teamName: row["team_name"], workType: row["work_type"], isSettled: row["is_settled"], advanceDeduction: row["advance_deduction"])
     }
 
     static func summary(_ query: RepositoryQuery, in db: Database) throws -> RepositoryLaborSummary {
         let (predicate, arguments) = SQLiteRepositoryRows.filter(query)
-        let rows = try Row.fetchCursor(db, sql: "SELECT workers, hours, unit_rate, workload_unit, is_settled FROM laborRecords WHERE \(predicate)", arguments: arguments)
+        let rows = try Row.fetchCursor(db, sql: "SELECT workers, hours, unit_rate, workload_unit, is_settled, advance_deduction FROM laborRecords WHERE \(predicate)", arguments: arguments)
         var total = RepositoryLaborAccumulator()
         while let row = try rows.next() {
             let raw: String = row["workload_unit"]
             guard let unit = LaborWorkloadUnit(rawValue: raw) else { throw RepositoryError.integrityFailure }
             total.add(RepositoryLaborFields(workers: row["workers"], hours: row["hours"], unitRate: row["unit_rate"], workloadUnit: unit,
-                teamName: "", workType: "", isSettled: row["is_settled"]))
+                teamName: "", workType: "", isSettled: row["is_settled"], advanceDeduction: row["advance_deduction"]))
         }
         return total.result()
     }

@@ -37,6 +37,17 @@ enum MaterialSheetExportRenderer {
         }
     }
 
+    private static func drawPageHeader(
+        template: ExportTemplate, columns: [ExportColumn], totalWidth: CGFloat, rowHeight: CGFloat
+    ) -> CGFloat {
+        var y: CGFloat = 14
+        y = drawImageDocumentHeader(template: template, at: CGPoint(x: 14, y: y), width: totalWidth - 28)
+        y = drawImageSummarySection(template.summaryRows, at: CGPoint(x: 14, y: y), width: totalWidth - 28)
+        y = drawImageSectionTitle(text("materialSheet.export.detailTable"), at: CGPoint(x: 14, y: y), width: totalWidth - 28)
+        y = drawImageHeader(columns, x: 14, y: y, h: rowHeight)
+        return y
+    }
+
     struct ExportColumn {
         var title: String
         var width: CGFloat
@@ -60,16 +71,19 @@ enum MaterialSheetExportRenderer {
         let maxWidth = page.width - margin * 2
         let columns = activeColumns(options: options, pageWidth: page.width)
         let rowHeight: CGFloat = 22
-        let template = makeTemplate(
-            sheetItems: sheetItems,
-            exportProjectName: exportProjectName,
-            exportPreparer: exportPreparer
-        )
+        let template = makeTemplate(options: options, sheetItems: sheetItems,
+                                    exportProjectName: exportProjectName, exportPreparer: exportPreparer)
 
         return renderer.pdfData { context in
-            context.beginPage()
-            UIColor.white.setFill()
-            context.cgContext.fill(page)
+            func beginPage() {
+                context.beginPage()
+                UIColor.white.setFill()
+                context.cgContext.fill(page)
+                ReportBuilder.drawPDFBrandingFooterIfEnabled(in: page, margin: margin, context: context)
+            }
+            beginPage()
+            let contentBottom = page.height - margin
+            let closing = closingHeight(template: template, options: options, width: maxWidth)
 
             var y: CGFloat = 30
             y = drawDocumentHeader(template: template, at: CGPoint(x: margin, y: y), width: maxWidth)
@@ -81,10 +95,9 @@ enum MaterialSheetExportRenderer {
                 y = drawRow(emptyRowValues(columns: columns), columns, x: margin, y: y, h: rowHeight)
             } else {
                 for (index, item) in sheetItems.enumerated() {
-                    if y > page.height - 150 {
-                        context.beginPage()
-                        UIColor.white.setFill()
-                        context.cgContext.fill(page)
+                    let reserved = index == sheetItems.count - 1 ? closing : 0
+                    if y + rowHeight + reserved > contentBottom {
+                        beginPage()
                         y = 44
                         y = drawHeader(columns, x: margin, y: y, h: rowHeight)
                     }
@@ -98,6 +111,10 @@ enum MaterialSheetExportRenderer {
                 }
             }
 
+            if y + closing > contentBottom {
+                beginPage()
+                y = 44
+            }
             y = drawTotalsSection(template: template, options: options, at: CGPoint(x: margin, y: y + 10), width: maxWidth)
             _ = drawSignatureSection(template: template, at: CGPoint(x: margin, y: y + 12), width: maxWidth)
         }
@@ -115,35 +132,105 @@ enum MaterialSheetExportRenderer {
         return lines.joined(separator: "\n")
     }
 
+    static let rowsPerImage = 48
+
+    static func imagePageCount(_ count: Int) -> Int {
+        count <= 0 ? 1 : (count - 1) / rowsPerImage + 1
+    }
+
+    static func writeImages(_ items: [MaterialSheetItem], options: MaterialSheetExportOptions,
+                            project: String, preparer: String) throws -> URL {
+        let pages = imagePageCount(items.count)
+        let template = makeTemplate(options: options, sheetItems: items, exportProjectName: project, exportPreparer: preparer)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("material_sheet_\(timestampToken())_\(UUID().uuidString.prefix(6))")
+            .appendingPathExtension(pages == 1 ? "png" : "zip")
+        var complete = false
+        defer {
+            if !complete {
+                _ = try? FileOps.removeIfExists(at: url, context: .init(event: "material_sheet.cancel_export",
+                    category: .fileStorage, source: "MaterialSheetExportRenderer.writeImages"))
+            }
+        }
+        var archive = pages > 1 ? try StreamingZipArchiveWriter(fileURL: url) : nil
+        for page in 0..<pages {
+            try Task.checkCancellation()
+            let offset = page * rowsPerImage
+            let end = min(offset + rowsPerImage, items.count)
+            try autoreleasepool {
+                var pageTemplate = template
+                if pages > 1 {
+                    pageTemplate.title += " · " + String(format: AppLocalization.string("sheet.page"),
+                                                            Int64(page + 1), Int64(pages))
+                }
+                guard let data = generateImage(sheetItems: Array(items[offset..<end]), options: options,
+                                               exportProjectName: project, exportPreparer: preparer,
+                                               pageTemplate: pageTemplate, offset: offset, last: page + 1 == pages)
+                else { throw CocoaError(.fileWriteUnknown) }
+                if pages == 1 {
+                    try data.write(to: url, options: .atomic)
+                } else {
+                    try archive?.addFile(path: String(format: "page-%04d.png", page + 1), data: data)
+                }
+            }
+        }
+        _ = try archive?.finish()
+        _ = BackupArchiveSecurity.applyDataProtection(to: url)
+        complete = true
+        return url
+    }
+}
+
+extension MaterialSheetExportRenderer {
     static func generateImage(
         sheetItems: [MaterialSheetItem],
         options: MaterialSheetExportOptions,
         exportProjectName: String,
-        exportPreparer: String
+        exportPreparer: String,
+        pageTemplate: ExportTemplate? = nil,
+        offset: Int = 0,
+        last: Bool = true
     ) -> Data? {
+        guard sheetItems.count <= rowsPerImage else { return nil }
         let columns = activeColumns(options: options, pageWidth: 700)
         let rowHeight: CGFloat = 24
         let totalWidth = max(CGFloat(700), columns.reduce(CGFloat(20)) { $0 + $1.width } + 20)
-        let headerHeight: CGFloat = 178
-        let footerHeight: CGFloat = 158
-        let itemRowCount = max(sheetItems.count, 1)
-        let totalHeight = headerHeight + CGFloat(itemRowCount) * rowHeight + footerHeight
-        let template = makeTemplate(
+
+        let template = pageTemplate ?? makeTemplate(
+            options: options,
             sheetItems: sheetItems,
             exportProjectName: exportProjectName,
             exportPreparer: exportPreparer
         )
 
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: totalWidth, height: max(totalHeight, 220)))
+        func header() -> CGFloat {
+            drawPageHeader(template: template, columns: columns, totalWidth: totalWidth, rowHeight: rowHeight)
+        }
+
+        func footer(_ start: CGFloat) -> CGFloat {
+            guard last else { return start }
+            var y = start
+            y = drawImageTotalsSection(template: template, options: options, at: CGPoint(x: 14, y: y + 10), width: totalWidth - 28)
+            return drawImageSignatureSection(template: template, at: CGPoint(x: 14, y: y + 10), width: totalWidth - 28)
+        }
+
+        // Measure with the same font metrics and wrapping as the final page.
+        var totalHeight: CGFloat = 0
+        _ = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in
+            let rows = CGFloat(max(sheetItems.count, 1)) * rowHeight
+            totalHeight = ceil(footer(header() + rows) + 14)
+        }
+        guard totalHeight.isFinite, totalHeight > 0, totalHeight * totalWidth <= 6_000_000 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.opaque = true
+        format.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: totalWidth, height: max(totalHeight, 220)), format: format)
         return renderer.pngData { context in
             UIColor.white.setFill()
             context.fill(CGRect(x: 0, y: 0, width: totalWidth, height: max(totalHeight, 220)))
 
-            var y: CGFloat = 14
-            y = drawImageDocumentHeader(template: template, at: CGPoint(x: 14, y: y), width: totalWidth - 28)
-            y = drawImageSummarySection(template.summaryRows, at: CGPoint(x: 14, y: y), width: totalWidth - 28)
-            y = drawImageSectionTitle(text("materialSheet.export.detailTable"), at: CGPoint(x: 14, y: y), width: totalWidth - 28)
-            y = drawImageHeader(columns, x: 14, y: y, h: rowHeight)
+            var y = header()
 
             if sheetItems.isEmpty {
                 y = drawImageRow(emptyRowValues(columns: columns), columns, x: 14, y: y, h: rowHeight)
@@ -154,17 +241,17 @@ enum MaterialSheetExportRenderer {
                         options: options,
                         currencyDisplayMode: template.currencyDisplayMode
                     )
-                    rowValues[0] = "\(index + 1)"
+                    rowValues[0] = "\(offset + index + 1)"
                     y = drawImageRow(rowValues, columns, x: 14, y: y, h: rowHeight)
                 }
             }
 
-            y = drawImageTotalsSection(template: template, options: options, at: CGPoint(x: 14, y: y + 10), width: totalWidth - 28)
-            _ = drawImageSignatureSection(template: template, at: CGPoint(x: 14, y: y + 10), width: totalWidth - 28)
+            _ = footer(y)
         }
     }
 
-    private static func makeTemplate(
+    static func makeTemplate(
+        options: MaterialSheetExportOptions,
         sheetItems: [MaterialSheetItem],
         exportProjectName: String,
         exportPreparer: String
@@ -175,8 +262,8 @@ enum MaterialSheetExportRenderer {
             preparer: exportPreparer.trimmingCharacters(in: .whitespacesAndNewlines),
             exportDate: Formatters.date.string(from: Date()),
             itemCount: sheetItems.count,
-            totalEstimate: totalEstimateValue(for: sheetItems),
-            totalLabor: totalLaborValue(for: sheetItems),
+            totalEstimate: options.showPrice ? totalEstimateValue(for: sheetItems) : .zero,
+            totalLabor: options.showLabor ? totalLaborValue(for: sheetItems) : .zero,
             currencyDisplayMode: currentCurrencyDisplayMode()
         )
     }
@@ -222,10 +309,11 @@ enum MaterialSheetExportRenderer {
             columns.append(.init(title: text("materialSheet.export.table.note"), width: 64))
         }
 
-        let fixedWidth = columns.dropFirst().reduce(CGFloat(0)) { $0 + $1.width }
         let contentWidth = pageWidth - 60
-        let nameWidth = max(CGFloat(70), contentWidth - fixedWidth)
-        columns[1] = .init(title: text("materialSheet.export.table.name"), width: nameWidth)
+        let fixedWidth = columns.enumerated().reduce(CGFloat.zero) { $0 + ($1.offset == 1 ? 0 : $1.element.width) }
+        columns[1].width = max(70, contentWidth - fixedWidth)
+        let factor = min(1, contentWidth / (fixedWidth + columns[1].width))
+        for index in columns.indices { columns[index].width *= factor }
         return columns
     }
 

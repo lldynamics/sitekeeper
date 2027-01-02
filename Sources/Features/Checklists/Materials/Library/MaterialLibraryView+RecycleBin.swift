@@ -7,6 +7,7 @@ extension MaterialLibraryView {
 
     func deletedPresetRow(key: String) -> some View {
         MaterialLibraryDeletedPresetRow(key: key) {
+            guard store.canEditBusinessData else { return }
             store.hiddenPresetKeys.remove(key)
             store.scheduleSave()
         }
@@ -14,6 +15,7 @@ extension MaterialLibraryView {
 
     func deletedUserRow(_ item: UserMaterial) -> some View {
         MaterialLibraryDeletedUserRow(item: item) {
+            guard store.canEditBusinessData else { return }
             store.removeDeletedUserMaterials(ids: Set([item.id]))
             store.appendUserMaterial(item)
             store.scheduleSave()
@@ -31,6 +33,7 @@ extension MaterialLibraryView {
     }
 
     func confirmPendingDeleteMaterial() {
+        guard store.canEditBusinessData else { return }
         guard let pendingDeleteTarget else { return }
         switch pendingDeleteTarget {
         case .preset(let item):

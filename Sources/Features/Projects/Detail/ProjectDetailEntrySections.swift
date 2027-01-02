@@ -12,6 +12,8 @@ struct ProjectDetailEntryShortcut: Identifiable {
 
 struct ProjectDetailEntryShortcutsView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .callout) private var scaledIconSize: CGFloat = 24
     let entries: [ProjectDetailEntryShortcut]
 
     private var usesWideLayout: Bool {
@@ -19,6 +21,9 @@ struct ProjectDetailEntryShortcutsView: View {
     }
 
     private var columns: [GridItem] {
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible())]
+        }
         if usesWideLayout {
             return [GridItem(.adaptive(minimum: 176), spacing: AppSpacing.tight)]
         }
@@ -29,7 +34,7 @@ struct ProjectDetailEntryShortcutsView: View {
     }
 
     private var iconSize: CGFloat {
-        usesWideLayout ? 30 : 28
+        max(scaledIconSize, usesWideLayout ? 30 : 28)
     }
 
     private var minHeight: CGFloat {
@@ -44,32 +49,40 @@ struct ProjectDetailEntryShortcutsView: View {
         LazyVGrid(columns: columns, spacing: AppSpacing.tight) {
             ForEach(entries) { entry in
                 Button(action: entry.action) {
-                    HStack(spacing: AppSpacing.tight) {
+                    HStack(spacing: AppSpacing.tight + 2) {
                         Image(systemName: entry.systemImage)
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(entry.tint)
                             .frame(width: iconSize, height: iconSize)
-                            .background(entry.tint.opacity(0.12), in: Circle())
+                            .background(
+                                RoundedRectangle(cornerRadius: AppCornerRadius.small, style: .continuous)
+                                    .fill(entry.tint.opacity(0.14))
+                            )
 
                         VStack(alignment: .leading, spacing: 3) {
                             Text(entry.title)
-                                .font(usesWideLayout ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
+                                .font(usesWideLayout ? .subheadline.weight(.bold) : .caption.weight(.bold))
                                 .foregroundStyle(.primary)
-                                .appListPrimaryTextLayout(lines: 1)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(entry.subtitle)
                                 .font((usesWideLayout ? Font.caption : Font.caption2).weight(.medium))
                                 .foregroundStyle(entry.statusColor)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.72)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .monospacedDigit()
                         }
                         Spacer(minLength: 0)
                     }
                     .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
                     .padding(.horizontal, horizontalPadding)
-                    .padding(.vertical, 6)
-                    .background(Color.appPrimarySurfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(.vertical, 8)
+                    .background(Color.appSubCardBackground, in: RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                            .stroke(Color.appEngineeringStroke, lineWidth: 1)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)

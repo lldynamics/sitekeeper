@@ -192,12 +192,12 @@ struct MaterialLibraryBatchAppendForm: View {
 
     var body: some View {
         Form {
-            Section(String(format: AppLocalization.string("已选材料 (%d)"), context.materials.count)) {
+            Section(String(format: AppLocalization.string("已选材料 (%lld)"), Int64(context.materials.count))) {
                 ForEach(context.materials.prefix(5)) { item in
                     Text(item.displayName)
                 }
                 if context.materials.count > 5 {
-                    Text(String(format: AppLocalization.string("其余 %d 项将在保存后一并加入"), context.materials.count - 5))
+                    Text(String(format: AppLocalization.string("其余 %lld 项将在保存后一并加入"), Int64(context.materials.count - 5)))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

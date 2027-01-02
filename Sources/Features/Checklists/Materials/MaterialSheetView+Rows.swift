@@ -9,7 +9,8 @@ extension MaterialSheetView {
             isExpanded: isExpanded,
             accessibilityLabel: MaterialSheetLogicHelpers.materialItemAccessibilityLabel(
                 item.wrappedValue,
-                isExpanded: isExpanded
+                isExpanded: isExpanded,
+                masked: AppPrivacyMask.isEnabledForDisplay
             ),
             photoSelection: photoSelectionBinding(for: itemID),
             suggestedPrice: MaterialSheetLogicHelpers.suggestedUnitPrice(
@@ -35,20 +36,19 @@ extension MaterialSheetView {
 
     func librarySearchRow(entry: MaterialPriceEntry) -> some View {
         Button {
-            addToSheet(name: entry.name, spec: entry.specification, unit: entry.unit, price: entry.referencePrice.wireText)
+            addToSheet(MaterialSheetItem(priceEntry: entry))
             searchText = ""
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.name).font(.body.weight(.medium)).foregroundStyle(.primary)
-                    if !entry.specification.isEmpty {
-                        Text(entry.specification).font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text([entry.specification, entry.brand, entry.supplier].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 HStack(spacing: 4) {
                     if !entry.referencePrice.isEmpty {
-                        Text("¥\(entry.referencePrice)").font(.caption).foregroundStyle(Color.appPrimaryAction)
+                        Text(AppPrivacyMask.displayMoney("\(ExportCurrencyDisplayMode.preferred.currencySymbol)\(entry.referencePrice)")).font(.caption).foregroundStyle(Color.appPrimaryAction)
                     }
                     Text(entry.unit).font(.caption).foregroundStyle(.secondary)
                     Text(AppLocalization.string("材料库"))
@@ -65,9 +65,9 @@ extension MaterialSheetView {
         }
     }
 
-    func presetSearchRow(material: CommonMaterial) -> some View {
+    func presetSearchRow(material: MaterialSheetSuggestion) -> some View {
         Button {
-            addToSheet(name: material.name, spec: material.specification, unit: material.unit)
+            addToSheet(MaterialSheetItem(suggestion: material))
             searchText = ""
         } label: {
             HStack {
@@ -78,7 +78,7 @@ extension MaterialSheetView {
                 Spacer()
                 HStack(spacing: 4) {
                     Text(material.unit).font(.caption).foregroundStyle(.secondary)
-                    Text(AppLocalization.string("预置材料"))
+                    Text(material.source)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)

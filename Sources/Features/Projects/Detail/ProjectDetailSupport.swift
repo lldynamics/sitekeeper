@@ -14,7 +14,7 @@ struct ProjectDrawingTimelineSheet: View {
                 if drawings.isEmpty {
                     ContentUnavailableView(
                         AppLocalization.string("暂无版本记录"),
-                        systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90",
+                        systemImage: "clock.arrow.circlepath",
                         description: Text(AppLocalization.string("同名图纸导入新版本后，可在这里查看版本时间线。"))
                     )
                 } else {
@@ -48,21 +48,39 @@ struct ProjectDrawingTimelineSheet: View {
                                     .font(.caption2)
                                     .foregroundStyle(.appRisk)
                             }
-                            HStack(spacing: 16) {
-                                Button(AppLocalization.string("打开")) {
+                            HStack(spacing: AppSpacing.normal) {
+                                Button {
                                     onPreview(drawing)
+                                } label: {
+                                    Label(AppLocalization.string("打开"), systemImage: "doc.viewfinder")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .font(.caption)
-                                Button(AppLocalization.string("编辑")) {
+                                .buttonStyle(.borderless)
+                                .tint(Color.appPrimaryAction)
+                                Button {
                                     onEdit(drawing)
                                     dismiss()
+                                } label: {
+                                    Label(AppLocalization.string("编辑"), systemImage: "pencil")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .font(.caption)
+                                .buttonStyle(.borderless)
+                                .tint(Color.appDoc)
                                 if !drawing.isCurrentVersion {
-                                    Button(AppLocalization.string("设为当前版")) {
+                                    Button {
                                         onSetCurrent(drawing)
+                                    } label: {
+                                        Text(AppLocalization.string("设为当前版"))
+                                            .font(.caption.weight(.semibold))
+                                            .frame(minHeight: 44)
+                                            .contentShape(Rectangle())
                                     }
-                                    .font(.caption)
+                                    .buttonStyle(.borderless)
+                                    .tint(Color.appSuccess)
                                 }
                             }
                         }

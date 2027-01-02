@@ -52,13 +52,14 @@ require_pattern_in_any() {
 
 FORBIDDEN_PRODUCTION_SYMBOLS=(
   LibreDWG
+  CLibreDWG
   CADMetalRenderer
   CADRendererProvider
   SiteKeeperCADKernel
 )
 
 PRODUCTION_SCAN_PATHS=()
-for path in Sources Widget project.yml sitekeeper.xcodeproj/project.pbxproj; do
+for path in Sources Widget project.yml sitekeeper.xcodeproj/project.pbxproj Native/AcadRustBridge/src; do
   if [[ -e "$path" ]]; then
     PRODUCTION_SCAN_PATHS+=("$path")
   fi
@@ -73,12 +74,12 @@ for symbol in "${FORBIDDEN_PRODUCTION_SYMBOLS[@]}"; do
   RG_ARGS+=(--regexp "$symbol")
 done
 
-FORBIDDEN_MATCHES="$(policy_search "${RG_ARGS[@]}" "${PRODUCTION_SCAN_PATHS[@]}" || true)"
+FORBIDDEN_MATCHES="$(policy_matches "${RG_ARGS[@]}" "${PRODUCTION_SCAN_PATHS[@]}")"
 if [[ -n "$FORBIDDEN_MATCHES" ]]; then
   echo "[drawing-release-boundary] FAIL: removed CAD kernel symbols still appear in production target inputs:" >&2
   echo "$FORBIDDEN_MATCHES" >&2
   echo >&2
-  echo "Keep the production app on drawing ledger/original-file management only; do not reintroduce the removed CAD kernel path." >&2
+  echo "Keep the production app on the MPL-2.0 acadrust CAD bridge and drawing ledger; do not reintroduce removed GPL CAD kernel symbols." >&2
   exit 1
 fi
 
@@ -101,4 +102,19 @@ require_pattern "export option preserves drawing index" "Sources/Shared/Services
 require_pattern "CSV export preserves drawing index" "Sources/Shared/Services/Reporting/ReportBuilder+CSVSections.swift" "project_drawings"
 require_pattern "user export flow exposes drawing index" "Sources/Features/Profile/Exports/ExportView.swift" "includeProjectDrawings"
 
-echo "[drawing-release-boundary] PASS: removed CAD kernel symbols are absent and drawing ledger/export contracts remain present."
+require_file "built-in CAD XCFramework" "Vendor/AcadRustBridge/CAcadRustBridge.xcframework/Info.plist"
+cmp -s \
+  "Native/AcadRustBridge/include/CAcadRustBridge.h" \
+  "Vendor/AcadRustBridge/CAcadRustBridge.xcframework/ios-arm64/Headers/CAcadRustBridge.h" \
+  || fail "XCFramework ios-arm64 header drifted from Native/AcadRustBridge/include/CAcadRustBridge.h"
+cmp -s \
+  "Native/AcadRustBridge/include/CAcadRustBridge.h" \
+  "Vendor/AcadRustBridge/CAcadRustBridge.xcframework/ios-arm64_x86_64-simulator/Headers/CAcadRustBridge.h" \
+  || fail "XCFramework simulator header drifted from Native/AcadRustBridge/include/CAcadRustBridge.h"
+python3 scripts/cad/verify_bridge.py
+require_pattern "MPL-2.0 CAD parser attribution" "THIRD_PARTY_NOTICES.md" "acadrust"
+require_pattern "Bundled MPL-2.0 CAD parser attribution" "Sources/Resources/Legal/THIRD-PARTY-NOTICES.txt" "acadrust"
+require_pattern "CAD preview route" "Sources/Shared/Views/AppFilePreview.swift" "case cad"
+require_pattern "built-in CAD document viewer" "Sources/Shared/Views/CAD/AppCADDocumentView.swift" "struct AppCADDocumentView"
+
+echo "[drawing-release-boundary] PASS: removed GPL CAD kernel symbols are absent and built-in CAD/ledger/export contracts remain present."

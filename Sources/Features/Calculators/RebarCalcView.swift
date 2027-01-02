@@ -2,12 +2,20 @@ import SwiftUI
 
 struct RebarCalcView: View {
     @State private var dia = "12"
-    @State private var len = "9"
+    @State private var len: String
     @State private var qty = "30"
     @State private var price = ""
     @State private var resultModel: CalculationResult?
     @State private var didAttemptSubmit = false
     @FocusState private var isInputFocused: Bool
+
+    init(prefill: CADCalculatorPrefill? = nil) {
+        if let l = prefill?.lengthMeters, l > 0 {
+            _len = State(initialValue: String(format: "%.2f", l))
+        } else {
+            _len = State(initialValue: "9")
+        }
+    }
 
     private var diameterRule: CalculatorNumericFieldRule {
         CalculatorNumericFieldRule(
@@ -122,6 +130,9 @@ struct RebarCalcView: View {
                 CalculatorResultPanel(cardTitle: CalculatorCopy.rebarResultTitle, result: resultModel)
             }
         }
+        .liveCalculator([dia, len, qty, price], result: resultModel, focus: $isInputFocused, parameters: [
+            .number(.rebarDiameter, $dia, "12", diameterRule)
+        ], calculate: calc)
     }
 
     private func calc() {
@@ -148,14 +159,17 @@ struct RebarCalcView: View {
             formula: CalculatorResultCopy.rebarFormula(),
             items: items
         )
+        resultModel?.structuredMaterialItems = [
+            CalculatorMaterialDraft(
+                name: "\(CalculatorCopy.rebarTool) Ø\(dia)",
+                quantity: NumericInputSupport.quantity(String(format: "%.2f", tw)),
+                unit: "kg"
+            )
+        ]
         resultModel?.historyDraft = .init(
             tool: CalculatorCopy.rebarTool,
             input: CalculatorFormatting.rebarSpec(diameter: dia, length: len, quantity: qty),
             result: CalculatorHistoryCopy.weightResult(prefix: CalculatorCopy.totalWeightPrefix, value: tw)
         )
-        dia = NumericInputSupport.normalizedStorageText(dia, kind: .quantity, preservingInvalid: false)
-        len = NumericInputSupport.normalizedStorageText(len, kind: .quantity, preservingInvalid: false)
-        qty = NumericInputSupport.normalizedStorageText(qty, kind: .quantity, preservingInvalid: false)
-        price = NumericInputSupport.normalizedStorageText(price, kind: .amount, preservingInvalid: false)
     }
 }

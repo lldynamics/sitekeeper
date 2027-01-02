@@ -7,6 +7,7 @@ struct CalculationResult {
     // A snapshot of the inputs used for this result; persisted only by an explicit save.
     var historyDraft: HistoryDraft?
     var materialDraft: CalculatorMaterialDraft? = nil
+    var structuredMaterialItems: [CalculatorMaterialDraft] = []
 
     struct HistoryDraft: Equatable {
         let tool: String

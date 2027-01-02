@@ -31,14 +31,14 @@ struct BookCounterpartyHeader: View {
             HStack(spacing: AppSpacing.tight) {
                 if unsettledCount > 0 {
                     Text(String(format: AppLocalization.string("未结清 %lld"), Int64(unsettledCount)))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.appOnWarning)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color.appWarning, in: Capsule())
                 }
                 if missingReceiptCount > 0 {
                     Text(String(format: AppLocalization.string("缺票 %lld"), Int64(missingReceiptCount)))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.appOnFinance)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color.appFinance, in: Capsule())
@@ -100,7 +100,7 @@ struct BookCounterpartyRecordRow: View {
                 Text(record.normalizedDirection.displayName)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(record.normalizedDirection == .income ? Color.appSuccess : Color.appRisk)
-                Text(ReportBuilder.money(record.amount))
+                Text(AppPrivacyMask.displayMoney(record.amount))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(record.normalizedDirection == .income ? Color.appSuccess : Color.appRisk)
             }

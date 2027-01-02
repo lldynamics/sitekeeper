@@ -3,6 +3,7 @@ import Foundation
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct BackupExportTests {
     @Test func snapshotRoundtrip() throws {
         let original = BackupSnapshot(
@@ -274,5 +275,49 @@ struct BackupExportTests {
             Issue.record("收到意外错误：\(error.localizedDescription)")
         }
         try zip.close()
+    }
+}
+
+extension BackupExportTests {
+    @Test func failedArchiveMoveRemovesBothTemporarySourceAndStagingDirectory() throws {
+        let source = StreamingZipArchiveWriter.makeTemporaryFileURL(prefix: "failed-export")
+        try Data([0, 1]).write(to: source)
+        var stagedDirectory: URL?
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            if let stagedDirectory { try? FileManager.default.removeItem(at: stagedDirectory) }
+        }
+        #expect(throws: CocoaError.self) {
+            try ExportFileURLPreparer.prepareTemporaryArchive(source, suggestedFileName: "export.zip") { _, target in
+                stagedDirectory = target.deletingLastPathComponent()
+                try Data([0]).write(to: target)
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+        let directory = try #require(stagedDirectory)
+        #expect(!FileManager.default.fileExists(atPath: source.path))
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    @Test func handoffSummaryReportsTheSizeOfTheMovedArchive() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = DataStore(storageDirectory: directory)
+        await store.awaitInitialLoad()
+        defer {
+            store.dataHealthScanTask?.cancel()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let project = Project(name: "交接测试", location: "")
+        store.replaceProjects([project])
+        try await store.flushSaveOrThrow()
+        let result = try await ProjectHandoffPackageService.exportArchive(
+            projectID: project.id, projectName: project.name, store: store,
+            progress: { _ in }, shouldCancel: { false }
+        )
+        defer { ExportFileURLPreparer.cleanup(fileURL: result.preparedFileURL) }
+        let bytes = QuickNoteAttachmentStorage.fileSize(at: result.preparedFileURL)
+        #expect(bytes > 0)
+        #expect(result.summary.contains(QuickNoteAttachmentStorage.formattedFileSize(bytes)))
     }
 }

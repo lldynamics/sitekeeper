@@ -4,6 +4,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct SiteTodoDraftTests {
     private func temporaryRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("todo-draft-tests-\(UUID().uuidString)", isDirectory: true)
@@ -209,5 +210,57 @@ struct SiteTodoDraftTests {
         #expect(try drafts.load(SiteTodoFormDraft.self, key: key) == draft)
         try drafts.discardTodo(key: key, in: store)
         #expect(try drafts.load(SiteTodoFormDraft.self, key: key) == nil)
+    }
+}
+
+extension SiteTodoDraftTests {
+    @Test func failedPhotoCommitCanBeDiscardedAfterAttemptFilesWereRemoved() async throws {
+        enum Failure: Error { case injected }
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DataStore(storageDirectory: root)
+        await store.awaitInitialLoad()
+        let drafts = BusinessDraftStore.scoped(to: store.storeURL)
+        let key = BusinessDraftStore.Key.todo(projectID: nil)
+        let id = UUID()
+        let draft = SiteTodoFormDraft(record: SiteTodo(title: "Evidence"), beforePhotoID: id)
+        try drafts.savePhoto(TestFixtures.makeJPEGData(), id: id, key: key)
+        try drafts.save(draft, key: key)
+        do {
+            _ = try await drafts.commitTodo(draft, key: key, editing: false, in: store, persist: { throw Failure.injected })
+            Issue.record("Expected persistence failure")
+        } catch Failure.injected {}
+        let pending = try drafts.pendingPhotoFiles(key: key)
+        #expect(pending.count == 1)
+        #expect(pending.allSatisfy { !PhotoStorage.exists(fileName: $0) })
+        try drafts.discardTodo(key: key, in: store)
+        #expect(!drafts.hasDraft(key))
+        #expect(try drafts.pendingPhotoFiles(key: key).isEmpty)
+        #expect(store.siteTodos.isEmpty)
+    }
+
+    @Test func discardingTodoPreservesAcceptanceAliasesAndOtherDraftAttempts() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DataStore(storageDirectory: root)
+        await store.awaitInitialLoad()
+        let drafts = BusinessDraftStore.scoped(to: store.storeURL)
+        let key = BusinessDraftStore.Key.todo(projectID: nil)
+        let other = BusinessDraftStore.Key.daily(projectID: nil)
+        let image = try TestFixtures.makeJPEGData()
+        let first = UUID(), second = UUID()
+        let evidence = try PhotoStorage.saveOrThrow(original: image, logId: first)
+        defer { PhotoStorage.delete(fileNames: [evidence]) }
+        let shared = try PhotoStorage.saveOrThrow(original: image, logId: second)
+        defer { PhotoStorage.delete(fileNames: [shared]) }
+        let record = ProjectAcceptanceRecord(title: "Inspection", photoFileNames: [evidence.uppercased()])
+        store.appendProject(Project(name: "Site", location: "", acceptanceRecords: [record]))
+        try drafts.registerPhotoAttempt(id: first, count: 1, key: key)
+        try drafts.registerPhotoAttempt(id: second, count: 1, key: key)
+        try drafts.registerPhotoAttempt(id: second, count: 1, key: other)
+        try drafts.discardTodo(key: key, in: store)
+        #expect(PhotoStorage.data(for: evidence) == image)
+        #expect(PhotoStorage.data(for: shared) == image)
+        #expect(try drafts.pendingPhotoFiles(key: other) == [shared])
     }
 }

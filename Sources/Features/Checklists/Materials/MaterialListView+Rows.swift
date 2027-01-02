@@ -16,23 +16,7 @@ extension MaterialListView {
                 .accessibilityHint(AppLocalization.string("双击切换选中状态"))
             }
 
-            let quantityText = UnitDisplay.quantityWithUnit(item.quantity, unit: item.unit, useMetric: useMetric)
-            let specText = [item.specification, item.brand, item.supplier].filter { !$0.isEmpty }.joined(separator: " · ")
-            let projectText = item.projectId.flatMap { id in store.projects.first(where: { $0.id == id })?.name } ?? AppLocalization.string("未归属")
-            let meta = [quantityText, specText, projectText].filter { !$0.isEmpty }.joined(separator: " · ")
-            let totalText = item.unitPrice.isPositive ? ReportBuilder.money(ReportBuilder.materialLineTotal(item)) : ""
-            let noteText = item.arrivalDate.isEmpty
-                ? item.purchaseStatus.displayName
-                : String(format: AppLocalization.string("%@ · 进场 %@"), item.purchaseStatus.displayName, item.arrivalDate.storageText)
-            BusinessRecordRow(
-                icon: "shippingbox.fill",
-                iconColor: purchaseStatusColor(item.purchaseStatus),
-                title: item.name,
-                meta: meta,
-                note: noteText,
-                trailing: totalText,
-                trailingColor: Color.appPrimaryAction
-            )
+            materialDetails(item)
             Spacer()
             if !isSelecting {
                 Button {
@@ -66,6 +50,27 @@ extension MaterialListView {
                 Button(AppLocalization.string("到货入库"), systemImage: "shippingbox.and.arrow.backward") { receivingMaterial = item }
             }
         }
+    }
+
+    @ViewBuilder
+    private func materialDetails(_ item: MaterialItem) -> some View {
+        let quantityText = UnitDisplay.quantityWithUnit(item.quantity, unit: item.unit, useMetric: useMetric)
+        let specText = [item.specification, item.brand, item.supplier].filter { !$0.isEmpty }.joined(separator: " · ")
+        let projectText = item.projectId.flatMap { id in store.projects.first(where: { $0.id == id })?.name } ?? AppLocalization.string("未归属")
+        let meta = [quantityText, specText, projectText].filter { !$0.isEmpty }.joined(separator: " · ")
+        let totalText = item.unitPrice.isPositive ? AppPrivacyMask.displayMoney(ReportBuilder.materialLineTotal(item)) : ""
+        let noteText = item.arrivalDate.isEmpty
+            ? item.purchaseStatus.displayName
+            : String(format: AppLocalization.string("%@ · 进场 %@"), item.purchaseStatus.displayName, item.arrivalDate.storageText)
+        BusinessRecordRow(
+            icon: "shippingbox.fill",
+            iconColor: purchaseStatusColor(item.purchaseStatus),
+            title: item.name,
+            meta: meta,
+            note: noteText,
+            trailing: totalText,
+            trailingColor: Color.appPrimaryAction
+        )
     }
 
     var bulkProjectForm: some View {

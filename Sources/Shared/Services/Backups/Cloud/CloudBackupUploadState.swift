@@ -25,6 +25,7 @@ enum CloudBackupUploadState: Equatable, Sendable {
 struct CloudBackupUploadObservation: Sendable {
     let isUploaded: Bool?
     var errorMessage: String?
+    var inferredFromPlaceholder = false
 }
 
 enum CloudBackupRetentionPolicy {
@@ -35,16 +36,17 @@ enum CloudBackupRetentionPolicy {
     static func automaticBackupBlockReason(in files: [CloudBackupFile], pendingFileName: String) -> String? {
         guard !pendingFileName.isEmpty else { return nil }
         guard let file = files.first(where: { $0.fileName == pendingFileName }) else { return unconfirmedStatusMessage }
-        return file.uploadState == .uploaded ? nil : file.uploadState.statusMessage
+        if file.hasConfirmedUpload { return nil }
+        return file.uploadState == .uploaded ? unconfirmedStatusMessage : file.uploadState.statusMessage
     }
 
     static func pendingUpload(in files: [CloudBackupFile], fileName: String) -> CloudBackupFile? {
-        files.first { $0.fileName == fileName && $0.uploadState != .uploaded }
+        files.first { $0.fileName == fileName && !$0.hasConfirmedUpload }
     }
 
     static func removableBackups(_ files: [CloudBackupFile], keeping count: Int) -> [CloudBackupFile] {
         guard count > 0 else { return [] }
-        let confirmed = files.filter { $0.uploadState == .uploaded }.sorted { lhs, rhs in
+        let confirmed = files.filter(\.hasConfirmedUpload).sorted { lhs, rhs in
             if lhs.modifiedAt == rhs.modifiedAt { return lhs.fileName > rhs.fileName }
             return lhs.modifiedAt > rhs.modifiedAt
         }
@@ -58,7 +60,7 @@ enum CloudBackupRetentionPolicy {
     }
 
     static func latestConfirmedDate(_ files: [CloudBackupFile]) -> Date? {
-        files.filter { $0.uploadState == .uploaded }.map(\.modifiedAt).max()
+        files.filter(\.hasConfirmedUpload).map(\.modifiedAt).max()
     }
 }
 

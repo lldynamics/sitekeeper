@@ -79,7 +79,9 @@ struct ProjectContactDatabaseView: View {
     }
 
     var body: some View {
-        SearchableDatabaseView(
+        let summaries = contactSummaries()
+        let duplicates = duplicatePhoneGroups
+        return SearchableDatabaseView(
             title: AppLocalization.string("联系人"),
             searchText: $searchText,
             searchPrompt: AppLocalization.string("搜索姓名、电话、公司、项目"),
@@ -124,8 +126,8 @@ struct ProjectContactDatabaseView: View {
                     projectName: projectName(contact.projectId),
                     showsProjectName: true,
                     showsPhoneActions: true,
-                    crmSummary: contactCRMSummary(for: contact),
-                    linkedProjectNames: linkedProjectNames(for: contact)
+                    crmSummary: summaries[contact.id]?.summary,
+                    linkedProjectNames: summaries[contact.id]?.linked ?? []
                 )
             },
             headerContent: {
@@ -135,62 +137,21 @@ struct ProjectContactDatabaseView: View {
                         .listRowBackground(Color.clear)
                 }
 
-                if selectedProjectId == nil && !duplicatePhoneGroups.isEmpty {
-                    Section(AppLocalization.string("疑似重复联系人")) {
-                        ForEach(duplicatePhoneGroups, id: \.phone) { group in
-                            DisclosureGroup(String(format: AppLocalization.string("%@ · %lld 条"), group.phone, Int64(group.contacts.count))) {
-                                ForEach(group.contacts) { contact in
-                                    ContactPickerRowView(
-                                        contact: contact,
-                                        projectName: projectName(contact.projectId),
-                                        showsProjectName: true,
-                                        showsPhoneActions: true,
-                                        linkedProjectNames: linkedProjectNames(for: contact)
-                                    )
-                                }
-                                Button {
-                                    mergeConfirmPhone = group.phone
-                                    showMergeConfirm = true
-                                } label: {
-                                    Label(AppLocalization.string("合并为同一联系人"), systemImage: "arrow.triangle.merge")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(Color.appWarning)
-                                }
-                            }
-                        }
-                    }
+                if selectedProjectId == nil && !duplicates.isEmpty {
+                    duplicateContactsSection(duplicates: duplicates, summaries: summaries)
                 }
             },
             footerContent: {
                 EmptyView()
             },
             toolbarContent: {
-                Menu {
-                    Button {
-                        beginSystemContactImport()
-                    } label: {
-                        Label(AppLocalization.string("导入本机联系人"), systemImage: "person.badge.plus")
-                    }
-                    Button {
-                        exportContactsVCard()
-                    } label: {
-                        Label(AppLocalization.string("导出联系人 vCard"), systemImage: "square.and.arrow.up")
-                    }
-                    Button {
-                        showAdd = true
-                    } label: {
-                        Label(AppLocalization.string("新增联系人"), systemImage: "plus")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle").visibleIconStyle()
-                }
-                .buttonStyle(.appIcon())
-                .accessibilityLabel(AppLocalization.string("更多操作"))
+                databaseToolbarContent
             }
         )
         .onAppear(perform: openFocusedContactIfNeeded)
         .sheet(isPresented: $showAdd) {
-            ProjectContactDatabaseEditSheet(contact: nil, projects: projects, initialProjectId: selectedProjectId) { contact in
+            ProjectContactDatabaseEditSheet(contact: nil, projects: projects, initialProjectId: selectedProjectId ?? store.currentEntryProjectID) { contact in
+                guard store.canEditBusinessData else { return }
                 store.upsertProjectContact(contact, insertAtTopWhenNew: true)
                 store.scheduleSave()
                 showAdd = false
@@ -198,6 +159,7 @@ struct ProjectContactDatabaseView: View {
         }
         .sheet(item: $editingContact) { contact in
             ProjectContactDatabaseEditSheet(contact: contact, projects: projects, initialProjectId: contact.projectId) { updated in
+                guard store.canEditBusinessData else { return }
                 store.upsertProjectContact(updated)
                 store.scheduleSave()
                 editingContact = nil
@@ -228,7 +190,7 @@ struct ProjectContactDatabaseView: View {
             Text(importFeedbackMessage)
         }
         .confirmationDialog(AppLocalization.string("合并联系人？"), isPresented: $showMergeConfirm, titleVisibility: .visible) {
-            Button(AppLocalization.string("合并，保留第一个项目的联系人"), role: .destructive) {
+            Button(AppLocalization.string("确认合并联系人"), role: .destructive) {
                 if let phone = mergeConfirmPhone {
                     mergeDuplicateContacts(phone: phone)
                 }
@@ -236,13 +198,93 @@ struct ProjectContactDatabaseView: View {
             Button(AppLocalization.string("取消"), role: .cancel) {}
         } message: {
             if let phone = mergeConfirmPhone,
-               let group = duplicatePhoneGroups.first(where: { $0.phone == phone }) {
-                Text(String(format: AppLocalization.string("将删除 %lld 个重复联系人，仅保留每个项目中身份信息最完整的记录。"), Int64(group.contacts.count - 1)))
+               let group = duplicatePhoneGroups.first(where: { $0.phone == phone }),
+               let primary = preferredContact(group.contacts) {
+                let identity = [primary.name, primary.company, projectName(primary.projectId)].filter { !$0.isEmpty }.joined(separator: " · ")
+                let notes = Self.mergedNotes(group.contacts, primary: primary)
+                let retained = String(format: AppLocalization.string("保留联系人 %@"), identity)
+                let combined = String(format: AppLocalization.string("合并后的备注 %@"), notes)
+                Text(notes.isEmpty ? retained : retained + "\n" + combined)
             }
         }
         .operationToast(notice: $operationNotice)
         .onDisappear {
             undoableDeletion.flushPendingCommit()
+        }
+    }
+}
+
+private extension ProjectContactDatabaseView {
+    func duplicateContactsSection(
+        duplicates: [(phone: String, contacts: [ProjectContact])],
+        summaries: [UUID: (summary: String, linked: [String])]
+    ) -> some View {
+        Section {
+            ForEach(duplicates, id: \.phone) { group in
+                DisclosureGroup(String(format: AppLocalization.string("%@ · %lld 条"), group.phone, Int64(group.contacts.count))) {
+                    ForEach(group.contacts) { contact in
+                        ContactPickerRowView(
+                            contact: contact,
+                            projectName: projectName(contact.projectId),
+                            showsProjectName: true,
+                            showsPhoneActions: true,
+                            linkedProjectNames: summaries[contact.id]?.linked ?? []
+                        )
+                    }
+                    Button {
+                        mergeConfirmPhone = group.phone
+                        showMergeConfirm = true
+                    } label: {
+                        Label(AppLocalization.string("合并为同一联系人"), systemImage: "arrow.triangle.merge")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.appWarning)
+                    }
+                }
+            }
+        } header: {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color.appWarning)
+                Text(AppLocalization.string("疑似重复联系人"))
+                Text("\(duplicates.count)")
+                    .font(.caption2.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.appWarning)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.appWarning.opacity(0.14), in: Capsule())
+            }
+        }
+    }
+
+    var databaseToolbarContent: some View {
+        HStack(spacing: 4) {
+            Button {
+                showAdd = true
+            } label: {
+                Image(systemName: "plus").visibleIconStyle()
+            }
+            .buttonStyle(.appIcon())
+            .accessibilityLabel(AppLocalization.string("新增联系人"))
+            .accessibilityIdentifier("contact-database-add")
+
+            Menu {
+                Button {
+                    beginSystemContactImport()
+                } label: {
+                    Label(AppLocalization.string("导入本机联系人"), systemImage: "person.badge.plus")
+                }
+                Button {
+                    exportContactsVCard()
+                } label: {
+                    Label(AppLocalization.string("导出联系人 vCard"), systemImage: "square.and.arrow.up")
+                }
+                .disabled(filteredContacts.isEmpty)
+            } label: {
+                Image(systemName: "ellipsis.circle").visibleIconStyle()
+            }
+            .buttonStyle(.appIcon())
+            .accessibilityLabel(AppLocalization.string("更多操作"))
         }
     }
 }

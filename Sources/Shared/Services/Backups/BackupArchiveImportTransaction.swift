@@ -13,30 +13,34 @@ extension BackupImportCoordinator {
     ) async throws -> BackupEmbeddedRestoreCounts {
         let appliedSnapshot = store.makeSnapshot(includePhotoFiles: false)
         let storeURL = store.storeURL
+        // Allow for a schema migration copy, plus a recovery copy when the live
+        // store could not be read. The journal accounts for its own copy separately.
+        let originalMetadataPreservations = store.loadState == .failed ? 2 : 1
         var failedStage = "commit_files"
         var metadataCommitted = false
         do {
-            let metadataAfter = try BackupArchiveRestoreJournal.encodeMetadata(appliedSnapshot)
-            let restoredCounts = try await FileIOTaskRunner.run(
+            let (restoredCounts, metadataAfter) = try await FileIOTaskRunner.run(
                 priority: .userInitiated,
                 logContext: .init(
                     event: "backup.import.commit_restore_files",
                     source: "BackupImportCoordinator.commitAndPersistImport",
                     category: .zipArchive,
-                    details: [
-                        "file": sourceFileName,
-                        "mode": importMode.rawValue
-                    ]
+                    details: ["file": sourceFileName, "mode": importMode.rawValue]
                 )
             ) {
-                try restoreTransaction.commit(
+                // The journal and the store must receive the exact same bytes.
+                let encoded = try BackupArchiveRestoreJournal.encodeMetadata(appliedSnapshot)
+                try Task.checkCancellation()
+                let counts = try restoreTransaction.commit(
                     policy: restorePolicy, storeURL: storeURL,
-                    metadataAfter: metadataAfter
+                    metadataAfter: encoded, originalMetadataPreservations: originalMetadataPreservations
                 )
+                return (counts, encoded)
             }
             failedStage = "persist_metadata"
             onPersistingMetadata()
             try await store.persistAppliedBackup(encodedData: metadataAfter)
+            store.dataVersion = UUID()
             metadataCommitted = true
             try await Task.detached(priority: .utility) { try restoreTransaction.finalizeOrThrow() }.value
             return restoredCounts
@@ -67,7 +71,9 @@ extension BackupImportCoordinator {
             // A failed atomic import write leaves the original disk metadata intact.
             // In particular, never overwrite an unreadable original during rollback.
             if store.loadState == .ready {
-                try await store.persistAppliedBackup()
+                // Re-persisting the same library is not an import boundary, even when
+                // only the timestamp changes or the encoded bytes match exactly.
+                try await store.persistAppliedBackup(previousPolicy: .retain)
             }
         } catch {
             StorageIssueLog.recordEvent(

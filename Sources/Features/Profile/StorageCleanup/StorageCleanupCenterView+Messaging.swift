@@ -33,7 +33,9 @@ extension StorageCleanupCenterView {
         StorageCleanupMessagingService.latestBackupDate(
             localBackupLastSuccessAt: localBackupLastSuccessAt,
             cloudBackupLastSuccessAt: cloudBackupLastSuccessAt,
-            latestCloudBackupDate: cloudBackups.first?.modifiedAt
+            latestCloudBackupDate: CloudBackupRetentionPolicy.latestConfirmedDate(
+                CloudBackupService.localBackups(cloudBackups).filter { $0.scope == .complete }
+            )
         )
     }
 }

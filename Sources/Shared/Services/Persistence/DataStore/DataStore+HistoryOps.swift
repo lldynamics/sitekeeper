@@ -22,12 +22,7 @@ extension DataStore {
 
     func mergeHistoryRecordsByID(_ records: [HistoryRecord]) {
         guard !records.isEmpty else { return }
-        var current = historyRecords
-        var existingIDs = Set(current.map(\.id))
-        for record in records where existingIDs.insert(record.id).inserted {
-            current.append(record)
-        }
-        replaceHistoryRecords(current)
+        replaceHistoryRecords(mergedUniqueByID(historyRecords, with: records))
     }
 
     func restoreHistoryRecords(from deletion: DataStoreRemovalResult<HistoryRecord>) {
@@ -41,16 +36,8 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<HistoryRecord> {
-        guard !ids.isEmpty else {
-            return DataStoreRemovalResult(
-                snapshot: historyRecords,
-                removed: [],
-                audit: audit,
-                deferredFileCleanup: deferredFileCleanup
-            )
-        }
-        return removeHistoryRecords(
-            where: { ids.contains($0.id) },
+        removeElements(
+            from: historyRecords, ids: ids, id: \.id, replace: replaceHistoryRecords,
             audit: audit,
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
@@ -63,47 +50,11 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<HistoryRecord> {
-        removeHistoryRecords(
-            where: { _ in true },
+        removeElements(
+            from: historyRecords, where: { _ in true }, replace: replaceHistoryRecords,
             audit: audit,
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
         )
-    }
-
-    @discardableResult
-    private func removeHistoryRecords(
-        where shouldRemove: (HistoryRecord) -> Bool,
-        audit: DataStoreDeletionAuditContext? = nil,
-        deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
-        recordsAuditImmediately: Bool = false
-    ) -> DataStoreRemovalResult<HistoryRecord> {
-        let snapshot = historyRecords
-        let removed = snapshot.filter(shouldRemove)
-        guard !removed.isEmpty else {
-            return DataStoreRemovalResult(
-                snapshot: snapshot,
-                removed: [],
-                audit: audit,
-                deferredFileCleanup: deferredFileCleanup
-            )
-        }
-
-        var values = snapshot
-        values.removeAll(where: shouldRemove)
-        replaceHistoryRecords(values)
-
-        let result = DataStoreRemovalResult(
-            snapshot: snapshot,
-            removed: removed,
-            audit: audit,
-            deferredFileCleanup: deferredFileCleanup
-        )
-        if recordsAuditImmediately {
-            result.recordAuditStarted()
-            result.performDeferredFileCleanup()
-            result.recordAuditSucceeded()
-        }
-        return result
     }
 }

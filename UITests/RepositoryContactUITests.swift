@@ -20,7 +20,7 @@ final class RepositoryContactUITests: RepositoryUITestCase {
         XCTAssertTrue(phone.waitForExistence(timeout: 5))
         replace("010-98765432", in: phone, app: app)
         XCTAssertTrue(app.staticTexts["保留主项目及 1 个其他项目关联"].exists)
-        app.buttons["repository-editor-save"].tap()
+        saveContact(app)
         XCTAssertTrue(app.staticTexts["010-98765432"].waitForExistence(timeout: 8))
         attachScreenshot(app, named: "candidate-contact-edited")
         app.terminate()
@@ -53,10 +53,10 @@ final class RepositoryContactUITests: RepositoryUITestCase {
         replace("独立新增联系人", in: name, app: app)
         replace("独立新增单位", in: app.textFields["repository-contact-company"], app: app)
         replace("021-12345678", in: app.textFields["repository-contact-phone"], app: app)
-        app.buttons["repository-editor-save"].tap()
+        saveContact(app)
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
-        search.tap()
+        focus(search, app: app)
         search.typeText("021-12345678\n")
         XCTAssertTrue(app.staticTexts["独立新增联系人"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["独立新增单位"].exists)
@@ -75,9 +75,25 @@ final class RepositoryContactUITests: RepositoryUITestCase {
         tapAfterScrolling(app.buttons["repository-all-contacts-entry"], app: app)
         XCTAssertTrue(app.staticTexts["新增往来单位请先进入对应项目。"].waitForExistence(timeout: 5))
         let allSearch = app.searchFields.firstMatch
-        allSearch.tap()
+        focus(allSearch, app: app)
         allSearch.typeText("其他项目联系人\n")
         XCTAssertTrue(app.staticTexts["其他项目联系人"].waitForExistence(timeout: 8))
+    }
+
+    private func saveContact(_ app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        if UIDevice.current.userInterfaceIdiom == .pad && keyboard.exists {
+            let hide = keyboard.buttons["隐藏键盘"].firstMatch
+            if hide.isHittable {
+                hide.tap()
+                XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+            }
+        }
+        let save = app.buttons["repository-editor-save"]
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
     }
 
     private func replace(_ value: String, in field: XCUIElement, app: XCUIApplication) {
@@ -102,7 +118,7 @@ final class RepositoryContactUITests: RepositoryUITestCase {
 
     private func launch(reset: Bool, app: XCUIApplication = XCUIApplication()) -> XCUIApplication {
         app.launchArguments = ["-uitest-skip-onboarding", "-languageCode", "zh-Hans", "-AppleLanguages", "(zh-Hans)"]
-        app.launchEnvironment = ["UITEST_SKIP_ONBOARDING": "1"]
+        configureRepositoryLaunch(app)
         if reset { app.launchEnvironment.merge(["UITEST_RESET_STATE": "1", "UITEST_REPOSITORY_FIXTURE": "1", "UITEST_REPOSITORY_CONTACTS_FIXTURE": "1"]) { _, new in new } }
         app.launch()
         return app

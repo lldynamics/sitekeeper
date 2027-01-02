@@ -8,6 +8,37 @@ import XCTest
 @testable import sitekeeper
 
 struct ImageDownsampleServiceTests {
+    @Test func previewReuseKeepsPageSizeAndDetectsAtomicPDFReplacement() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer {
+            StorageThumbnailCache.invalidate(resourceURL: url)
+            try? FileManager.default.removeItem(at: url)
+        }
+        let size = CGSize(width: 88, height: 108)
+        func render(_ color: UIColor) throws {
+            let data = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in
+                context.beginPage()
+                context.cgContext.setFillColor(color.cgColor)
+                context.cgContext.fill(CGRect(origin: .zero, size: size))
+            }
+            try data.write(to: url, options: .atomic)
+        }
+        func preview() async -> UIImage? {
+            await StorageThumbnailCache.preview(url: url, size: size, variant: "test", isPDF: true) { nil }
+        }
+        try render(.red)
+        let initial = await preview()
+        let first = try #require(initial?.cgImage)
+        let second = await preview()
+        #expect(first === second?.cgImage)
+        try render(.blue)
+        let updated = await preview()
+        let last = try #require(updated?.cgImage)
+        #expect(first !== last)
+        #expect(first.width == last.width && first.height == last.height)
+        #expect(initial?.pngData() != updated?.pngData())
+    }
+
     @Test func downsampledJPEGDataProducesImageWithinTargetSize() throws {
         let source = try Self.makeJPEGData(width: 2400, height: 1200)
 
@@ -130,18 +161,7 @@ extension ImageDownsampleServiceTests {
         ))
         let decoded = try #require(UIImage(data: data))
         let output = try #require(decoded.cgImage)
-        let corners: [Int]
-        switch orientation {
-        case .up: corners = [0, 1, 2, 3]
-        case .upMirrored: corners = [1, 0, 3, 2]
-        case .down: corners = [3, 2, 1, 0]
-        case .downMirrored: corners = [2, 3, 0, 1]
-        case .left: corners = [1, 3, 0, 2]
-        case .leftMirrored: corners = [0, 2, 1, 3]
-        case .right: corners = [2, 0, 3, 1]
-        case .rightMirrored: corners = [3, 1, 2, 0]
-        @unknown default: return
-        }
+        guard let corners = expectedCorners(orientation) else { return }
         let swapsAxes = [UIImage.Orientation.left, .leftMirrored, .right, .rightMirrored].contains(orientation)
         #expect(output.width == (swapsAxes ? 40 : 60))
         #expect(output.height == (swapsAxes ? 60 : 40))
@@ -154,6 +174,22 @@ extension ImageDownsampleServiceTests {
                 #expect(abs(Int(pixels[(y * output.width + x) * 4 + channel]) - colors[colorIndex][channel]) < 20)
             }
         }
+    }
+
+    private func expectedCorners(_ orientation: UIImage.Orientation) -> [Int]? {
+        let corners: [Int]
+        switch orientation {
+        case .up: corners = [0, 1, 2, 3]
+        case .upMirrored: corners = [1, 0, 3, 2]
+        case .down: corners = [3, 2, 1, 0]
+        case .downMirrored: corners = [2, 3, 0, 1]
+        case .left: corners = [1, 3, 0, 2]
+        case .leftMirrored: corners = [0, 2, 1, 3]
+        case .right: corners = [2, 0, 3, 1]
+        case .rightMirrored: corners = [3, 1, 2, 0]
+        @unknown default: return nil
+        }
+        return corners
     }
 
     @Test func cameraJPEGAvoidsIntermediateLossyEncoding() throws {

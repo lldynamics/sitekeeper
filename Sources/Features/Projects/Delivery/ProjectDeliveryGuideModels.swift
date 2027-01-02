@@ -111,7 +111,7 @@ struct ProjectDeliveryHealth: Equatable {
         var icon: String {
             switch self {
             case .missingReceipts:
-                return "receipt.fill"
+                return AppSymbol.receiptFilled
             case .missingDrawings:
                 return "square.on.square.squareshape.controlhandles"
             case .openTodos:
@@ -119,7 +119,7 @@ struct ProjectDeliveryHealth: Equatable {
             case .backupOverdue:
                 return "externaldrive.badge.icloud"
             case .missingOriginals:
-                return "doc.badge.exclamationmark"
+                return AppSymbol.missingDocument
             case .missingCurrentDrawingVersion:
                 return "checkmark.rectangle.stack"
             }
@@ -256,6 +256,7 @@ struct ProjectDeliveryHealth: Equatable {
 struct ProjectDeliveryGuideData {
     let projectName: String
     let logCount: Int
+    let isBeforeStart: Bool
     let expectedLogDateCount: Int
     let missingLogDateCount: Int
     let missingLogDateSamples: [String]
@@ -265,7 +266,8 @@ struct ProjectDeliveryGuideData {
     let contactCount: Int
     let missingReceiptCount: Int
     let unsettledFinancialCount: Int
-    let unsettledFinancialAmount: MoneyValue
+    let unsettledIncome: MoneyValue
+    let unsettledExpense: MoneyValue
     let openTodoCount: Int
     let openDrawingIssueCount: Int
     let backupState: ProjectDeliveryBackupState
@@ -305,7 +307,6 @@ struct ProjectDeliveryGuideData {
     var deliveryWarningCount: Int {
         deliveryHealth.failedIssues.count + [
             missingLogDateCount > 0,
-            drawingCount > 0 && drawingWithoutCurrentCount > 0,
             openDrawingIssueCount > 0,
             contactCount == 0,
             unsettledFinancialCount > 0

@@ -4,6 +4,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct PhotoBatchTransactionTests {
     private enum InjectedFailure: Error, Equatable {
         case staging
@@ -138,6 +139,23 @@ struct PhotoBatchTransactionTests {
         #expect(try transactionDirectories(root).isEmpty)
     }
 
+    @Test(arguments: [PhotoStorage.BatchCheckpoint.commitMarker, .synchronizeMarker])
+    func failedCommitMarkerRollsBackPublishedFiles(fault: PhotoStorage.BatchCheckpoint) throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = "photo.jpg"
+        try PhotoStorage.saveBatchOrThrow(originals: [makeJPEG(.red)], fileNames: [name], directory: root)
+        let url = root.appendingPathComponent("Photos").appendingPathComponent(name)
+        let original = try Data(contentsOf: url)
+        #expect(throws: InjectedFailure.self) {
+            try PhotoStorage.saveBatchOrThrow(originals: [makeJPEG(.blue)], fileNames: [name], directory: root) {
+                if $0 == fault { throw InjectedFailure.commit }
+            }
+        }
+        PhotoStorage.recoverPendingTransactions(in: root)
+        #expect(try Data(contentsOf: url) == original)
+    }
+
     @Test func failedNewBatchLeavesNoOriginalOrThumbnail() throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -154,7 +172,11 @@ struct PhotoBatchTransactionTests {
         #expect(try snapshot(root).isEmpty)
         #expect(try transactionDirectories(root).isEmpty)
     }
+}
 
+// MARK: - Rollback, cancellation and recovery
+
+extension PhotoBatchTransactionTests {
     @Test func rollbackPreservesOriginallyMissingCounterparts() throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -257,6 +279,39 @@ struct PhotoBatchTransactionTests {
         let result = try PhotoStorage.saveManyOrThrow(originals: [], logId: UUID(), directory: root)
         #expect(result.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @Test func recoverPendingTransactionsRestoresPreviousBytesAndCleansOrphanedStaging() throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photosDir = root.appendingPathComponent("Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: photosDir, withIntermediateDirectories: true)
+
+        let existingURL = photosDir.appendingPathComponent("existing.jpg")
+        let partialNewURL = photosDir.appendingPathComponent("partial-new.jpg")
+        let originalBytes = Data("original-photo".utf8)
+        try Data("overwritten-corrupt".utf8).write(to: existingURL)
+        try Data("partial-new-photo".utf8).write(to: partialNewURL)
+
+        let manifestTx = root.appendingPathComponent(".photo-transaction-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: manifestTx, withIntermediateDirectories: true)
+        try originalBytes.write(to: manifestTx.appendingPathComponent("previous-0"))
+        let manifest: [[String: String]] = [
+            ["destination": existingURL.path, "staged": "new-0", "previous": "previous-0"],
+            ["destination": partialNewURL.path, "staged": "new-1", "previous": ""]
+        ]
+        try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+            .write(to: manifestTx.appendingPathComponent("manifest.json"), options: .atomic)
+
+        let orphanTx = root.appendingPathComponent(".photo-transaction-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: orphanTx, withIntermediateDirectories: true)
+        try Data("staging-only".utf8).write(to: orphanTx.appendingPathComponent("new-0"))
+
+        PhotoStorage.recoverPendingTransactions(in: root)
+
+        #expect(try Data(contentsOf: existingURL) == originalBytes)
+        #expect(!FileManager.default.fileExists(atPath: partialNewURL.path))
+        #expect(try transactionDirectories(root).isEmpty)
     }
 
     private func temporaryRoot() -> URL {

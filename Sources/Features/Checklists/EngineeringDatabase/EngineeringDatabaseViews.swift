@@ -62,9 +62,10 @@ struct ConstructionMethodLibraryView: View {
     var body: some View {
         Group {
             if horizontalSizeClass == .regular {
-                NavigationSplitView {
+                HStack(spacing: 0) {
                     methodList
-                } detail: {
+                        .frame(minWidth: 260, idealWidth: 310, maxWidth: 350)
+                    Divider()
                     if let selectedMethodID {
                         ConstructionMethodDetailInlineView(
                             methodID: selectedMethodID,
@@ -86,6 +87,7 @@ struct ConstructionMethodLibraryView: View {
                             .buttonStyle(.appProminent())
                         }
                         .padding()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
             } else {
@@ -98,6 +100,7 @@ struct ConstructionMethodLibraryView: View {
         }
         .sheet(isPresented: $showAdd) {
             ConstructionMethodEditSheet(method: nil) { method in
+                guard store.canEditBusinessData else { return }
                 store.upsertConstructionMethod(method, insertAtTopWhenNew: true)
                 selectedMethodID = method.id
                 store.scheduleSave()

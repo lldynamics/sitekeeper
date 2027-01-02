@@ -1,5 +1,24 @@
 import Foundation
 
+/// Synchronous work runs on the queue as part of the caller's Swift task.
+/// Cancellation stays visible to chunk readers, and an export lease cannot
+/// unwind before the worker has released its open files.
+actor SerialFileIO {
+    static let incremental = SerialFileIO(label: "com.chengjinfang.sitekeeper.incremental-backup")
+
+    private nonisolated let queue: DispatchSerialQueue
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    init(label: String, qos: DispatchQoS = .utility) {
+        queue = DispatchSerialQueue(label: label, qos: qos)
+    }
+
+    func run<T: Sendable>(_ operation: @Sendable () throws -> T) throws -> T {
+        try Task.checkCancellation()
+        return try operation()
+    }
+}
+
 final class TaskCancellationRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
@@ -117,6 +136,14 @@ enum DebouncedTask {
             return !Task.isCancelled
         } catch {
             return false
+        }
+    }
+}
+
+extension Task where Failure == Never {
+    var cancellationLinkedValue: Success {
+        get async {
+            await withTaskCancellationHandler { await value } onCancel: { cancel() }
         }
     }
 }

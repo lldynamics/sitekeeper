@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 
 struct ProjectBusinessSummary {
@@ -13,6 +14,10 @@ struct ProjectBusinessSummary {
     var pendingMaterialCount: Int
     var unpricedQuoteCount: Int
     var scope: ProjectBusinessScope? = nil
+
+    var collectedAmountText: String {
+        paidAmount.isValid ? ReportBuilder.money(paidAmount) : AppLocalization.string("cost_basis_unknown")
+    }
 
     var estimatedProfit: MoneyValue {
         contractAmount - materialCost - laborCostAmount
@@ -48,6 +53,8 @@ struct ProjectBusinessScope {
 
 struct ProjectBusinessCardsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage(UserPreferenceKeys.privacyMaskAmountsEnabled) private var privacyMaskAmountsEnabled = false
+    @State private var showFullMetrics = false
     let summary: ProjectBusinessSummary
     var onOpenCore: (() -> Void)? = nil
     var onOpenInsight: (() -> Void)? = nil
@@ -57,85 +64,177 @@ struct ProjectBusinessCardsView: View {
     var onOpenProfitRisk: (() -> Void)? = nil
 
     var body: some View {
-        LazyVGrid(
-            columns: dynamicTypeSize.isAccessibilitySize
-                ? [GridItem(.flexible(), spacing: AppSpacing.tight)]
-                : [GridItem(.adaptive(minimum: 240), spacing: AppSpacing.tight)],
-            spacing: AppSpacing.tight
-        ) {
-            ProjectBusinessMetricCard(
-                title: AppLocalization.string("project.business.core.title"),
-                systemImage: "chart.bar.xaxis",
-                tint: .appDoc,
-                metrics: [
-                    .init(title: AppLocalization.string("business_scope_selected_quote"), value: selectedQuoteText(summary), color: .appPrimaryAction),
-                    .init(title: AppLocalization.string("project.business.contract"), value: optionalMoney(summary.scope?.contractAmount)),
-                    .init(title: AppLocalization.string("project.business.collected"), value: ReportBuilder.money(summary.paidAmount), color: .appSuccess),
-                    .init(title: AppLocalization.string("business_scope_contract_unpaid"), value: optionalMoney(summary.scope?.contractUnpaid), color: summary.unpaidAmount > 0 ? .appPrimaryAction : .secondary),
-                    .init(title: AppLocalization.string("cost_basis_material"), value: optionalMoney(summary.scope?.materialEstimate), color: .appDoc),
-                    .init(title: AppLocalization.string("cost_basis_labor"), value: optionalMoney(summary.scope?.laborEstimate), color: .appWarning),
-                    .init(title: AppLocalization.string("cost_basis_expense"), value: expenseText(summary), color: .appFinance),
-                    .init(title: AppLocalization.string("project.business.estimatedGrossProfit"), value: optionalMoney(summary.scope?.estimatedProfit), color: profitColor(summary)),
-                    .init(title: AppLocalization.string("project.business.pending"), value: "\(summary.pendingCount)", color: summary.pendingCount > 0 ? .appPrimaryAction : .secondary)
-                ],
-                action: onOpenCore
-            )
+        VStack(alignment: .leading, spacing: AppSpacing.tight) {
+            LazyVGrid(
+                columns: dynamicTypeSize.isAccessibilitySize
+                    ? [GridItem(.flexible(), spacing: AppSpacing.tight)]
+                    : [GridItem(.adaptive(minimum: 240), spacing: AppSpacing.tight)],
+                spacing: AppSpacing.tight
+            ) {
+                ProjectBusinessMetricCard(
+                    title: AppLocalization.string("project.business.core.title"),
+                    systemImage: "chart.bar.xaxis",
+                    tint: .appDoc,
+                    metrics: coreMetrics,
+                    action: onOpenCore
+                )
 
-            ProjectBusinessMetricCard(
-                title: AppLocalization.string("project.business.insights.title"),
-                systemImage: "waveform.path.ecg",
-                tint: .appPrimaryAction,
-                metrics: [
-                    .init(
-                        title: AppLocalization.string("business_scope_due_plan"),
-                        value: planAmountText(summary, isDue: true),
-                        color: planAmountColor(summary),
-                        action: onOpenReceivableAging,
-                        accessibilityIdentifier: "dashboard-business-receivable-aging"
-                    ),
-                    .init(
-                        title: AppLocalization.string("business_scope_future_plan"),
-                        value: planAmountText(summary, isDue: false),
-                        color: planAmountColor(summary),
-                        action: onOpenReceivableAging,
-                        accessibilityIdentifier: "dashboard-business-receivable-future"
-                    ),
-                    .init(
-                        title: AppLocalization.string("business_scope_plan_coverage"),
-                        value: planCoverageText(summary),
-                        color: planAmountColor(summary),
-                        action: onOpenReceivableAging,
-                        accessibilityIdentifier: "dashboard-business-receivable-review"
-                    ),
-                    .init(
-                        title: AppLocalization.string("project.business.recentCollection"),
-                        value: recentCollectionText(summary),
-                        color: recentCollectionColor(summary),
-                        action: onOpenRecentCollection,
-                        accessibilityIdentifier: "dashboard-business-recent-collection"
-                    ),
-                    .init(
-                        title: AppLocalization.string("project.business.costException"),
-                        value: costAnomalyText(summary),
-                        color: costAnomalyColor(summary),
-                        action: onOpenCostAnomaly,
-                        accessibilityIdentifier: "dashboard-business-cost-anomaly"
-                    ),
-                    .init(
-                        title: AppLocalization.string("project.business.profitRisk"),
-                        value: profitRiskText(summary),
-                        color: profitRiskColor(summary),
-                        action: onOpenProfitRisk,
-                        accessibilityIdentifier: "dashboard-business-profit-risk"
+                ProjectBusinessMetricCard(
+                    title: AppLocalization.string("project.business.insights.title"),
+                    systemImage: "waveform.path.ecg",
+                    tint: .appPrimaryAction,
+                    metrics: insightMetrics,
+                    action: onOpenInsight
+                )
+            }
+
+            Button {
+                showFullMetrics.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: showFullMetrics ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                    Text(
+                        showFullMetrics
+                            ? AppLocalization.string("project.business.collapseMetrics")
+                            : String(format: AppLocalization.string("project.business.showAllMetrics"), Int64(7))
                     )
-                ],
-                action: onOpenInsight
-            )
+                    .font(.caption.weight(.semibold))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Color.appPrimaryAction)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 40)
+                .background(Color.appSubCardBackground, in: RoundedRectangle(cornerRadius: AppCornerRadius.small, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppCornerRadius.small, style: .continuous)
+                        .stroke(Color.appEngineeringStroke, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dashboard-business-metrics-toggle")
+
+            if privacyMaskAmountsEnabled {
+                HStack(spacing: 6) {
+                    Image(systemName: "eye.slash")
+                        .font(.caption2)
+                    Text(AppLocalization.string("dashboard.privacy.amountsHiddenNote"))
+                        .font(.caption2)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+            } else {
+                let bars = overviewChartBars
+                if !bars.isEmpty {
+                    ProjectBusinessOverviewChart(bars: bars)
+                }
+            }
         }
+    }
+}
+
+private extension ProjectBusinessCardsView {
+    var coreMetrics: [ProjectBusinessCardMetric] {
+        var rows: [ProjectBusinessCardMetric] = [
+            .init(title: AppLocalization.string("project.business.contract"), value: optionalMoney(summary.scope?.contractAmount)),
+            .init(title: AppLocalization.string("project.business.collected"), value: maskedMoney(summary.collectedAmountText), color: .appSuccess),
+            .init(title: AppLocalization.string("business_scope_contract_unpaid"), value: optionalMoney(summary.scope?.contractUnpaid), color: summary.unpaidAmount > 0 ? .appPrimaryAction : .secondary),
+            .init(title: AppLocalization.string("project.business.estimatedGrossProfit"), value: optionalMoney(summary.scope?.estimatedProfit), color: profitColor(summary))
+        ]
+        if showFullMetrics {
+            rows.append(contentsOf: [
+                .init(title: AppLocalization.string("business_scope_selected_quote"), value: selectedQuoteText(summary), color: .appPrimaryAction),
+                .init(title: AppLocalization.string("cost_basis_material"), value: optionalMoney(summary.scope?.materialEstimate), color: .appDoc),
+                .init(title: AppLocalization.string("cost_basis_labor"), value: optionalMoney(summary.scope?.laborEstimate), color: .appWarning),
+                .init(title: AppLocalization.string("cost_basis_expense"), value: expenseText(summary), color: .appFinance),
+                .init(title: AppLocalization.string("project.business.pending"), value: "\(summary.pendingCount)", color: summary.pendingCount > 0 ? .appPrimaryAction : .secondary)
+            ])
+        }
+        return rows
+    }
+
+    var insightMetrics: [ProjectBusinessCardMetric] {
+        var rows: [ProjectBusinessCardMetric] = [
+            .init(
+                title: AppLocalization.string("business_scope_due_plan"),
+                value: planAmountText(summary, isDue: true),
+                color: planAmountColor(summary),
+                action: onOpenReceivableAging,
+                accessibilityIdentifier: "dashboard-business-receivable-aging"
+            )
+        ]
+        if showFullMetrics {
+            rows.append(contentsOf: [
+                .init(
+                    title: AppLocalization.string("business_scope_future_plan"),
+                    value: planAmountText(summary, isDue: false),
+                    color: planAmountColor(summary),
+                    action: onOpenReceivableAging,
+                    accessibilityIdentifier: "dashboard-business-receivable-future"
+                ),
+                .init(
+                    title: AppLocalization.string("business_scope_plan_coverage"),
+                    value: planCoverageText(summary),
+                    color: planAmountColor(summary),
+                    action: onOpenReceivableAging,
+                    accessibilityIdentifier: "dashboard-business-receivable-review"
+                )
+            ])
+        }
+        rows.append(contentsOf: [
+            .init(
+                title: AppLocalization.string("project.business.recentCollection"),
+                value: recentCollectionText(summary),
+                color: recentCollectionColor(summary),
+                action: onOpenRecentCollection,
+                accessibilityIdentifier: "dashboard-business-recent-collection"
+            ),
+            .init(
+                title: AppLocalization.string("project.business.costException"),
+                value: costAnomalyText(summary),
+                color: costAnomalyColor(summary),
+                action: onOpenCostAnomaly,
+                accessibilityIdentifier: "dashboard-business-cost-anomaly"
+            ),
+            .init(
+                title: AppLocalization.string("project.business.profitRisk"),
+                value: profitRiskText(summary),
+                color: profitRiskColor(summary),
+                action: onOpenProfitRisk,
+                accessibilityIdentifier: "dashboard-business-profit-risk"
+            )
+        ])
+        return rows
+    }
+
+    var overviewChartBars: [ProjectBusinessChartBar] {
+        var bars: [ProjectBusinessChartBar] = []
+        if let contract = summary.scope?.contractAmount, contract.isValid, contract > 0 {
+            bars.append(.init(id: "contract", label: AppLocalization.string("project.business.contract"), amount: contract, color: .appPrimaryAction))
+        }
+        if summary.paidAmount.isValid, summary.paidAmount > 0 {
+            bars.append(.init(id: "collected", label: AppLocalization.string("project.business.collected"), amount: summary.paidAmount, color: .appSuccess))
+        }
+        if let material = summary.scope?.materialEstimate, material.isValid, material > 0 {
+            bars.append(.init(id: "material", label: AppLocalization.string("cost_basis_material"), amount: material, color: .appDoc))
+        }
+        if let labor = summary.scope?.laborEstimate, labor.isValid, labor > 0 {
+            bars.append(.init(id: "labor", label: AppLocalization.string("cost_basis_labor"), amount: labor, color: .appWarning))
+        }
+        if let expense = summary.scope?.formalExpense, expense.isValid, expense > 0 {
+            bars.append(.init(id: "expense", label: AppLocalization.string("cost_basis_expense"), amount: expense, color: .appFinance))
+        }
+        return bars
+    }
+
+    private func maskedMoney(_ text: String) -> String {
+        AppPrivacyMask.money(text, masked: privacyMaskAmountsEnabled)
     }
 
     private func optionalMoney(_ amount: MoneyValue?) -> String {
-        amount.map(ReportBuilder.money) ?? AppLocalization.string("cost_basis_unknown")
+        guard let amount else { return AppLocalization.string("cost_basis_unknown") }
+        return maskedMoney(ReportBuilder.money(amount))
     }
 
     private func selectedQuoteText(_ summary: ProjectBusinessSummary) -> String {
@@ -181,7 +280,7 @@ struct ProjectBusinessCardsView: View {
         guard let collection = summary.recentCollection else { return AppLocalization.string("project.business.noRecentCollection") }
         return DashboardSubtitleBuilder.datedAmount(
             collection.date.storageText,
-            amount: ReportBuilder.money(collection.amount),
+            amount: maskedMoney(ReportBuilder.money(collection.amount)),
             projectName: collection.projectName
         )
     }
@@ -206,7 +305,7 @@ struct ProjectBusinessCardsView: View {
         if ratio > 1 {
             return String(
                 format: AppLocalization.string("project.business.overContract"),
-                ReportBuilder.money(totalCost - summary.contractAmount)
+                maskedMoney(ReportBuilder.money(totalCost - summary.contractAmount))
             )
         }
         if ratio >= 0.85 {
@@ -237,7 +336,7 @@ struct ProjectBusinessCardsView: View {
         guard summary.contractAmount > 0 else { return AppLocalization.string("project.business.missingContractAmount") }
         let margin = profit / summary.contractAmount
         if profit < 0 {
-            return String(format: AppLocalization.string("project.business.lossAmount"), ReportBuilder.money(profit.magnitude))
+            return String(format: AppLocalization.string("project.business.lossAmount"), maskedMoney(ReportBuilder.money(profit.magnitude)))
         }
         if margin < 0.10 {
             return String(format: AppLocalization.string("project.business.lowMargin"), percent(margin))
@@ -263,118 +362,77 @@ struct ProjectBusinessCardsView: View {
     }
 }
 
-private struct ProjectBusinessCardMetric: Identifiable {
-    let title: String
-    let value: String
-    var color: Color = .primary
-    var action: (() -> Void)? = nil
-    var accessibilityIdentifier: String? = nil
-    var id: String { title }
+struct ProjectBusinessChartBar: Identifiable {
+    let id: String
+    let label: String
+    let amount: MoneyValue
+    let color: Color
+
+    var chartValue: Double {
+        NSDecimalNumber(decimal: amount.calculationValue).doubleValue
+    }
 }
 
-private struct ProjectBusinessMetricCard: View {
-    let title: String
-    let systemImage: String
-    let tint: Color
-    let metrics: [ProjectBusinessCardMetric]
-    var action: (() -> Void)? = nil
+struct ProjectBusinessChartDescriptor: AXChartDescriptorRepresentable {
+    let bars: [ProjectBusinessChartBar]
 
-    private var hasMetricActions: Bool {
-        metrics.contains(where: { $0.action != nil })
+    var maximum: Double { bars.map(\.chartValue).max() ?? 1 }
+
+    func makeChartDescriptor() -> AXChartDescriptor {
+        let amount = AppLocalization.string("project.business.chart.amount")
+        let categories = AXCategoricalDataAxisDescriptor(
+            title: AppLocalization.string("project.business.chart.category"), categoryOrder: bars.map(\.label)
+        )
+        let currency = AppCurrency.current
+        let values = AXNumericDataAxisDescriptor(title: amount, range: 0...maximum, gridlinePositions: []) {
+            currency.formatGrouped(decimal: Decimal($0))
+        }
+        let points = bars.map { AXDataPoint(x: $0.label, y: $0.chartValue, label: ReportBuilder.money($0.amount)) }
+        return AXChartDescriptor(
+            title: AppLocalization.string("project.business.chart.title"), xAxis: categories, yAxis: values,
+            series: [AXDataSeriesDescriptor(name: amount, isContinuous: false, dataPoints: points)]
+        )
     }
+}
+
+private struct ProjectBusinessOverviewChart: View {
+    let bars: [ProjectBusinessChartBar]
 
     var body: some View {
-        Group {
-            if let action, !hasMetricActions {
-                Button(action: action) {
-                    cardContent
+        let descriptor = ProjectBusinessChartDescriptor(bars: bars)
+        let maximum = descriptor.maximum
+        VStack(alignment: .leading, spacing: AppSpacing.normal) {
+            Label(AppLocalization.string("project.business.chart.title"), systemImage: "chart.bar.doc.horizontal")
+                .font(.caption.weight(.semibold))
+                .accessibilityChartDescriptor(descriptor)
+            ForEach(bars) { bar in
+                let category = Text(bar.label)
+                let amount = Text(ReportBuilder.money(bar.amount)).monospacedDigit().fontWeight(.semibold)
+                VStack(alignment: .leading, spacing: AppSpacing.compact) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.tight) {
+                            category.fixedSize()
+                            Spacer(minLength: 0)
+                            amount.fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: AppSpacing.compact) {
+                            category
+                            amount
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ProgressView(value: bar.chartValue, total: maximum)
+                        .progressViewStyle(.linear)
+                        .tint(bar.color)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-            } else {
-                cardContent
+                .font(.caption)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("dashboard-business-chart-\(bar.id)")
             }
         }
-    }
-
-    private var cardContent: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.tight) {
-            HStack(spacing: AppSpacing.tight * 0.75) {
-                if let action, hasMetricActions {
-                    Button(action: action) {
-                        HStack(spacing: AppSpacing.tight * 0.75) {
-                            Image(systemName: systemImage)
-                                .foregroundStyle(tint)
-                            Text(title)
-                                .font(.caption.weight(.semibold))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                } else {
-                    Image(systemName: systemImage)
-                        .foregroundStyle(tint)
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                    Spacer(minLength: 0)
-                    if action != nil {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            ForEach(metrics) { metric in
-                if let metricAction = metric.action {
-                    Button(action: metricAction) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(metric.title)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: AppSpacing.tight)
-                            Text(metric.value)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(metric.color)
-                                .multilineTextAlignment(.trailing)
-                                .lineLimit(2)
-                                .minimumScaleFactor(0.75)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier(metric.accessibilityIdentifier ?? "")
-                } else {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(metric.title)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: AppSpacing.tight)
-                        Text(metric.value)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(metric.color)
-                            .multilineTextAlignment(.trailing)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.75)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 158, alignment: .topLeading)
         .padding(AppSpacing.normal)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color(uiColor: .separator).opacity(0.12), lineWidth: 0.5)
-        )
+        .background(RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous).fill(Color.appSubCardBackground))
+        .overlay(RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous).stroke(Color.appEngineeringStroke, lineWidth: 1))
     }
 }

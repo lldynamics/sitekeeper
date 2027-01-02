@@ -53,6 +53,7 @@ final class WatermarkCameraSettingsStore {
             floor = details?.floor ?? ""
             process = details?.process ?? ""
             isLoadingProjectDetails = false
+            persistProjectDetails()
         }
     }
     var projectName: String {
@@ -127,9 +128,10 @@ final class WatermarkCameraSettingsStore {
     init(preferences: UserPreferencesStore = .shared) {
         self.preferences = preferences
 
-        selectedProjectIdRaw = Self.normalizedSelectedProjectIdRaw(
+        let selected = Self.normalizedSelectedProjectIdRaw(
             preferences.string(UserPreferenceKeys.watermarkCameraSelectedProjectId)
         )
+        selectedProjectIdRaw = selected
         projectName = preferences.string(UserPreferenceKeys.watermarkCameraProjectName)
         photographer = preferences.string(UserPreferenceKeys.watermarkCameraPhotographer)
         let savedLocationText = preferences.string(UserPreferenceKeys.watermarkCameraLocationText)
@@ -138,9 +140,16 @@ final class WatermarkCameraSettingsStore {
             .flatMap { try? JSONDecoder().decode(WatermarkLocationSnapshot.self, from: $0) }
         locationSnapshot = savedLocation?.text == savedLocationText ? savedLocation
             : (savedLocationText.isEmpty ? nil : .manual(text: savedLocationText))
-        workSection = preferences.string(WatermarkCameraPreferenceKeys.workSection)
-        floor = preferences.string(WatermarkCameraPreferenceKeys.floor)
-        process = preferences.string(WatermarkCameraPreferenceKeys.process)
+        // Resolve the whole record before assigning observed properties. Reassigning
+        // them after initialization would persist intermediate combinations.
+        let storedDetails = preferences.data(WatermarkCameraPreferenceKeys.projectDetails)
+        let records = storedDetails.flatMap { try? JSONDecoder().decode([String: ProjectDetails].self, from: $0) } ?? [:]
+        projectDetails = records
+        let details = records[Self.projectKey(selected)]
+        // Only a legacy installation without a map may import the flat values.
+        workSection = details?.workSection ?? (storedDetails == nil ? preferences.string(WatermarkCameraPreferenceKeys.workSection) : "")
+        floor = details?.floor ?? (storedDetails == nil ? preferences.string(WatermarkCameraPreferenceKeys.floor) : "")
+        process = details?.process ?? (storedDetails == nil ? preferences.string(WatermarkCameraPreferenceKeys.process) : "")
         issueNumber = preferences.string(WatermarkCameraPreferenceKeys.issueNumber)
         completedQuantity = preferences.string(WatermarkCameraPreferenceKeys.completedQuantity)
         receiptNote = preferences.string(WatermarkCameraPreferenceKeys.receiptNote)
@@ -148,56 +157,86 @@ final class WatermarkCameraSettingsStore {
             position: WatermarkCameraStyle.Position(rawValue: preferences.string(WatermarkCameraPreferenceKeys.stylePosition)) ?? .bottomRight,
             detail: WatermarkCameraStyle.Detail(rawValue: preferences.string(WatermarkCameraPreferenceKeys.styleDetail)) ?? .full
         )
-        templateRaw = Self.normalizedTemplateRaw(
-            preferences.string(
-                UserPreferenceKeys.watermarkCameraTemplateRaw,
-                default: Self.defaultTemplateRaw
-            )
-        )
-        tag = Self.normalizedTag(
-            preferences.string(
-                UserPreferenceKeys.watermarkCameraTag,
-                default: Self.defaultTag
-            )
-        )
-        autoSaveToAlbum = preferences.bool(
-            UserPreferenceKeys.watermarkCameraAutoSaveToAlbum,
-            default: Self.defaultAutoSaveToAlbum
-        )
-        autoOpenLogDraft = preferences.bool(
-            UserPreferenceKeys.watermarkCameraAutoOpenLogDraft,
-            default: Self.defaultAutoOpenLogDraft
-        )
-        exportQualityRaw = Self.normalizedExportQualityRaw(
-            preferences.string(
-                UserPreferenceKeys.watermarkCameraExportQualityRaw,
-                default: Self.defaultExportQualityRaw
-            )
-        )
-        showGrid = preferences.bool(
-            UserPreferenceKeys.watermarkCameraShowGrid,
-            default: Self.defaultShowGrid
-        )
-        flashEnabled = preferences.bool(
-            UserPreferenceKeys.watermarkCameraFlashEnabled,
-            default: Self.defaultFlashEnabled
-        )
-        burstCount = Self.normalizedBurstCount(
-            preferences.int(UserPreferenceKeys.watermarkCameraBurstCount, default: Self.minBurstCount)
-        )
-        projectDetails = preferences.data(WatermarkCameraPreferenceKeys.projectDetails)
-            .flatMap { try? JSONDecoder().decode([String: ProjectDetails].self, from: $0) } ?? [:]
-        let key = Self.projectKey(selectedProjectIdRaw)
-        if let details = projectDetails[key] {
-            workSection = details.workSection
-            floor = details.floor
-            process = details.process
-        } else {
-            // The old global values belong only to the project selected at migration.
-            projectDetails[key] = ProjectDetails(workSection: workSection, floor: floor, process: process)
+        let capture = CapturePreferences(preferences)
+        templateRaw = capture.templateRaw
+        tag = capture.tag
+        autoSaveToAlbum = capture.autoSaveToAlbum
+        autoOpenLogDraft = capture.autoOpenLogDraft
+        exportQualityRaw = capture.exportQualityRaw
+        showGrid = capture.showGrid
+        flashEnabled = capture.flashEnabled
+        burstCount = capture.burstCount
+        migrateSettingsIfNeeded()
+        if details == nil { saveProjectDetails(for: selected) }
+    }
+}
+
+extension WatermarkCameraSettingsStore {
+    static let didClearNotification = Notification.Name("WatermarkCameraSettingsStore.didClear")
+
+    @MainActor static func clearPreferences() {
+        WatermarkCameraCaptureStore.releaseReplacedLibraries()
+        clearPreferences(.shared)
+    }
+
+    static func clearPreferences(_ preferences: UserPreferencesStore) {
+        for key in managedPreferenceKeys + [UserPreferenceKeys.trayFillCableDraft] {
+            preferences.removeObject(for: key)
         }
-        persistCurrentSettings()
-        saveProjectDetails(for: selectedProjectIdRaw)
+        if preferences === UserPreferencesStore.shared {
+            NotificationCenter.default.post(name: didClearNotification, object: nil)
+        }
+    }
+
+    private struct CapturePreferences {
+        let templateRaw: String
+        let tag: String
+        let autoSaveToAlbum: Bool
+        let autoOpenLogDraft: Bool
+        let exportQualityRaw: String
+        let showGrid: Bool
+        let flashEnabled: Bool
+        let burstCount: Int
+
+        init(_ preferences: UserPreferencesStore) {
+            templateRaw = WatermarkCameraSettingsStore.normalizedTemplateRaw(
+                preferences.string(
+                    UserPreferenceKeys.watermarkCameraTemplateRaw,
+                    default: WatermarkCameraSettingsStore.defaultTemplateRaw
+                )
+            )
+            tag = WatermarkCameraSettingsStore.normalizedTag(
+                preferences.string(
+                    UserPreferenceKeys.watermarkCameraTag,
+                    default: WatermarkCameraSettingsStore.defaultTag
+                )
+            )
+            autoSaveToAlbum = preferences.bool(
+                UserPreferenceKeys.watermarkCameraAutoSaveToAlbum,
+                default: WatermarkCameraSettingsStore.defaultAutoSaveToAlbum
+            )
+            autoOpenLogDraft = preferences.bool(
+                UserPreferenceKeys.watermarkCameraAutoOpenLogDraft,
+                default: WatermarkCameraSettingsStore.defaultAutoOpenLogDraft
+            )
+            exportQualityRaw = WatermarkCameraSettingsStore.normalizedExportQualityRaw(
+                preferences.string(
+                    UserPreferenceKeys.watermarkCameraExportQualityRaw,
+                    default: WatermarkCameraSettingsStore.defaultExportQualityRaw
+                )
+            )
+            showGrid = preferences.bool(
+                UserPreferenceKeys.watermarkCameraShowGrid,
+                default: WatermarkCameraSettingsStore.defaultShowGrid
+            )
+            flashEnabled = preferences.bool(
+                UserPreferenceKeys.watermarkCameraFlashEnabled,
+                default: WatermarkCameraSettingsStore.defaultFlashEnabled
+            )
+            burstCount = WatermarkCameraSettingsStore.normalizedBurstCount(
+                preferences.int(UserPreferenceKeys.watermarkCameraBurstCount, default: WatermarkCameraSettingsStore.minBurstCount)
+            )
+        }
     }
 
     var selectedProjectId: UUID? {
@@ -263,32 +302,47 @@ final class WatermarkCameraSettingsStore {
     }
 
     private func persistLocationSnapshot() {
-        if let data = try? JSONEncoder().encode(locationSnapshot) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        if let data = try? encoder.encode(locationSnapshot), data != preferences.data(WatermarkCameraPreferenceKeys.locationSnapshot) {
             preferences.set(data, for: WatermarkCameraPreferenceKeys.locationSnapshot)
         }
     }
 
-    private func persistCurrentSettings() {
-        preferences.set(selectedProjectIdRaw, for: UserPreferenceKeys.watermarkCameraSelectedProjectId)
-        preferences.set(projectName, for: UserPreferenceKeys.watermarkCameraProjectName)
-        preferences.set(photographer, for: UserPreferenceKeys.watermarkCameraPhotographer)
-        preferences.set(locationText, for: UserPreferenceKeys.watermarkCameraLocationText)
-        preferences.set(templateRaw, for: UserPreferenceKeys.watermarkCameraTemplateRaw)
-        preferences.set(tag, for: UserPreferenceKeys.watermarkCameraTag)
-        preferences.set(autoSaveToAlbum, for: UserPreferenceKeys.watermarkCameraAutoSaveToAlbum)
-        preferences.set(autoOpenLogDraft, for: UserPreferenceKeys.watermarkCameraAutoOpenLogDraft)
-        preferences.set(exportQualityRaw, for: UserPreferenceKeys.watermarkCameraExportQualityRaw)
-        preferences.set(showGrid, for: UserPreferenceKeys.watermarkCameraShowGrid)
-        preferences.set(flashEnabled, for: UserPreferenceKeys.watermarkCameraFlashEnabled)
-        preferences.set(burstCount, for: UserPreferenceKeys.watermarkCameraBurstCount)
-        preferences.set(workSection, for: WatermarkCameraPreferenceKeys.workSection)
-        preferences.set(floor, for: WatermarkCameraPreferenceKeys.floor)
-        preferences.set(process, for: WatermarkCameraPreferenceKeys.process)
-        preferences.set(issueNumber, for: WatermarkCameraPreferenceKeys.issueNumber)
-        preferences.set(completedQuantity, for: WatermarkCameraPreferenceKeys.completedQuantity)
-        preferences.set(receiptNote, for: WatermarkCameraPreferenceKeys.receiptNote)
-        preferences.set(style.position.rawValue, for: WatermarkCameraPreferenceKeys.stylePosition)
-        preferences.set(style.detail.rawValue, for: WatermarkCameraPreferenceKeys.styleDetail)
+    private func migrateSettingsIfNeeded() {
+        // Even writing the same value invalidates readers of UserPreferencesStore.
+        let strings = [
+            (UserPreferenceKeys.watermarkCameraSelectedProjectId, selectedProjectIdRaw),
+            (UserPreferenceKeys.watermarkCameraProjectName, projectName),
+            (UserPreferenceKeys.watermarkCameraPhotographer, photographer),
+            (UserPreferenceKeys.watermarkCameraLocationText, locationText),
+            (UserPreferenceKeys.watermarkCameraTemplateRaw, templateRaw),
+            (UserPreferenceKeys.watermarkCameraTag, tag),
+            (UserPreferenceKeys.watermarkCameraExportQualityRaw, exportQualityRaw),
+            (WatermarkCameraPreferenceKeys.workSection, workSection),
+            (WatermarkCameraPreferenceKeys.floor, floor),
+            (WatermarkCameraPreferenceKeys.process, process),
+            (WatermarkCameraPreferenceKeys.issueNumber, issueNumber),
+            (WatermarkCameraPreferenceKeys.completedQuantity, completedQuantity),
+            (WatermarkCameraPreferenceKeys.receiptNote, receiptNote),
+            (WatermarkCameraPreferenceKeys.stylePosition, style.position.rawValue),
+            (WatermarkCameraPreferenceKeys.styleDetail, style.detail.rawValue)
+        ]
+        for (key, value) in strings where preferences.object(for: key) as? String != value {
+            preferences.set(value, for: key)
+        }
+        let flags = [
+            (UserPreferenceKeys.watermarkCameraAutoSaveToAlbum, autoSaveToAlbum),
+            (UserPreferenceKeys.watermarkCameraAutoOpenLogDraft, autoOpenLogDraft),
+            (UserPreferenceKeys.watermarkCameraShowGrid, showGrid),
+            (UserPreferenceKeys.watermarkCameraFlashEnabled, flashEnabled)
+        ]
+        for (key, value) in flags where preferences.object(for: key) as? Bool != value {
+            preferences.set(value, for: key)
+        }
+        if preferences.optionalInt(UserPreferenceKeys.watermarkCameraBurstCount) != burstCount {
+            preferences.set(burstCount, for: UserPreferenceKeys.watermarkCameraBurstCount)
+        }
         persistLocationSnapshot()
     }
 

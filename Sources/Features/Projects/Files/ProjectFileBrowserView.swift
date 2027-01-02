@@ -4,12 +4,18 @@ struct ProjectFileBrowserView: View {
     @Environment(ProjectStore.self) var projectStore
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @State var searchText = ""
+    @State var searchPage = ProjectFileSearchPage()
     @State var fileBrowserModel = ProjectFileBrowserModel()
     @State var previewURL: URL?
+    @State var previewIdentity: CADPreviewIdentity?
     @State var selectedProjectId: UUID?
     @State var selectedCategory: ProjectFileCategory = .images
     @State var healthFilter: ProjectFileHealthFilter = .all
     @State var selectedSplitItemId: String?
+    @State var browserColumns: NavigationSplitViewVisibility = .automatic
+    @ScaledMetric(relativeTo: .body) private var minimumBrowserWidth: CGFloat = 900
+    @ScaledMetric(relativeTo: .body) var categoryIconWidth: CGFloat = 20
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @State var deliveryInspectionExportPayload: ExportPayload?
     @State var showDeliveryInspectionExporter = false
     @State var operationNotice: OperationToastNotice?
@@ -17,12 +23,14 @@ struct ProjectFileBrowserView: View {
     var body: some View {
         Group {
             if usesThreeColumnLayout {
-                splitBrowserLayout
+                GeometryReader { geometry in
+                    splitBrowserLayout(collapseOnSelection: geometry.size.width < max(900, minimumBrowserWidth))
+                }
             } else {
                 compactBrowserLayout
             }
         }
-        .appFilePreview($previewURL)
+        .appFilePreview($previewURL, drawingIdentity: previewIdentity)
         .fileExporter(
             isPresented: $showDeliveryInspectionExporter,
             document: ExportDocument(data: deliveryInspectionExportPayload?.data ?? Data()),
@@ -45,8 +53,14 @@ struct ProjectFileBrowserView: View {
         .onAppear {
             syncSplitSelectionIfNeeded()
         }
-        .task(id: fileSearchExecutionKey) {
-            await runFileSearchTask(for: fileSearchExecutionKey.keyword)
+        .onChange(of: fileSearchExecutionKey) { _, _ in searchPage.reset() }
+        .task(id: fileSearchDataSignature) {
+            guard preparedFiles == nil else { return }
+            await runFileSearchTask(for: "")
+        }
+        .task(id: preparedFiles == nil ? nil : fileSearchExecutionKey) {
+            guard preparedFiles != nil else { return }
+            await runFileSearchTask(for: normalizedQuery)
         }
         .onChange(of: fileBrowserModel.loadedSignature) { _, _ in
             syncSplitSelectionIfNeeded()
@@ -61,6 +75,7 @@ struct ProjectFileBrowserView: View {
             syncSplitSelectionIfNeeded()
         }
         .onChange(of: healthFilter) { _, _ in
+            searchPage.reset()
             syncSplitSelectionIfNeeded()
         }
         .onDisappear {

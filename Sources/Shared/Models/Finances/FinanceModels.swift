@@ -71,6 +71,8 @@ struct MaterialSheetDraftItem: Identifiable, Codable, Sendable {
     @NonNegativeDecimal var quantity: QuantityValue
     @NonNegativeDecimal var unitPrice: MoneyValue
     @NonNegativeDecimal var laborCost: MoneyValue
+    var brand: String?
+    var source: MaterialSheetSource?
     var supplier: String
     var usageLocation: String
     var note: String
@@ -85,6 +87,8 @@ struct MaterialSheetDraftItem: Identifiable, Codable, Sendable {
         quantity: QuantityValue = .empty,
         unitPrice: MoneyValue = .empty,
         laborCost: MoneyValue = .empty,
+        brand: String? = nil,
+        source: MaterialSheetSource? = nil,
         supplier: String = "",
         usageLocation: String = "",
         note: String = "",
@@ -98,6 +102,8 @@ struct MaterialSheetDraftItem: Identifiable, Codable, Sendable {
         self.quantity = quantity
         self.unitPrice = unitPrice
         self.laborCost = laborCost
+        self.brand = brand
+        self.source = source
         self.supplier = supplier
         self.usageLocation = usageLocation
         self.note = note
@@ -107,7 +113,7 @@ struct MaterialSheetDraftItem: Identifiable, Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, specification, unit, quantity, unitPrice
-        case laborCost, supplier, usageLocation, note
+        case laborCost, brand, source, supplier, usageLocation, note
         case attachmentData, attachmentFileName
     }
 
@@ -120,6 +126,8 @@ struct MaterialSheetDraftItem: Identifiable, Codable, Sendable {
         quantity = try container.decodeIfPresent(QuantityValue.self, forKey: .quantity) ?? .empty
         unitPrice = try container.decodeIfPresent(MoneyValue.self, forKey: .unitPrice) ?? .empty
         laborCost = try container.decodeIfPresent(MoneyValue.self, forKey: .laborCost) ?? .empty
+        brand = try container.decodeIfPresent(String.self, forKey: .brand)
+        source = try container.decodeIfPresent(MaterialSheetSource.self, forKey: .source)
         supplier = try container.decodeIfPresent(String.self, forKey: .supplier) ?? ""
         usageLocation = try container.decodeIfPresent(String.self, forKey: .usageLocation) ?? ""
         note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
@@ -199,6 +207,8 @@ struct QuoteItem: Identifiable, Codable, Sendable {
     var customerConfirmedDate: BusinessDateValue
     @NonNegativeDecimal var contractAmount: MoneyValue
     var projectId: UUID?
+    /// Optional trade/work-section grouping name (e.g., Electrical, Plumbing) for sectioned quotation PDFs.
+    var sectionName: String
 
     init(
         id: UUID = UUID(),
@@ -213,7 +223,8 @@ struct QuoteItem: Identifiable, Codable, Sendable {
         status: QuoteStatus = .draft,
         customerConfirmedDate: BusinessDateValue = .empty,
         contractAmount: MoneyValue = .empty,
-        projectId: UUID? = nil
+        projectId: UUID? = nil,
+        sectionName: String = ""
     ) {
         self.id = id
         self.name = name
@@ -228,11 +239,12 @@ struct QuoteItem: Identifiable, Codable, Sendable {
         self.customerConfirmedDate = customerConfirmedDate
         self.contractAmount = contractAmount
         self.projectId = projectId
+        self.sectionName = sectionName
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, unitPrice, quantity, unit, notes, taxRate, discountRate
-        case versionName, status, customerConfirmedDate, contractAmount, projectId
+        case versionName, status, customerConfirmedDate, contractAmount, projectId, sectionName
     }
 
     init(from decoder: Decoder) throws {
@@ -250,6 +262,25 @@ struct QuoteItem: Identifiable, Codable, Sendable {
         customerConfirmedDate = try container.decodeIfPresent(BusinessDateValue.self, forKey: .customerConfirmedDate) ?? .empty
         contractAmount = try container.decodeIfPresent(MoneyValue.self, forKey: .contractAmount) ?? .empty
         projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)
+        sectionName = try container.decodeIfPresent(String.self, forKey: .sectionName) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(unitPrice, forKey: .unitPrice)
+        try container.encode(quantity, forKey: .quantity)
+        try container.encode(unit, forKey: .unit)
+        try container.encode(notes, forKey: .notes)
+        try container.encode(taxRate, forKey: .taxRate)
+        try container.encode(discountRate, forKey: .discountRate)
+        try container.encode(versionName, forKey: .versionName)
+        try container.encode(status.rawValue, forKey: .status)
+        try container.encode(customerConfirmedDate, forKey: .customerConfirmedDate)
+        try container.encode(contractAmount, forKey: .contractAmount)
+        try container.encodeIfPresent(projectId, forKey: .projectId)
+        if !sectionName.isEmpty { try container.encode(sectionName, forKey: .sectionName) }
     }
 }
 
@@ -296,6 +327,10 @@ struct LaborRecord: Identifiable, Codable, Sendable {
     var isSettled: Bool
     var note: String
     var projectId: UUID?
+    /// Optional advance payment or deduction applied when settling wages.
+    @NonNegativeDecimal var advanceDeduction: MoneyValue
+    /// Optional financial expense record generated when settling this labor record.
+    var linkedFinancialRecordID: UUID?
 
     init(
         id: UUID = UUID(),
@@ -308,7 +343,9 @@ struct LaborRecord: Identifiable, Codable, Sendable {
         teamName: String = "",
         isSettled: Bool = false,
         note: String,
-        projectId: UUID? = nil
+        projectId: UUID? = nil,
+        advanceDeduction: MoneyValue = .empty,
+        linkedFinancialRecordID: UUID? = nil
     ) {
         self.id = id
         self.date = date
@@ -321,10 +358,13 @@ struct LaborRecord: Identifiable, Codable, Sendable {
         self.isSettled = isSettled
         self.note = note
         self.projectId = projectId
+        self.advanceDeduction = advanceDeduction
+        self.linkedFinancialRecordID = linkedFinancialRecordID
     }
 
     enum CodingKeys: String, CodingKey {
         case id, date, workers, hours, workloadUnit, unitRate, workType, teamName, isSettled, note, projectId
+        case advanceDeduction, linkedFinancialRecordID
     }
 
     init(from decoder: Decoder) throws {
@@ -341,5 +381,24 @@ struct LaborRecord: Identifiable, Codable, Sendable {
         isSettled = try container.decodeIfPresent(Bool.self, forKey: .isSettled) ?? false
         note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
         projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)
+        advanceDeduction = try container.decodeIfPresent(MoneyValue.self, forKey: .advanceDeduction) ?? .empty
+        linkedFinancialRecordID = try container.decodeIfPresent(UUID.self, forKey: .linkedFinancialRecordID)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(date, forKey: .date)
+        try container.encode(workers, forKey: .workers)
+        try container.encode(hours, forKey: .hours)
+        try container.encode(workloadUnit, forKey: .workloadUnit)
+        try container.encode(unitRate, forKey: .unitRate)
+        try container.encode(workType, forKey: .workType)
+        try container.encode(teamName, forKey: .teamName)
+        try container.encode(isSettled, forKey: .isSettled)
+        try container.encode(note, forKey: .note)
+        try container.encodeIfPresent(projectId, forKey: .projectId)
+        if !advanceDeduction.isEmpty { try container.encode(advanceDeduction, forKey: .advanceDeduction) }
+        try container.encodeIfPresent(linkedFinancialRecordID, forKey: .linkedFinancialRecordID)
     }
 }

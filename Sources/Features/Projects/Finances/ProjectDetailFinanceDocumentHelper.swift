@@ -27,38 +27,7 @@ enum ProjectDetailFinanceDocumentHelper {
     }
 
     static func documentIcon(_ category: ProjectDocumentCategory) -> String {
-        switch category {
-        case .paymentRequest:
-            return "doc.text.fill"
-        case .construction:
-            return "hammer.fill"
-        case .constructionTechnical:
-            return "doc.text.magnifyingglass"
-        case .constructionMaterial:
-            return "shippingbox.fill"
-        case .constructionSurvey:
-            return "ruler.fill"
-        case .constructionRecord:
-            return "book.pages.fill"
-        case .constructionTest:
-            return "testtube.2"
-        case .constructionManagement:
-            return "person.2.badge.gearshape.fill"
-        case .processAcceptance:
-            return "checklist.checked"
-        case .completionAcceptance:
-            return "checkmark.seal.fill"
-        case .invoice:
-            return "doc.richtext.fill"
-        case .receipt:
-            return "receipt.fill"
-        case .contract:
-            return "signature"
-        case .acceptance:
-            return "checkmark.seal.fill"
-        case .other:
-            return "folder.fill"
-        }
+        category.documentPresentation.systemImage
     }
 
     private static func resize(_ image: UIImage, longEdge: CGFloat) -> UIImage {
@@ -66,7 +35,11 @@ enum ProjectDetailFinanceDocumentHelper {
         guard currentLongEdge > longEdge, currentLongEdge > 0 else { return image }
         let ratio = longEdge / currentLongEdge
         let newSize = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
-        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
         return renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: newSize))
         }

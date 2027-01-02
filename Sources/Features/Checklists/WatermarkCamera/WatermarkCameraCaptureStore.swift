@@ -9,6 +9,7 @@ final class WatermarkCameraCaptureStore {
     private(set) var busy = false
     private(set) var persistenceError: String?
     @ObservationIgnored private let storage: WatermarkCameraDraftStorage
+    @ObservationIgnored private var libraryEpoch: UInt64?
     @ObservationIgnored private var operationWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var recoveryErrors: [String] = []
     @ObservationIgnored private var pendingStatusIDs: Set<UUID> = []
@@ -38,13 +39,17 @@ final class WatermarkCameraCaptureStore {
 
     @discardableResult
     func append(images: [UIImage], capturedAt: Date, context: CameraWatermarkContext, projectId: UUID? = nil) async -> Int {
+        await appendBatch(images: images, capturedAt: capturedAt, context: context, projectId: projectId).count
+    }
+
+    func appendBatch(images: [UIImage], capturedAt: Date, context: CameraWatermarkContext, projectId: UUID?) async -> [WatermarkCapturedPhoto] {
         await beginOperation()
         defer { endOperation() }
         let result = await storage.capture(images: images, capturedAt: capturedAt, context: context, projectId: projectId)
         photos.append(contentsOf: result.photos)
         if let first = result.photos.first { selectedPhotoID = first.id }
         reportErrors(result.errors)
-        return result.photos.count
+        return result.photos
     }
 
     @discardableResult
@@ -241,12 +246,51 @@ final class WatermarkCameraCaptureStore {
     }
 
     private func beginOperation() async {
-        if busy { await withCheckedContinuation { operationWaiters.append($0) } }
-        else { busy = true }
+        if busy {
+            await withCheckedContinuation { operationWaiters.append($0) }
+        } else {
+            busy = true
+        }
     }
 
     private func endOperation() {
-        if operationWaiters.isEmpty { busy = false }
-        else { operationWaiters.removeFirst().resume() }
+        if operationWaiters.isEmpty {
+            busy = false
+        } else {
+            operationWaiters.removeFirst().resume()
+        }
+    }
+}
+
+extension WatermarkCameraCaptureStore {
+    // Failed writes can leave the only copy of a photo in memory. Keep it across
+    // navigation, including iPad module changes, for the lifetime of this library.
+    private static let sessions = NSMapTable<DataStore, WatermarkCameraCaptureStore>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory
+    )
+
+    static func session(
+        for store: DataStore, makeStorage: (URL) -> WatermarkCameraDraftStorage = { WatermarkCameraDraftStorage(directory: $0) }
+    ) -> WatermarkCameraCaptureStore {
+        if let existing = sessions.object(forKey: store), existing.libraryEpoch == store.persistenceEpoch {
+            return existing
+        }
+        let directory = WatermarkCameraDraftStorage.scopedDirectory(for: store.storeURL)
+        let session = WatermarkCameraCaptureStore(storage: makeStorage(directory))
+        session.libraryEpoch = store.persistenceEpoch
+        sessions.setObject(session, forKey: store)
+        return session
+    }
+
+    func isCurrent(for store: DataStore) -> Bool {
+        libraryEpoch == store.persistenceEpoch && Self.sessions.object(forKey: store) === self
+    }
+
+    static func releaseReplacedLibraries() {
+        for case let store as DataStore in sessions.keyEnumerator().allObjects {
+            if sessions.object(forKey: store)?.libraryEpoch != store.persistenceEpoch {
+                sessions.removeObject(forKey: store)
+            }
+        }
     }
 }

@@ -12,7 +12,11 @@ extension RepositoryCommand {
         }
         switch self {
         case .putProject(let value): return try row(value, .projects)
-        case .putDailyLog(let value): return try row(value, .dailyLogs)
+        case .putDailyLog(let value):
+            guard NumericInputSupport.validate(value.workers, kind: .quantity, requirement: .optionalNonNegative).isValid else {
+                throw RepositoryError.invalidQuantity
+            }
+            return try row(value, .dailyLogs)
         case .putContact(let value):
             try RepositoryContactDraft.validate(value)
             return try row(value, .projectContacts)
@@ -55,6 +59,37 @@ extension RepositoryCommand {
     }
 }
 
+struct RepositoryDailyLogDraft: Codable, Sendable {
+    var record: DailyLog
+    var workersText: String
+
+    init(record: DailyLog) {
+        self.record = record
+        workersText = record.workers.wireText
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(record: try DailyLog(from: decoder))
+    }
+
+    func encode(to encoder: Encoder) throws { try record.encode(to: encoder) }
+
+    var workersValidation: NumericInputValidation {
+        NumericInputSupport.validate(workersText, kind: .quantity, requirement: .optionalNonNegative)
+    }
+
+    func command() throws -> RepositoryCommand {
+        let validation = workersValidation
+        guard validation.isValid else { throw RepositoryError.invalidQuantity }
+        var value = record
+        value.workers = NumericInputSupport.quantity(workersText)
+        guard validation.isEmpty ? value.workers.isEmpty : value.workers.optionalDecimal == validation.decimalValue else {
+            throw RepositoryError.invalidQuantity
+        }
+        return .putDailyLog(value)
+    }
+}
+
 /// Compatibility adapter for isolated snapshots. It shares the SQL contract but
 /// intentionally retains JSON's full-snapshot cost. Never attach it to the live DataStore writer.
 actor JSONSnapshotRepository: BusinessRepository {
@@ -79,11 +114,23 @@ actor JSONSnapshotRepository: BusinessRepository {
     func page(_ query: RepositoryQuery, after: RepositoryCursor?, limit: Int) throws -> RepositoryPage {
         try RepositoryContract.checkPage(query, cursor: after, limit: limit, revision: currentRevision)
         let rows = (dataset.records[query.collection] ?? []).filter { row in
-            row.matches(query) && (after.map {
-                query.order == .oldestFirst ? (row.sortKey, row.id) > ($0.sortKey, $0.id) : (row.sortKey, row.id) < ($0.sortKey, $0.id)
+            row.matches(query) && (after.map { cursor in
+                if query.order == .oldestFirst {
+                    if row.sortKey != cursor.sortKey { return cursor.sortKey.utf8.lexicographicallyPrecedes(row.sortKey.utf8) }
+                    return cursor.id.utf8.lexicographicallyPrecedes(row.id.utf8)
+                } else {
+                    if row.sortKey != cursor.sortKey { return row.sortKey.utf8.lexicographicallyPrecedes(cursor.sortKey.utf8) }
+                    return row.id.utf8.lexicographicallyPrecedes(cursor.id.utf8)
+                }
             } ?? true)
-        }.sorted {
-            query.order == .oldestFirst ? ($0.sortKey, $0.id) < ($1.sortKey, $1.id) : ($0.sortKey, $0.id) > ($1.sortKey, $1.id)
+        }.sorted { lhs, rhs in
+            if query.order == .oldestFirst {
+                if lhs.sortKey != rhs.sortKey { return lhs.sortKey.utf8.lexicographicallyPrecedes(rhs.sortKey.utf8) }
+                return lhs.id.utf8.lexicographicallyPrecedes(rhs.id.utf8)
+            } else {
+                if lhs.sortKey != rhs.sortKey { return rhs.sortKey.utf8.lexicographicallyPrecedes(lhs.sortKey.utf8) }
+                return rhs.id.utf8.lexicographicallyPrecedes(lhs.id.utf8)
+            }
         }
         let selected = Array(rows.prefix(limit))
         let next = rows.count > limit ? selected.last.map {
@@ -137,7 +184,8 @@ actor JSONSnapshotRepository: BusinessRepository {
 
     func summary(_ query: RepositoryQuery) throws -> RepositorySummary {
         let rows = (dataset.records[query.collection] ?? []).filter { $0.matches(query) }
-        return try RepositoryContract.summary(count: rows.count, amounts: rows.map { ($0.amount, $0.direction) })
+        let amounts = query.collection == .projectFinancialRecords ? rows.map { ($0.amount, $0.direction) } : []
+        return try RepositoryContract.summary(count: rows.count, amounts: amounts)
     }
 
     func apply(_ commands: [RepositoryCommand], expectedRevision: Int) throws -> Int {

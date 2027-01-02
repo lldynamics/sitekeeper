@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProjectMaterialSectionView: View {
+    @AppStorage(UserPreferenceKeys.privacyMaskAmountsEnabled) private var privacyMaskAmountsEnabled = false
     @State private var pageIndex = 0
     let items: [MaterialItem]
     let useMetric: Bool
@@ -35,16 +36,18 @@ struct ProjectMaterialSectionView: View {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(item.name).font(.callout.weight(.medium))
                                 Text(
-                                    "\(UnitDisplay.quantityWithUnit(item.quantity, unit: item.unit, useMetric: useMetric)) × \(ReportBuilder.money(UnitDisplay.displayedUnitPrice(item.unitPrice, unit: item.unit, useMetric: useMetric)))/\(UnitDisplay.translatedUnit(item.unit, useMetric: useMetric))"
+                                    "\(UnitDisplay.quantityWithUnit(item.quantity, unit: item.unit, useMetric: useMetric)) × \(AppPrivacyMask.money(ReportBuilder.money(UnitDisplay.displayedUnitPrice(item.unitPrice, unit: item.unit, useMetric: useMetric)), masked: privacyMaskAmountsEnabled))/\(UnitDisplay.translatedUnit(item.unit, useMetric: useMetric))"
                                 )
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                    .monospacedDigit()
                                 FlowTagLine(tags: materialTags(for: item))
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 5) {
-                                Text(ReportBuilder.money(ReportBuilder.materialLineTotal(item)))
+                                Text(AppPrivacyMask.money(ReportBuilder.money(ReportBuilder.materialLineTotal(item)), masked: privacyMaskAmountsEnabled))
                                     .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
                                     .foregroundStyle(Color.appFinance)
                                 Text(item.purchaseStatus.displayName)
                                     .font(.caption2.weight(.semibold))

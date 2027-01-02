@@ -8,6 +8,28 @@ extension DocumentArchiveChecklistItem {
     }
 }
 
+extension ProjectDocumentCategory {
+    var documentPresentation: (filter: DocumentCategoryFilter, systemImage: String) {
+        switch self {
+        case .constructionTechnical: return (.constructionTechnical, "doc.text.magnifyingglass")
+        case .constructionMaterial: return (.constructionMaterial, "shippingbox.fill")
+        case .constructionSurvey: return (.constructionSurvey, "ruler.fill")
+        case .constructionRecord: return (.constructionRecord, "book.pages.fill")
+        case .constructionTest: return (.constructionTest, "testtube.2")
+        case .constructionManagement: return (.constructionManagement, "person.2.badge.gearshape.fill")
+        case .processAcceptance: return (.processAcceptance, "checklist.checked")
+        case .completionAcceptance: return (.completionAcceptance, "checkmark.seal.fill")
+        case .invoice: return (.invoice, "doc.richtext.fill")
+        case .receipt: return (.receipt, AppSymbol.receiptFilled)
+        case .paymentRequest: return (.paymentRequest, "doc.text.fill")
+        case .contract: return (.contract, "signature")
+        case .acceptance: return (.acceptance, "checkmark.seal.fill")
+        case .other: return (.other, "folder.fill")
+        case .construction: return (.legacyConstruction, "hammer.fill")
+        }
+    }
+}
+
 enum DocumentCategoryFilter: String, CaseIterable {
     case all
     case constructionArchive
@@ -70,38 +92,7 @@ enum DocumentCategoryFilter: String, CaseIterable {
     }
 
     init(category: ProjectDocumentCategory) {
-        switch category {
-        case .constructionTechnical:
-            self = .constructionTechnical
-        case .constructionMaterial:
-            self = .constructionMaterial
-        case .constructionSurvey:
-            self = .constructionSurvey
-        case .constructionRecord:
-            self = .constructionRecord
-        case .constructionTest:
-            self = .constructionTest
-        case .constructionManagement:
-            self = .constructionManagement
-        case .processAcceptance:
-            self = .processAcceptance
-        case .completionAcceptance:
-            self = .completionAcceptance
-        case .invoice:
-            self = .invoice
-        case .receipt:
-            self = .receipt
-        case .paymentRequest:
-            self = .paymentRequest
-        case .contract:
-            self = .contract
-        case .acceptance:
-            self = .acceptance
-        case .other:
-            self = .other
-        case .construction:
-            self = .legacyConstruction
-        }
+        self = category.documentPresentation.filter
     }
 
     func matches(_ document: ProjectDocument) -> Bool {
@@ -110,38 +101,10 @@ enum DocumentCategoryFilter: String, CaseIterable {
             return true
         case .constructionArchive:
             return document.category.isConstructionArchive
-        case .constructionTechnical:
-            return document.category == .constructionTechnical
-        case .constructionMaterial:
-            return document.category == .constructionMaterial
-        case .constructionSurvey:
-            return document.category == .constructionSurvey
-        case .constructionRecord:
-            return document.category == .constructionRecord
-        case .constructionTest:
-            return document.category == .constructionTest
-        case .constructionManagement:
-            return document.category == .constructionManagement
-        case .processAcceptance:
-            return document.category == .processAcceptance
-        case .completionAcceptance:
-            return document.category == .completionAcceptance
         case .businessArchive:
             return document.category.isBusinessArchive
-        case .paymentRequest:
-            return document.category == .paymentRequest
-        case .contract:
-            return document.category == .contract
-        case .invoice:
-            return document.category == .invoice
-        case .receipt:
-            return document.category == .receipt
-        case .legacyConstruction:
-            return document.category == .construction
-        case .acceptance:
-            return document.category == .acceptance
-        case .other:
-            return document.category == .other
+        default:
+            return self == Self(category: document.category)
         }
     }
 }

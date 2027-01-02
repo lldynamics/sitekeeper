@@ -42,7 +42,7 @@ targets=()
 if [[ -d "$ROOT_DIR/build" ]]; then
   while IFS= read -r -d '' path; do
     targets+=("$path")
-  done < <(find "$ROOT_DIR/build" -maxdepth 1 -type d -name 'DerivedData-*' -print0)
+  done < <(find "$ROOT_DIR/build" -maxdepth 1 -type d \( -name 'DerivedData-*' -o -name 'cad*' \) -print0)
 
   while IFS= read -r -d '' path; do
     targets+=("$path")

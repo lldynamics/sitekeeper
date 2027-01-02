@@ -85,7 +85,7 @@ struct ProjectCustomerStatement {
         let amount: MoneyValue
     }
 
-    enum PaidSource { case recordedCollections, historicalManual }
+    enum PaidSource { case recordedCollections, historicalManual, unresolved }
 
     let projectID: UUID
     let projectName: String
@@ -112,8 +112,7 @@ struct ProjectCustomerStatement {
         currentCumulativePaid = ProjectFinancialMetrics.effectivePaidAmount(
             recordedCollectionAmount: recorded, manualPaidAmount: project.paidAmount
         )
-        paidSource = recorded.isPositive || (!recorded.isValid && !recorded.isEmpty)
-            ? .recordedCollections : .historicalManual
+        paidSource = !recorded.isValid && !recorded.isEmpty ? .unresolved : (recorded.isPositive ? .recordedCollections : .historicalManual)
         currentOutstanding = project.contractAmount.isEmpty ? .empty : ProjectFinancialMetrics.unpaidAmount(
             contractAmount: project.contractAmount, paidAmount: currentCumulativePaid
         )
@@ -130,5 +129,36 @@ struct ProjectCustomerStatement {
                     PlannedReceipt(id: $0.id, title: $0.title, dueDate: $0.dueDate, amount: $0.amount)
                 }
             }.sorted { $0.dueDate < $1.dueDate }
+    }
+}
+
+/// Internal ledger view. Never reuse these rows in the customer statement.
+struct ProjectLedgerMonth {
+    let period: ProjectReportPeriod
+    let recordCount: Int
+    let undatedCount: Int
+    let totals: ProjectFinancialSummary?
+    let materials: MoneyValue?
+    let labor: MoneyValue?
+
+    init(projectID: UUID, month: Date, records: [ProjectFinancialRecord], timeZone: TimeZone = .current) {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let interval = calendar.dateInterval(of: .month, for: month)
+        let range = ProjectReportPeriod(start: interval?.start ?? month,
+                                        end: interval?.end.addingTimeInterval(-1) ?? month, timeZone: timeZone)
+        period = range
+        let active = records.filter { $0.projectId == projectID && $0.countsInBusinessMetrics }
+        undatedCount = active.filter { $0.date.calendarDay(in: timeZone) == nil }.count
+        let entries = active.filter { range.contains($0.date) }
+        recordCount = entries.count
+        let summary = ProjectFinancialMetrics.summary(entries)
+        let materialCost = ProjectFinancialMetrics.expense(entries.filter { $0.category == .material })
+        let laborCost = ProjectFinancialMetrics.expense(entries.filter { $0.category == .labor })
+        let complete = interval != nil && entries.allSatisfy { $0.amount.isValid && !$0.amount.isNegative }
+            && [summary.income, summary.expense, summary.balance, summary.collectionAmount, materialCost, laborCost].allSatisfy { $0.isValid }
+        totals = complete ? summary : nil
+        materials = complete ? materialCost : nil
+        labor = complete ? laborCost : nil
     }
 }

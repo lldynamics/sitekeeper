@@ -1,3 +1,4 @@
+import SitekeeperCalc
 import SwiftUI
 
 struct BreakerSelectView: View {
@@ -69,11 +70,14 @@ struct BreakerSelectView: View {
                 )
             }
         }
+        .liveCalculator([calcCurrent, loadTypeRawValue], result: resultModel, focus: $isInputFocused, parameters: [
+            .raw(.breakerLoad, $loadTypeRawValue, LoadType.socket)
+        ], calculate: select)
     }
 
     private func select() {
         guard let i = currentValidation.doubleValue else {
-            presentError(CalculatorCopy.breakerCurrentRequired)
+            resultModel = didAttemptSubmit ? .error(CalculatorCopy.breakerCurrentRequired) : nil
             return
         }
         let rated = i * loadType.factor

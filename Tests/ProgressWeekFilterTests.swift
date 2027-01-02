@@ -3,6 +3,14 @@ import Testing
 @testable import sitekeeper
 
 struct ProgressWeekFilterTests {
+    @Test func completionIsBoundedEvenForNonfiniteValues() {
+        for (input, percent) in [(Double.nan, 0), (.infinity, 0), (-1, 0), (0.126, 13), (1.2, 100)] {
+            let task = ProgressTask(projectId: UUID(), title: "A", startDate: .empty, dueDate: .empty, completion: input, note: "")
+            #expect(task.completionPercent == percent)
+            #expect((0...1).contains(task.clampedCompletion))
+        }
+    }
+
     private func context(_ now: String = "2026-10-28T04:00:00Z", zone: String = "Asia/Shanghai", firstWeekday: Int = 2) -> ProjectDayContext {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: zone)!

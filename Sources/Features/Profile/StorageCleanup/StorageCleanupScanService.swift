@@ -2,8 +2,8 @@ import Foundation
 
 @MainActor
 enum StorageCleanupScanService {
-    static func scanResult(
-        store: DataStore,
+    nonisolated static func scanResult(
+        store: BackupSnapshot,
         cloudBackups: [CloudBackupFile],
         projectBackupEstimateByID: [UUID: Int],
         largeFileThresholdMegabytes: Int,
@@ -44,6 +44,7 @@ enum StorageCleanupScanService {
         estimates.reserveCapacity(projectIDs.count)
 
         for projectId in projectIDs {
+            if Task.isCancelled { break }
             let scopedSnapshot = StorageCleanupScanner.makeProjectScopedSnapshot(
                 from: baseSnapshot,
                 projectId: projectId

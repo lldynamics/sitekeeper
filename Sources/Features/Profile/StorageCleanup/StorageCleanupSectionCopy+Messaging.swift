@@ -27,7 +27,7 @@ extension StorageCleanupSectionCopy {
 
     static func cleanupPhotosConfirmationMessage(projectName: String) -> String {
         String(
-            format: AppLocalization.string("将清理 %@ 日志和待办整改中的照片原文件，并断开照片关联。文本记录会保留。"),
+            format: AppLocalization.string("将清理 %@ 日志、待办整改及验收记录中的照片原文件，并断开照片关联。文本记录会保留。"),
             projectName
         )
     }
@@ -48,7 +48,7 @@ extension StorageCleanupSectionCopy {
 
     static func cleanupTicketsConfirmationMessage(projectName: String) -> String {
         String(
-            format: AppLocalization.string("将清理 %@ 的发票、收据和付款申请资料原文件，并断开财务/仓库关联。"),
+            format: AppLocalization.string("将清理 %@ 的发票、收据和付款申请资料原文件，并断开财务、仓库及验收记录关联。"),
             projectName
         )
     }

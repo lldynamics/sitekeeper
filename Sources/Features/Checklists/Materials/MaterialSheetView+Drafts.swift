@@ -49,7 +49,7 @@ extension MaterialSheetView {
 
     var currentMaterialSheetItemCountText: String? {
         guard !sheetItems.isEmpty else { return nil }
-        return String(format: AppLocalization.string("%d 项"), sheetItems.count)
+        return String(format: AppLocalization.string("%lld 项"), Int64(sheetItems.count))
     }
 
     func draftDisplayName(_ draft: MaterialSheetDraft) -> String {
@@ -72,8 +72,8 @@ extension MaterialSheetView {
             selectedDraft: selectedDraft,
             projects: store.projects
         )
-        draftProjectIdInput = input.projectID
-        draftTitleInput = input.title
+        draftProjectIdInput = store.currentEntryProjectID ?? input.projectID
+        draftTitleInput = defaultDraftTitle(projectId: draftProjectIdInput)
         showCreateDraftSheet = true
     }
 
@@ -84,6 +84,7 @@ extension MaterialSheetView {
     }
 
     func createDraftAndSelect(title: String, projectId: UUID?) {
+        guard store.canEditBusinessData else { return }
         let newDraft = MaterialSheetLogicHelpers.makeDraft(
             title: title,
             projectId: projectId,
@@ -91,31 +92,31 @@ extension MaterialSheetView {
             now: .now(),
             items: []
         )
-        store.replaceMaterialSheetDrafts(
-            MaterialSheetLogicHelpers.insertingDraftAtTop(newDraft, drafts: store.materialSheetDrafts)
-        )
+        guard store.insertMaterialSheetDraftAtTop(newDraft) else { return }
         store.scheduleSave()
         selectedDraftID = newDraft.id
     }
 
     func renameSelectedDraft(to title: String) {
+        guard store.canEditBusinessData else { return }
         guard let drafts = MaterialSheetLogicHelpers.renamedDrafts(
             selectedDraftID: selectedDraftID,
             title: title,
             drafts: store.materialSheetDrafts,
             now: .now()
         ) else { return }
-        store.replaceMaterialSheetDrafts(drafts)
+        guard store.applyMaterialSheetEdit(drafts) else { return }
         store.scheduleSave()
     }
 
     func archiveSelectedDraft() {
+        guard store.canEditBusinessData else { return }
         guard let context = MaterialSheetLogicHelpers.archiveContext(
             selectedDraftID: selectedDraftID,
             drafts: store.materialSheetDrafts,
             now: .now()
         ) else { return }
-        store.replaceMaterialSheetDrafts(context.updatedDrafts)
+        guard store.applyMaterialSheetEdit(context.updatedDrafts) else { return }
         store.scheduleSave()
 
         undoableDeletion.queue(
@@ -129,14 +130,7 @@ extension MaterialSheetView {
                 store.scheduleSave()
             },
             undo: {
-                store.replaceMaterialSheetDrafts(UndoableDeletionCoordinator.restoringItems(
-                    snapshot: context.previousDrafts,
-                    current: store.materialSheetDrafts,
-                    deletedIDs: Set([context.archivedDraft.id])
-                ))
-                self.selectedDraftID = context.previousSelectedDraftID
-                loadSelectedDraftIntoEditor()
-                store.scheduleSave()
+                restoreArchivedDraft(id: context.archivedDraft.id)
             },
             audit: UndoableDeletionAuditContext(
                 summary: AppLocalization.string("归档材料单草稿"),
@@ -146,9 +140,42 @@ extension MaterialSheetView {
         )
     }
 
+    @ViewBuilder
+    var archivedDraftMenu: some View {
+        let drafts = MaterialSheetLogicHelpers.archivedDrafts(in: store.materialSheetDrafts)
+        if !drafts.isEmpty {
+            Section(AppLocalization.string("已归档")) {
+                Menu {
+                    ForEach(drafts) { draft in
+                        Button(MaterialSheetLogicHelpers.archivedDraftTitle(draft)) {
+                            undoableDeletion.flushPendingCommit()
+                            restoreArchivedDraft(id: draft.id)
+                        }
+                    }
+                } label: {
+                    Label(AppLocalization.string("恢复草稿"), systemImage: "archivebox")
+                }
+                .disabled(!store.canEditBusinessData)
+                .accessibilityIdentifier("material-sheet-restore-photo-draft")
+            }
+        }
+    }
+
+    private func restoreArchivedDraft(id: UUID) {
+        guard store.canEditBusinessData,
+              let drafts = MaterialSheetLogicHelpers.restoringArchivedDraft(
+                id: id, drafts: store.materialSheetDrafts, now: .now()
+              ), store.applyMaterialSheetEdit(drafts) else { return }
+        selectedDraftID = id
+        loadSelectedDraftIntoEditor()
+        store.scheduleSave()
+        operationNotice = .info(AppLocalization.string("已恢复材料单草稿"))
+    }
+
     func ensureDraftSelection() {
         if activeMaterialSheetDrafts.isEmpty {
             selectedDraftID = nil
+            loadedDraftID = nil
             isApplyingDraftState = true
             sheetItems = []
             exportProjectName = ""
@@ -163,9 +190,13 @@ extension MaterialSheetView {
             currentSelectedDraftID: selectedDraftID,
             activeDraftIDs: activeMaterialSheetDraftIDs
         )
+        if loadedDraftID != selectedDraftID {
+            loadSelectedDraftIntoEditor()
+        }
     }
 
     func loadSelectedDraftIntoEditor() {
+        loadedDraftID = selectedDraftID
         guard let selectedDraft else { return }
         let editorState = MaterialSheetLogicHelpers.draftEditorState(
             draft: selectedDraft,
@@ -181,18 +212,24 @@ extension MaterialSheetView {
         isApplyingDraftState = false
     }
 
-    func persistCurrentDraft() {
-        guard !isApplyingDraftState,
+    @discardableResult
+    func persistCurrentDraft(replacingItems proposed: [MaterialSheetItem]? = nil) -> Bool {
+        guard store.canEditBusinessData, !isApplyingDraftState, loadedDraftID == selectedDraftID,
               let drafts = MaterialSheetLogicHelpers.persistingDrafts(
                 selectedDraftID: selectedDraftID,
                 drafts: store.materialSheetDrafts,
-                sheetItems: sheetItems,
+                sheetItems: proposed ?? sheetItems,
                 exportProjectName: exportProjectName,
                 exportPreparer: exportPreparer,
                 exportDate: Formatters.date.string(from: Date()),
                 now: .now()
-              ) else { return }
-        store.replaceMaterialSheetDrafts(drafts)
+              ) else { return false }
+        guard store.applyMaterialSheetEdit(drafts) else {
+            if proposed == nil { loadSelectedDraftIntoEditor() }
+            operationNotice = .info(MaterialSheetPhotoBudget.limitMessage)
+            return false
+        }
         store.scheduleSave()
+        return true
     }
 }

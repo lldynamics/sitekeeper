@@ -1,9 +1,49 @@
 import SwiftUI
 
+struct InlineSearchField<TrailingContent: View>: View {
+    @Binding var text: String
+    let prompt: String
+    var shortPrompt: String?
+    @ViewBuilder var trailingContent: TrailingContent
+
+    var body: some View {
+        HStack(spacing: AppSpacing.tight) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(prompt, text: $text, prompt: shortPrompt.map { Text(verbatim: $0) })
+                .accessibilityLabel(Text(verbatim: prompt))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .frame(minHeight: 44)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AppLocalization.string("清空搜索"))
+            }
+            trailingContent
+        }
+        .padding(.leading, AppSpacing.normal)
+        .padding(.trailing, AppSpacing.tight)
+        .padding(.vertical, 2)
+    }
+}
+
 struct InlineSearchPanel<TrailingContent: View>: View {
     @Binding var text: String
     let prompt: String
+    let shortPrompt: String?
     var suggestions: [RealtimeSearchSuggestion] = []
+    let isSearching: Bool
     var emptyStateText: String = AppLocalization.string("未找到匹配内容")
     var materialTone: AppSurfaceTone = .grouped
     var shadow: AppSurfaceShadow = .card
@@ -13,7 +53,9 @@ struct InlineSearchPanel<TrailingContent: View>: View {
     init(
         text: Binding<String>,
         prompt: String,
+        shortPrompt: String? = nil,
         suggestions: [RealtimeSearchSuggestion] = [],
+        isSearching: Bool = false,
         emptyStateText: String = AppLocalization.string("未找到匹配内容"),
         materialTone: AppSurfaceTone = .grouped,
         shadow: AppSurfaceShadow = .card,
@@ -22,7 +64,9 @@ struct InlineSearchPanel<TrailingContent: View>: View {
     ) {
         self._text = text
         self.prompt = prompt
+        self.shortPrompt = shortPrompt
         self.suggestions = suggestions
+        self.isSearching = isSearching
         self.emptyStateText = emptyStateText
         self.materialTone = materialTone
         self.shadow = shadow
@@ -47,37 +91,24 @@ struct InlineSearchPanel<TrailingContent: View>: View {
             stroke: AppSurfaceDefaults.stroke
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: AppSpacing.tight + 2) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField(prompt, text: $text)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
+                InlineSearchField(text: $text, prompt: prompt, shortPrompt: shortPrompt) {
                     trailingContent
-                    if hasSearchKeyword {
-                        Button {
-                            text = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(AppLocalization.string("清空搜索"))
-                    }
                 }
-                .padding(.horizontal, AppSpacing.normal)
-                .padding(.vertical, AppSpacing.tight + 3)
 
                 if hasSearchKeyword {
                     Divider()
                         .padding(.horizontal, AppSpacing.normal)
-                    if suggestions.isEmpty {
-                        InlineSearchEmptyState(
-                            keyword: trimmedText,
-                            message: emptyStateText
-                        )
+                    if isSearching {
+                        InlineSearchProgress()
+                    } else if suggestions.isEmpty {
+                        Label(emptyStateText, systemImage: "magnifyingglass")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .padding(.horizontal, AppSpacing.normal)
+                            .padding(.vertical, AppSpacing.tight)
+                            .accessibilityIdentifier("inline-search-empty")
                     } else {
                         RealtimeSearchSuggestionInlineList(
                             suggestions: suggestions,
@@ -112,25 +143,23 @@ extension InlineSearchPanel where TrailingContent == EmptyView {
     }
 }
 
-struct InlineSearchEmptyState: View {
-    let keyword: String
-    let message: String
-
+struct InlineSearchProgress: View {
     var body: some View {
-        ContentUnavailableView.search(text: keyword)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, AppSpacing.normal)
-            .padding(.vertical, AppSpacing.tight)
-            .overlay(alignment: .bottom) {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom, AppSpacing.tight)
-            }
+        HStack(spacing: AppSpacing.tight) {
+            ProgressView().controlSize(.small)
+            Text(AppLocalization.string("search.inProgress"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .padding(.horizontal, AppSpacing.normal)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("inline-search-progress")
     }
 }
 
 struct RealtimeSearchSuggestionRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let suggestion: RealtimeSearchSuggestion
     var showsChevron = true
     var rowPadding = EdgeInsets(top: AppSpacing.tight, leading: AppSpacing.normal, bottom: AppSpacing.tight, trailing: AppSpacing.normal)
@@ -146,12 +175,14 @@ struct RealtimeSearchSuggestionRow: View {
                 Text(suggestion.title)
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !suggestion.subtitle.isEmpty {
                     Text(suggestion.subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -164,6 +195,8 @@ struct RealtimeSearchSuggestionRow: View {
             }
         }
         .padding(rowPadding)
+        .frame(minHeight: 44)
+        .multilineTextAlignment(.leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

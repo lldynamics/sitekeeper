@@ -29,7 +29,9 @@ enum ProjectDetailMetrics {
     }
 
     static func estimatedProfit(project: Project, materialCost: MoneyValue, laborCost: MoneyValue) -> MoneyValue {
-        project.contractAmount - materialCost - laborCost
+        guard project.contractAmount.isValid, !project.contractAmount.isNegative,
+              materialCost.isValid, laborCost.isValid else { return MoneyValue(.nan) }
+        return project.contractAmount - materialCost - laborCost
     }
 
     static func trim(_ value: QuantityValue) -> String {
@@ -83,7 +85,7 @@ enum ProjectCostBasisMetrics {
         let laborCost = component(manual: project.laborCost, values: projectLabor.map { item in
             // Historical empty worker counts retain the existing one-person convention.
             guard item.workloadUnit != .legacyUnspecified,
-                  (item.workers.isValid || item.workers.isEmpty), item.hours.isValid, item.unitRate.isValid,
+                  item.workers.isValid || item.workers.isEmpty, item.hours.isValid, item.unitRate.isValid,
                   !item.workers.isNegative, !item.hours.isNegative, !item.unitRate.isNegative else { return nil }
             let total = ReportBuilder.laborLineTotal(item)
             return total.isValid ? total : nil

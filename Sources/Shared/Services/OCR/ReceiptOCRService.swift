@@ -18,20 +18,49 @@ struct ReceiptOCRAmountCandidate: Identifiable, Equatable {
     }
 }
 
+struct ReceiptOCRLineItem: Identifiable, Equatable {
+    var name: String
+    var quantity: String
+    var unit: String
+    var unitPrice: String?
+    var sourceLine: String
+
+    var id: String {
+        "\(name)|\(quantity)|\(unit)|\(sourceLine)"
+    }
+}
+
+struct ReceiptQRInvoicePayload: Equatable, Sendable {
+    var invoiceCode: String?
+    var invoiceNumber: String
+    var amount: String?
+    var date: String?
+}
+
 struct ReceiptOCRResult {
     var amount: String?
     var amountCandidates: [ReceiptOCRAmountCandidate]
     var date: String?
     var counterparty: String?
     var invoiceNumber: String?
+    var lineItems: [ReceiptOCRLineItem] = []
     var recognizedText: String
+    var scannedPDFPageCount: Int?
+    var totalPDFPageCount: Int?
+    var qrInvoicePayload: ReceiptQRInvoicePayload?
+
+    var didTruncatePDFPages: Bool {
+        guard let scannedPDFPageCount, let totalPDFPageCount else { return false }
+        return totalPDFPageCount > scannedPDFPageCount
+    }
 
     var hasStructuredValue: Bool {
         !amountCandidates.isEmpty ||
         amount?.isEmpty == false ||
         date?.isEmpty == false ||
         counterparty?.isEmpty == false ||
-        invoiceNumber?.isEmpty == false
+        invoiceNumber?.isEmpty == false ||
+        !lineItems.isEmpty
     }
 }
 
@@ -53,6 +82,20 @@ enum ReceiptOCRServiceError: LocalizedError {
 }
 
 enum ReceiptOCRService {
+    private struct RecognizedSourceText {
+        let text: String
+        let qrPayloads: [String]
+        let scannedPDFPageCount: Int?
+        let totalPDFPageCount: Int?
+    }
+
+    struct RecognizedTextBox: Sendable {
+        let text: String
+        let minX: Double
+        let midY: Double
+        let height: Double
+    }
+
     static func recognize(from url: URL) async throws -> ReceiptOCRResult {
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -61,314 +104,144 @@ enum ReceiptOCRService {
             }
         }
 
-        let recognizedText = try await FileIOTaskRunner.run(
-            priority: .userInitiated,
-            logContext: .init(
-                event: "receipt_ocr.recognize",
-                source: "ReceiptOCRService.recognize",
-                category: .fileStorage,
-                details: ["file_name": url.lastPathComponent]
-            )
-        ) {
+        // URL errors can include the provider's original file name. The caller logs only a code.
+        let recognized = try await FileIOTaskRunner.run(priority: .userInitiated) {
             try recognizeTextSynchronously(from: url)
         }
-        let result = parseStructuredResult(from: recognizedText)
+        var result = parseStructuredResult(from: recognized.text, qrPayloads: recognized.qrPayloads)
+        result.scannedPDFPageCount = recognized.scannedPDFPageCount
+        result.totalPDFPageCount = recognized.totalPDFPageCount
         guard result.hasStructuredValue else {
             throw ReceiptOCRServiceError.noStructuredResult
         }
         return result
     }
 
-    private static func recognizeTextSynchronously(from url: URL) throws -> String {
+    static func recognize(pdfData: Data, suggestedName: String = "scan.pdf") async throws -> ReceiptOCRResult {
+        let recognized = try await FileIOTaskRunner.run(
+            priority: .userInitiated,
+            logContext: .init(
+                event: "receipt_ocr.recognize_pdf_data",
+                source: "ReceiptOCRService.recognize(pdfData:)",
+                category: .fileStorage,
+                details: ["bytes": "\(pdfData.count)"]
+            )
+        ) {
+            let output = try recognizeFromPDFData(pdfData)
+            guard !output.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !output.qrPayloads.isEmpty else {
+                throw ReceiptOCRServiceError.recognizeFailed
+            }
+            return output
+        }
+        var result = parseStructuredResult(from: recognized.text, qrPayloads: recognized.qrPayloads)
+        result.scannedPDFPageCount = recognized.scannedPageCount
+        result.totalPDFPageCount = recognized.totalPageCount
+        guard result.hasStructuredValue else {
+            throw ReceiptOCRServiceError.noStructuredResult
+        }
+        return result
+    }
+
+    private static func recognizeTextSynchronously(from url: URL) throws -> RecognizedSourceText {
         let ext = url.pathExtension.lowercased()
         if ext == "pdf" {
-            let text = try recognizeFromPDF(url)
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let output = try recognizeFromPDF(url)
+            guard !output.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !output.qrPayloads.isEmpty else {
                 throw ReceiptOCRServiceError.recognizeFailed
             }
-            return text
+            return RecognizedSourceText(
+                text: output.text,
+                qrPayloads: output.qrPayloads,
+                scannedPDFPageCount: output.scannedPageCount,
+                totalPDFPageCount: output.totalPageCount
+            )
         }
         if let type = UTType(filenameExtension: ext), type.conforms(to: .image) {
-            let text = try recognizeFromImageURL(url)
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let (text, qrPayloads) = try recognizeFromImageURL(url)
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !qrPayloads.isEmpty else {
                 throw ReceiptOCRServiceError.recognizeFailed
             }
-            return text
+            return RecognizedSourceText(text: text, qrPayloads: qrPayloads, scannedPDFPageCount: nil, totalPDFPageCount: nil)
         }
         throw ReceiptOCRServiceError.unsupportedFile
     }
 
-    private static func recognizeFromImageURL(_ url: URL) throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.recognitionLanguages = ["zh-Hans", "en-US"]
-        let handler = VNImageRequestHandler(url: url, options: [:])
-        try handler.perform([request])
-        return (request.results ?? [])
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: "\n")
+    private static func recognizeFromImageURL(_ url: URL) throws -> (text: String, qrPayloads: [String]) {
+        guard let image = ImageDownsampleService.downsampledImage(at: url, maxPixelSize: 3_200),
+              let cgImage = image.cgImage else { throw ReceiptOCRServiceError.recognizeFailed }
+        let page = try recognizeCGImage(cgImage)
+        return (page.lines.joined(separator: "\n"), page.qrPayloads)
     }
 
-    private static func recognizeFromPDF(_ url: URL) throws -> String {
-        guard let document = PDFDocument(url: url), document.pageCount > 0 else {
-            throw ReceiptOCRServiceError.recognizeFailed
+    static func preferredRecognitionLanguages() -> [String] {
+        if AppLanguage.current.resourceLanguageCode == "zh-Hant" {
+            return ["zh-Hant", "zh-Hans", "en-US"]
         }
-        let pagesToScan = min(document.pageCount, 2)
-        var collectedLines: [String] = []
-        for index in 0..<pagesToScan {
-            guard let page = document.page(at: index),
-                  let image = renderedImage(for: page),
-                  let cgImage = image.cgImage else { continue }
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["zh-Hans", "en-US"]
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            try handler.perform([request])
-            let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            collectedLines.append(contentsOf: lines)
-        }
-        return collectedLines.joined(separator: "\n")
+        return ["zh-Hans", "zh-Hant", "en-US"]
     }
+}
 
-    private static func renderedImage(for page: PDFPage) -> UIImage? {
-        let pageBounds = page.bounds(for: .mediaBox)
-        guard pageBounds.width > 0, pageBounds.height > 0 else { return nil }
-        let maxSide: CGFloat = 2_000
-        let scale = min(maxSide / max(pageBounds.width, pageBounds.height), 1)
-        let size = CGSize(width: max(pageBounds.width * scale, 1), height: max(pageBounds.height * scale, 1))
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            context.cgContext.saveGState()
-            context.cgContext.scaleBy(x: scale, y: scale)
-            page.draw(with: .mediaBox, to: context.cgContext)
-            context.cgContext.restoreGState()
+extension ReceiptOCRService {
+    static func recognizeCGImage(_ cgImage: CGImage) throws -> (lines: [String], qrPayloads: [String]) {
+        let textRequest = VNRecognizeTextRequest()
+        textRequest.recognitionLevel = .accurate
+        textRequest.usesLanguageCorrection = true
+        textRequest.recognitionLanguages = preferredRecognitionLanguages()
+
+        let barcodeRequest = VNDetectBarcodesRequest()
+        barcodeRequest.symbologies = [.qr]
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try handler.perform([textRequest, barcodeRequest])
+
+        let boxes: [RecognizedTextBox] = (textRequest.results ?? []).compactMap { observation in
+            guard let text = observation.topCandidates(1).first?.string else { return nil }
+            let normalized = normalizeLine(text)
+            guard !normalized.isEmpty else { return nil }
+            let rect = observation.boundingBox
+            return RecognizedTextBox(
+                text: normalized,
+                minX: Double(rect.minX),
+                midY: Double(rect.midY),
+                height: Double(rect.height)
+            )
         }
-    }
-
-    private static func parseStructuredResult(from text: String) -> ReceiptOCRResult {
-        let lines = text
-            .split(whereSeparator: \.isNewline)
-            .map { normalizeLine(String($0)) }
+        let lines = clusterTextBoxesIntoLines(boxes)
+        let qrPayloads = (barcodeRequest.results ?? [])
+            .compactMap(\.payloadStringValue)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        let amountCandidates = parseAmountCandidates(from: lines)
-        return ReceiptOCRResult(
-            amount: amountCandidates.first?.amount,
-            amountCandidates: amountCandidates,
-            date: parseDate(from: lines),
-            counterparty: parseCounterparty(from: lines),
-            invoiceNumber: parseInvoiceNumber(from: lines),
-            recognizedText: lines.joined(separator: "\n")
-        )
+        return (lines, qrPayloads)
     }
 
-    private static func normalizeLine(_ line: String) -> String {
-        line
-            .replacingOccurrences(of: "\u{00A0}", with: " ")
-            .replacingOccurrences(of: "　", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func parseAmountCandidates(from lines: [String]) -> [ReceiptOCRAmountCandidate] {
-        let keywordWeights: [(String, Double)] = [
-            ("价税合计", 0.72),
-            ("收款金额", 0.70),
-            ("付款金额", 0.70),
-            ("合计", 0.66),
-            ("含税金额", 0.64),
-            ("实收", 0.60),
-            ("实付", 0.60),
-            ("金额", 0.58),
-            ("应收", 0.56),
-            ("应付", 0.56),
-            ("小写", 0.55)
-        ]
-        var bestByAmount: [String: (amount: Decimal, score: Double, sourceLine: String)] = [:]
-
-        for line in lines where !line.contains("年") {
-            let numbers = numberCandidates(in: line)
-                .filter { $0 > 0 && $0 < 100_000_000 }
-            guard !numbers.isEmpty else { continue }
-
-            var baseScore = 0.18
-            for (keyword, weight) in keywordWeights where line.contains(keyword) {
-                baseScore = max(baseScore, weight)
-            }
-            if line.contains("￥") || line.contains("¥") || line.contains("元") {
-                baseScore += 0.08
-            }
-            if line.contains("%") || line.contains("税率") {
-                baseScore -= 0.12
-            }
-            if line.contains("数量") || line.contains("单价") {
-                baseScore -= 0.08
-            }
-
-            for amount in numbers {
-                let score = clamped(baseScore + magnitudeConfidence(for: amount), minValue: 0.05, maxValue: 0.99)
-                let amountText = moneyText(from: amount)
-                if let existing = bestByAmount[amountText], existing.score >= score {
+    /// Reconstruct visual table rows from 2D Vision bounding boxes (top-to-bottom, left-to-right)
+    /// so multi-column delivery slips keep item name, quantity, unit and price on the same line.
+    static func clusterTextBoxesIntoLines(_ boxes: [RecognizedTextBox]) -> [String] {
+        guard !boxes.isEmpty else { return [] }
+        let sorted = boxes.sorted { lhs, rhs in
+            if abs(lhs.midY - rhs.midY) > 1e-4 { return lhs.midY > rhs.midY }
+            return lhs.minX < rhs.minX
+        }
+        var rows: [(avgY: Double, avgH: Double, items: [RecognizedTextBox])] = []
+        for box in sorted {
+            if let lastIdx = rows.indices.last {
+                let row = rows[lastIdx]
+                let tolerance = max(min(box.height, row.avgH) * 0.55, 0.008)
+                if abs(box.midY - row.avgY) <= tolerance {
+                    let count = Double(row.items.count)
+                    rows[lastIdx].items.append(box)
+                    rows[lastIdx].avgY = (row.avgY * count + box.midY) / (count + 1)
+                    rows[lastIdx].avgH = (row.avgH * count + box.height) / (count + 1)
                     continue
                 }
-                bestByAmount[amountText] = (amount, score, line)
             }
+            rows.append((avgY: box.midY, avgH: box.height, items: [box]))
         }
-
-        return bestByAmount
-            .values
-            .sorted { lhs, rhs in
-                if lhs.score == rhs.score {
-                    return lhs.amount > rhs.amount
-                }
-                return lhs.score > rhs.score
-            }
-            .prefix(5)
-            .map { value in
-                ReceiptOCRAmountCandidate(
-                    amount: moneyText(from: value.amount),
-                    confidence: value.score,
-                    sourceLine: value.sourceLine
-                )
-            }
-    }
-
-    private static func magnitudeConfidence(for amount: Decimal) -> Double {
-        switch amount {
-        case ..<1:
-            return 0.12
-        case ..<10:
-            return 0.20
-        case ..<100:
-            return 0.28
-        case ..<1_000:
-            return 0.34
-        case ..<10_000:
-            return 0.40
-        case ..<1_000_000:
-            return 0.36
-        default:
-            return 0.26
+        return rows.map { row in
+            row.items
+                .sorted { $0.minX < $1.minX }
+                .map(\.text)
+                .joined(separator: " ")
         }
-    }
-
-    private static func clamped(_ value: Double, minValue: Double, maxValue: Double) -> Double {
-        min(max(value, minValue), maxValue)
-    }
-
-    private static func parseDate(from lines: [String]) -> String? {
-        let dateKeywords = ["开票日期", "日期", "交易日期", "记账日期", "发生日期"]
-        for line in lines where dateKeywords.contains(where: { line.contains($0) }) {
-            if let date = extractDate(from: line) {
-                return date
-            }
-        }
-        for line in lines {
-            if let date = extractDate(from: line) {
-                return date
-            }
-        }
-        return nil
-    }
-
-    private static func parseCounterparty(from lines: [String]) -> String? {
-        let regex = try? NSRegularExpression(
-            pattern: "(销售方名称|购买方名称|销方名称|购方名称|收款方|付款方|单位名称|公司名称|对方单位|名称)\\s*[:：]\\s*(.+)$",
-            options: [.caseInsensitive]
-        )
-        for line in lines {
-            guard let regex,
-                  let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-                  match.numberOfRanges >= 3,
-                  let valueRange = Range(match.range(at: 2), in: line) else { continue }
-            let value = line[valueRange]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "（", with: "")
-                .replacingOccurrences(of: "）", with: "")
-            if isValidCounterparty(String(value)) {
-                return String(value)
-            }
-        }
-
-        for line in lines.prefix(12) where line.contains("公司") || line.contains("有限") {
-            if isValidCounterparty(line) {
-                return line
-            }
-        }
-        return nil
-    }
-
-    private static func parseInvoiceNumber(from lines: [String]) -> String? {
-        let patterns = [
-            "(发票号码|票据号码|单据编号|票号|No\\.?|NO\\.?)[：:\\s]*([A-Za-z0-9\\-]{6,24})",
-            "(发票代码)[：:\\s]*([A-Za-z0-9\\-]{6,24})"
-        ]
-        for pattern in patterns {
-            let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-            for line in lines {
-                guard let regex,
-                      let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-                      match.numberOfRanges >= 3,
-                      let valueRange = Range(match.range(at: 2), in: line) else { continue }
-                let value = line[valueRange].trimmingCharacters(in: .whitespacesAndNewlines)
-                if value.count >= 6 {
-                    return value
-                }
-            }
-        }
-        return nil
-    }
-
-    private static func numberCandidates(in line: String) -> [Decimal] {
-        let pattern = "([0-9]{1,3}(?:[,，][0-9]{3})*(?:\\.[0-9]{1,2})|[0-9]+(?:\\.[0-9]{1,2})?)"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let range = NSRange(line.startIndex..., in: line)
-        return regex.matches(in: line, range: range).compactMap { match in
-            guard let valueRange = Range(match.range(at: 1), in: line) else { return nil }
-            let cleaned = line[valueRange]
-                .replacingOccurrences(of: ",", with: "")
-                .replacingOccurrences(of: "，", with: "")
-            return Decimal(string: cleaned)
-        }
-    }
-
-    private static func moneyText(from decimal: Decimal) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
-        return formatter.string(from: NSDecimalNumber(decimal: decimal)) ?? "\(decimal)"
-    }
-
-    private static func extractDate(from text: String) -> String? {
-        guard let regex = try? NSRegularExpression(
-            pattern: "(20\\d{2})\\s*[年\\-\\./]\\s*(\\d{1,2})\\s*[月\\-\\./]\\s*(\\d{1,2})\\s*日?",
-            options: []
-        ) else {
-            return nil
-        }
-        guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              match.numberOfRanges >= 4,
-              let yearRange = Range(match.range(at: 1), in: text),
-              let monthRange = Range(match.range(at: 2), in: text),
-              let dayRange = Range(match.range(at: 3), in: text),
-              let year = Int(text[yearRange]),
-              let month = Int(text[monthRange]),
-              let day = Int(text[dayRange]) else {
-            return nil
-        }
-        guard (1...12).contains(month), (1...31).contains(day) else { return nil }
-        return String(format: "%04d-%02d-%02d", year, month, day)
-    }
-
-    private static func isValidCounterparty(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2, trimmed.count <= 40 else { return false }
-        let blockers = ["税号", "地址", "电话", "开户行", "账号", "机器编号", "校验码"]
-        guard blockers.allSatisfy({ !trimmed.contains($0) }) else { return false }
-        return true
     }
 }

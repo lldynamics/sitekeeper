@@ -26,8 +26,14 @@ struct ProjectDayContext: Equatable {
     func overlapsCurrentWeek(start: BusinessDateValue, due: BusinessDateValue) -> Bool {
         guard let interval = calendar.dateInterval(of: .weekOfYear, for: dayStart),
               let startDate = start.date(in: calendar.timeZone),
-              let dueDate = due.date(in: calendar.timeZone),
-              startDate <= dueDate else { return false }
+              let dueDate = due.date(in: calendar.timeZone) else { return false }
+        if due.isDay {
+            let startDay = calendar.startOfDay(for: startDate)
+            let dueDay = calendar.startOfDay(for: dueDate)
+            guard startDay <= dueDay else { return false }
+            return startDay < interval.end && dueDay >= interval.start
+        }
+        guard startDate <= dueDate else { return false }
         // Due dates are inclusive; the next week's start belongs only to that week.
         return startDate < interval.end && dueDate >= interval.start
     }

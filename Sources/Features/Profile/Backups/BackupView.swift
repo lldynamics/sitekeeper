@@ -29,6 +29,8 @@ enum BackupSection: CaseIterable {
 struct BackupView: View {
     @Environment(DataStore.self) var store
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) var minimumSplitWidth: CGFloat = 680
     @AppStorage(UserPreferenceKeys.hasCompletedBackupExportTask) var hasCompletedBackupExportTask = false
     @AppStorage(UserPreferenceKeys.hasSeenBackupGuide) var hasSeenBackupGuide = false
     @AppStorage(UserPreferenceKeys.cloudBackupIncludeBusinessRecords) var cloudIncludeBusinessRecords = true
@@ -39,22 +41,32 @@ struct BackupView: View {
     @AppStorage(UserPreferenceKeys.cloudBackupAutoInterval) var cloudAutoIntervalRawValue = CloudBackupAutoInterval.disabled.rawValue
     @AppStorage(UserPreferenceKeys.cloudBackupAutoRequiresWiFi) private var cloudAutoBackupRequiresWiFi = false
     @AppStorage(UserPreferenceKeys.cloudBackupRetentionCount) var cloudBackupRetentionCount = CloudBackupRetentionCountOption.defaultValue
+    @AppStorage(UserPreferenceKeys.localBackupLastExportAt) var localLastExportAt = 0.0
+    @AppStorage(UserPreferenceKeys.cloudCompleteBackupAt) var completeCloudBackupAt = 0.0
     @AppStorage(UserPreferenceKeys.localBackupLastSuccessAt) var localBackupLastSuccessAt = 0.0
     @AppStorage(UserPreferenceKeys.cloudBackupLastSuccessAt) var cloudLastSuccessAt = 0.0
     @AppStorage(UserPreferenceKeys.cloudBackupAutoLastStatus) var cloudAutoLastStatus = ""
     @State var statusMessage = ""
     @State var showExporter = false
     @State var showImporter = false
+    @State var showIncrementalBackup = false
     @State var exportFileURL: URL?
+    @State var previewVersion: UUID?
+    @State var verifiedExportVersion: UUID?
     @State var exportSummary = ""
     @State var pendingImportPreview: BackupImportPreview?
     @State var pendingImportFileURL: URL?
+    @State var pendingImportByteCount: Int64 = 1
     @State var showPreview = false
     @State var importMode: ImportMode = .merge
     @State var isOverwriteImportArmed = false
     @State var showUITestOverwriteImportConfirm = false
     @State var didAutoOpenImporter = false
+    @State var cloudRequestID: UUID?
+    @State var importRequestID = UUID()
+    @State var exportRequestID = UUID()
     @State var exportTask: Task<Void, Never>?
+    @State var applyingImport = false
     @State var importTask: Task<Void, Never>?
     @State var isExportingArchive = false
     @State var exportProgress = BackupArchiveProgress(completedSteps: 0, totalSteps: 1, currentItem: AppLocalization.string("准备导出"))
@@ -67,6 +79,7 @@ struct BackupView: View {
     @State var cloudState = BackupCloudState()
     @State var selectedBackupSection: BackupSection = .local
     let autoOpenImporter: Bool
+    let initialPreparedArchiveURL: URL?
     let showsNavigationTitle: Bool
     let bottomContentInset: CGFloat
     let onMobileScrollOffsetChange: ((CGFloat) -> Void)?
@@ -75,63 +88,26 @@ struct BackupView: View {
     private let cloudCellularTrafficHint = AppLocalization.string("提示：在蜂窝网络下手动或自动备份 iCloud 会消耗移动数据流量，建议大包资料优先在 Wi‑Fi 下操作。")
 
     init(
+        initialSection: BackupSection = .local,
+        initialPreparedArchiveURL: URL? = nil,
         autoOpenImporter: Bool = false,
         showsNavigationTitle: Bool = true,
         bottomContentInset: CGFloat = 0,
         onMobileScrollOffsetChange: ((CGFloat) -> Void)? = nil,
         onAutoOpenImporterConsumed: (() -> Void)? = nil
     ) {
+        _selectedBackupSection = State(initialValue: initialSection)
         self.autoOpenImporter = autoOpenImporter
+        self.initialPreparedArchiveURL = initialPreparedArchiveURL
         self.showsNavigationTitle = showsNavigationTitle
         self.bottomContentInset = bottomContentInset
         self.onMobileScrollOffsetChange = onMobileScrollOffsetChange
         self.onAutoOpenImporterConsumed = onAutoOpenImporterConsumed
     }
 
-    var backupEstimateSignature: Int {
-        var hasher = Hasher()
-        hasher.combine(store.materialItems.count)
-        hasher.combine(store.quoteItems.count)
-        hasher.combine(store.laborRecords.count)
-        hasher.combine(store.projects.count)
-        hasher.combine(store.dailyLogs.count)
-        hasher.combine(store.historyRecords.count)
-        hasher.combine(store.progressTasks.count)
-        hasher.combine(store.siteTodos.count)
-        hasher.combine(store.projectDrawings.count)
-        hasher.combine(store.projectContacts.count)
-        hasher.combine(store.projectFinancialRecords.count)
-        hasher.combine(store.projectDocuments.count)
-        hasher.combine(store.quickNotes.count)
-        hasher.combine(store.projectWarehouseMovements.count)
-        hasher.combine(store.templates.count)
-        hasher.combine(store.materialPriceEntries.count)
-        hasher.combine(store.supplierProfiles.count)
-        hasher.combine(store.constructionMethods.count)
-        hasher.combine(store.favoriteMaterialKeys.count)
-        hasher.combine(store.recentMaterialKeys.count)
-
-        let dailyLogPhotoCount = store.dailyLogs.reduce(0) { result, log in
-            result + log.allPhotoFileNames.count
-        }
-        let todoPhotoCount = store.siteTodos.reduce(0) { result, todo in
-            result
-                + (todo.rectificationBeforePhotoFileName?.isEmpty == false ? 1 : 0)
-                + (todo.rectificationAfterPhotoFileName?.isEmpty == false ? 1 : 0)
-        }
-        let quickNoteAttachmentCount = store.quickNotes.reduce(0) { result, note in
-            result + note.attachments.count
-        }
-        let constructionAttachmentCount = store.constructionMethods.reduce(0) { result, method in
-            result + method.attachments.count + method.tutorialAttachments.count
-        }
-
-        hasher.combine(dailyLogPhotoCount)
-        hasher.combine(todoPhotoCount)
-        hasher.combine(quickNoteAttachmentCount)
-        hasher.combine(constructionAttachmentCount)
-        return hasher.finalize()
-    }
+    // All mutations, successful restores and initial loads publish a new version.
+    // Progress redraws must not enumerate every attachment on the main actor.
+    var backupEstimateSignature: UUID { store.dataVersion }
 
     var shouldShowFirstBackupGuide: Bool {
         !hasCompletedBackupExportTask && !hasSeenBackupGuide && !lastImportSucceeded
@@ -179,15 +155,11 @@ struct BackupView: View {
         StringEnumFallback.value(cloudAutoIntervalRawValue, default: CloudBackupAutoInterval.disabled)
     }
 
-    var cloudLastSuccessDate: Date? {
-        guard cloudLastSuccessAt > 0 else { return nil }
-        return Date(timeIntervalSince1970: cloudLastSuccessAt)
-    }
-
     var cloudNextAutoBackupDate: Date? {
         guard let interval = cloudAutoInterval.minimumInterval else { return nil }
-        let base = cloudLastSuccessDate ?? Date()
-        return base.addingTimeInterval(interval)
+        let last = cloudBackupOptions.archiveScope == .complete ? completeCloudBackupAt : cloudLastSuccessAt
+        guard last > 0 else { return nil }
+        return Date(timeIntervalSince1970: last).addingTimeInterval(interval)
     }
 
     var cloudAutoNetworkHint: String {
@@ -214,6 +186,9 @@ struct BackupView: View {
             cloudCellularTrafficHint: cloudCellularTrafficHint,
             cloudAutoNetworkHint: cloudAutoNetworkHint,
             cloudAutoInterval: cloudAutoInterval,
+            backupScope: cloudBackupOptions.hasSelectedContent ? cloudBackupOptions.archiveScope : nil,
+            nextBackup: nextBackupDescription,
+            autoStatus: normalizedCloudAutoStatus,
             onUploadBackup: uploadBackupToICloud,
             onRefreshBackups: { refreshCloudBackups(force: true) },
             onRestoreBackup: { file in

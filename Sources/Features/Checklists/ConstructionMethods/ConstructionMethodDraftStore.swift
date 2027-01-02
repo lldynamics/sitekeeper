@@ -11,6 +11,14 @@ struct ConstructionMethodEditDraft: Codable, Sendable {
     var qualityChecklist: [String]
     var safetyChecklist: [String]
     var updatedAt: TimeInterval
+    var sessionAddedFileNames: Set<String>?
+
+    func addedFileNames(relativeTo method: ConstructionMethod?) -> Set<String> {
+        let files = Set(tutorialAttachments.map(\.fileName))
+        let original = Set((method?.tutorialAttachments ?? []).map { AttachmentStoragePath.comparisonKey($0.fileName) })
+        return files.intersection(sessionAddedFileNames ?? files)
+            .filter { !original.contains(AttachmentStoragePath.comparisonKey($0)) }
+    }
 }
 
 struct ConstructionMethodEditFormSnapshot {

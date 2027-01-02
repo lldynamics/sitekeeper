@@ -1,54 +1,10 @@
 import Foundation
 import Observation
 
-struct ProjectActivitySummary: Equatable {
-    var dailyLogCount = 0
-    var progressTaskCount = 0
-    var todoCount = 0
-    var openTodoCount = 0
-    var overdueProgressCount = 0
-    var overdueTodoCount = 0
-    var documentCount = 0
-    var latestDailyLogDate: Date?
-    var latestProgressDate: Date?
-    var latestTodoDate: Date?
-    var latestDocumentDate: Date?
-    var latestDrawingDate: Date?
-    var latestFinancialDate: Date?
-    var latestWarehouseDate: Date?
-    var latestQuickNoteDate: Date?
-    var collectedIncomeAmount = MoneyValue.zero
-    var unattachedReceiptCount = 0
-    var unsettledFinancialCount = 0
-    var linkedFinancialRecordIDs: Set<UUID> = []
-
-    var latestActivityDate: Date? {
-        [
-            latestDailyLogDate,
-            latestProgressDate,
-            latestTodoDate,
-            latestDocumentDate,
-            latestDrawingDate,
-            latestFinancialDate,
-            latestWarehouseDate,
-            latestQuickNoteDate
-        ]
-            .compactMap { $0 }
-            .max()
-    }
-
-    var overdueItemCount: Int {
-        overdueProgressCount + overdueTodoCount
-    }
-
-    var hasUnsettledFinancial: Bool {
-        unsettledFinancialCount > 0
-    }
-}
-
 @MainActor
 @Observable
 final class ProjectStore {
+    @ObservationIgnored private var isApplyingIncrementalMutation = false
     @ObservationIgnored private var batchDepth = 0
     @ObservationIgnored private var activityRebuildPending = false
     @ObservationIgnored private var affectedActivityProjectIDs: Set<UUID> = []
@@ -69,8 +25,10 @@ final class ProjectStore {
         operation()
     }
     @ObservationIgnored private let mutationSink: DomainStoreMutationSink
+    private(set) var projectsByID: [UUID: Project] = [:]
     private(set) var projects: [Project] = [] {
         didSet {
+            projectsByID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             mutationSink.didMutate("projects")
             refreshProjectStatusIndex()
             refreshDueReminderVersion()
@@ -79,6 +37,7 @@ final class ProjectStore {
     }
     private(set) var dailyLogs: [DailyLog] = [] {
         didSet {
+            guard !isApplyingIncrementalMutation else { return }
             mutationSink.didMutate("dailyLogs")
             dailyLogsByProjectID = regroupActivity(
                 dailyLogs, previous: dailyLogsByProjectID,
@@ -93,6 +52,7 @@ final class ProjectStore {
     }
     private(set) var progressTasks: [ProgressTask] = [] {
         didSet {
+            guard !isApplyingIncrementalMutation else { return }
             mutationSink.didMutate("progressTasks")
             progressTasksByProjectID = regroupActivity(
                 progressTasks, previous: progressTasksByProjectID,
@@ -103,6 +63,7 @@ final class ProjectStore {
     }
     private(set) var siteTodos: [SiteTodo] = [] {
         didSet {
+            guard !isApplyingIncrementalMutation else { return }
             mutationSink.didMutate("siteTodos")
             siteTodosByProjectID = regroupActivity(
                 siteTodos, previous: siteTodosByProjectID,
@@ -115,6 +76,7 @@ final class ProjectStore {
     }
     private(set) var projectDrawings: [ProjectDrawing] = [] {
         didSet {
+            guard !isApplyingIncrementalMutation else { return }
             mutationSink.didMutate("projectDrawings")
             projectDrawingsByProjectID = regroupActivity(
                 projectDrawings, previous: projectDrawingsByProjectID,
@@ -132,6 +94,7 @@ final class ProjectStore {
     }
     private(set) var projectFinancialRecords: [ProjectFinancialRecord] = [] {
         didSet {
+            guard !isApplyingIncrementalMutation else { return }
             mutationSink.didMutate("projectFinancialRecords")
             projectFinancialRecordsByProjectID = regroupActivity(
                 projectFinancialRecords, previous: projectFinancialRecordsByProjectID,
@@ -143,6 +106,7 @@ final class ProjectStore {
     }
     private(set) var projectDocuments: [ProjectDocument] = [] {
         didSet {
+            guard !isApplyingIncrementalMutation else { return }
             mutationSink.didMutate("projectDocuments")
             projectDocumentsByProjectID = regroupActivity(
                 projectDocuments, previous: projectDocumentsByProjectID,
@@ -154,6 +118,7 @@ final class ProjectStore {
     }
     private(set) var quickNotes: [QuickNote] = [] {
         didSet {
+            guard !isApplyingIncrementalMutation else { return }
             mutationSink.didMutate("quickNotes")
             quickNotesByProjectID = regroupActivity(
                 quickNotes, previous: quickNotesByProjectID,
@@ -165,6 +130,7 @@ final class ProjectStore {
     }
     private(set) var projectWarehouseMovements: [ProjectWarehouseMovement] = [] {
         didSet {
+            guard !isApplyingIncrementalMutation else { return }
             mutationSink.didMutate("projectWarehouseMovements")
             projectWarehouseMovementsByProjectID = regroupActivity(
                 projectWarehouseMovements, previous: projectWarehouseMovementsByProjectID,
@@ -195,16 +161,6 @@ final class ProjectStore {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: () -> Calendar
 
-    private static func groupedContactsByLinkedProjectID(_ contacts: [ProjectContact]) -> [UUID: [ProjectContact]] {
-        var grouped: [UUID: [ProjectContact]] = [:]
-        for contact in contacts {
-            for projectID in contact.allProjectIDs {
-                grouped[projectID, default: []].append(contact)
-            }
-        }
-        return grouped
-    }
-
     init(
         now: @escaping () -> Date = Date.init,
         calendar: @escaping () -> Calendar = { .current },
@@ -216,66 +172,9 @@ final class ProjectStore {
         dayContext = ProjectDayContext(now: now(), calendar: calendar())
         rebuildProjectActivityIndex()
     }
+}
 
-    var totalOverdueItemCount: Int {
-        projectActivityIndexByID.values.reduce(0) { $0 + $1.overdueItemCount }
-    }
-
-    func projectActivitySummary(for projectId: UUID) -> ProjectActivitySummary {
-        projectActivityIndexByID[projectId] ?? ProjectActivitySummary()
-    }
-
-    func dailyLogs(for projectId: UUID) -> [DailyLog] {
-        dailyLogsByProjectID[projectId] ?? []
-    }
-
-    func progressTasks(for projectId: UUID) -> [ProgressTask] {
-        progressTasksByProjectID[projectId] ?? []
-    }
-
-    func siteTodos(for projectId: UUID) -> [SiteTodo] {
-        siteTodosByProjectID[projectId] ?? []
-    }
-
-    func projectDrawings(for projectId: UUID) -> [ProjectDrawing] {
-        projectDrawingsByProjectID[projectId] ?? []
-    }
-
-    func projectContacts(for projectId: UUID) -> [ProjectContact] {
-        projectContactsByProjectID[projectId] ?? []
-    }
-
-    func projectFinancialRecords(for projectId: UUID) -> [ProjectFinancialRecord] {
-        projectFinancialRecordsByProjectID[projectId] ?? []
-    }
-
-    func projectDocuments(for projectId: UUID) -> [ProjectDocument] {
-        projectDocumentsByProjectID[projectId] ?? []
-    }
-
-    func quickNotes(for projectId: UUID) -> [QuickNote] {
-        quickNotesByProjectID[projectId] ?? []
-    }
-
-    func projectWarehouseMovements(for projectId: UUID) -> [ProjectWarehouseMovement] {
-        projectWarehouseMovementsByProjectID[projectId] ?? []
-    }
-
-    /// Only the assigned collection is grouped. Compare the exact inputs consumed by the
-    /// activity builder; unrelated edits still update full record queries and persistence.
-    private func regroupActivity<Value>(
-        _ values: [Value], previous: [UUID: [Value]],
-        projectID: (Value) -> UUID?, activityEqual: (Value, Value) -> Bool
-    ) -> [UUID: [Value]] {
-        let grouped = Self.groupedByProjectID(values, projectID: projectID)
-        for id in Set(previous.keys).union(grouped.keys) {
-            if !(previous[id] ?? []).elementsEqual(grouped[id] ?? [], by: activityEqual) {
-                affectedActivityProjectIDs.insert(id)
-            }
-        }
-        return grouped
-    }
-
+extension ProjectStore {
     private func rebuildProjectActivityIndex(dayContext context: ProjectDayContext? = nil) {
         guard batchDepth == 0 else {
             activityRebuildPending = true
@@ -346,19 +245,6 @@ final class ProjectStore {
         fileSearchVersion &+= 1
     }
 
-    private static func groupedByProjectID<Value>(
-        _ values: [Value],
-        projectID: (Value) -> UUID?
-    ) -> [UUID: [Value]] {
-        var grouped: [UUID: [Value]] = [:]
-        grouped.reserveCapacity(32)
-        for value in values {
-            guard let id = projectID(value) else { continue }
-            grouped[id, default: []].append(value)
-        }
-        return grouped
-    }
-
     func setProjects(_ value: [Project]) { projects = value }
     func setDailyLogs(_ value: [DailyLog]) { dailyLogs = value }
     func setHistoryRecords(_ value: [HistoryRecord]) { historyRecords = value }
@@ -393,11 +279,6 @@ extension ProjectStore {
         dueReminderVersion &+= 1
     }
 
-    func hasTodayLog(for projectId: UUID) -> Bool {
-        refreshDateSensitiveStateIfNeeded()
-        return todayLogProjectIDs.contains(projectId)
-    }
-
     private func refreshMissingTodayLogCount() {
         missingTodayLogActiveProjectCount = activeOrPausedProjectIDs.subtracting(todayLogProjectIDs).count
     }
@@ -413,101 +294,129 @@ extension ProjectStore {
 }
 
 @MainActor
-@Observable
-final class MaterialLibraryStore {
-    @ObservationIgnored private let mutationSink: DomainStoreMutationSink
+extension ProjectStore {
+    func performIncrementalActivityUpdate(_ update: () -> Void) {
+        isApplyingIncrementalMutation = true
+        defer { isApplyingIncrementalMutation = false }
+        update()
+    }
 
-    init(mutationSink: DomainStoreMutationSink? = nil) {
-        self.mutationSink = mutationSink ?? DomainStoreMutationSink()
+    func markActivityForRebuild(_ id: UUID) {
+        affectedActivityProjectIDs.insert(id)
     }
-    private(set) var templates: [ProjectTemplate] = [] {
-        didSet { mutationSink.didMutate("templates") }
-    }
-    private(set) var materialPriceEntries: [MaterialPriceEntry] = [] {
-        didSet { mutationSink.didMutate("materialPriceEntries") }
-    }
-    private(set) var materialSheetDrafts: [MaterialSheetDraft] = [] {
-        didSet {
-            mutationSink.didMutate("materialSheetDrafts")
-            materialSheetDraftsByProjectID = Self.groupedByProjectID(materialSheetDrafts) { $0.projectId }
-            materialSheetDraftCountByProjectID = Self.buildCountMap(materialSheetDraftsByProjectID)
+
+    func finishIncrementalActivityUpdate(
+        _ collection: String, replacedAt index: Int? = nil, fileSearch: Bool, dueReminder: Bool
+    ) {
+        if let index {
+            mutationSink.didMutate(collection, replacedAt: index)
+        } else {
+            mutationSink.didMutate(collection)
         }
-    }
-    private(set) var supplierProfiles: [SupplierProfile] = [] {
-        didSet { mutationSink.didMutate("supplierProfiles") }
-    }
-    private(set) var constructionMethods: [ConstructionMethod] = [] {
-        didSet { mutationSink.didMutate("constructionMethods") }
-    }
-    private(set) var userMaterials: [UserMaterial] = [] {
-        didSet { mutationSink.didMutate("userMaterials") }
-    }
-    private(set) var deletedUserMaterials: [UserMaterial] = [] {
-        didSet { mutationSink.didMutate("deletedUserMaterials") }
-    }
-    private(set) var materialSheetDraftsByProjectID: [UUID: [MaterialSheetDraft]] = [:]
-    private(set) var materialSheetDraftCountByProjectID: [UUID: Int] = [:]
-
-    func materialSheetDrafts(for projectId: UUID) -> [MaterialSheetDraft] {
-        materialSheetDraftsByProjectID[projectId] ?? []
+        rebuildProjectActivityIndex()
+        if fileSearch { refreshFileSearchVersion() }
+        if dueReminder { refreshDueReminderVersion() }
     }
 
-    func materialSheetDraftCount(for projectId: UUID) -> Int {
-        materialSheetDraftCountByProjectID[projectId] ?? 0
+    func editedIndex(for collection: String) -> Int? {
+        mutationSink.edits[collection]?.index
+    }
+    func appendDailyLogIncremental(_ log: DailyLog) {
+        appendActivityElement(
+            log,
+            collectionName: "dailyLogs",
+            to: \.dailyLogs,
+            groupedKeyPath: \.dailyLogsByProjectID,
+            projectID: { $0.projectId },
+            refreshesFileSearch: true
+        )
     }
 
-    private static func groupedByProjectID<Value>(
-        _ values: [Value],
-        projectID: (Value) -> UUID?
-    ) -> [UUID: [Value]] {
-        var grouped: [UUID: [Value]] = [:]
-        grouped.reserveCapacity(32)
-        for value in values {
-            guard let id = projectID(value) else { continue }
-            grouped[id, default: []].append(value)
-        }
-        return grouped
+    func insertDailyLogAtTopIncremental(_ log: DailyLog) {
+        appendActivityElement(
+            log,
+            collectionName: "dailyLogs",
+            to: \.dailyLogs,
+            groupedKeyPath: \.dailyLogsByProjectID,
+            projectID: { $0.projectId },
+            atTop: true,
+            refreshesFileSearch: true
+        )
     }
 
-    private static func buildCountMap<Value>(
-        _ groupedValues: [UUID: [Value]]
-    ) -> [UUID: Int] {
-        var countMap: [UUID: Int] = [:]
-        countMap.reserveCapacity(groupedValues.count)
-        for (projectId, values) in groupedValues {
-            countMap[projectId] = values.count
-        }
-        return countMap
+    @discardableResult
+    func updateDailyLogIncremental(_ log: DailyLog) -> Bool {
+        updateActivityElement(
+            log,
+            collectionName: "dailyLogs",
+            in: \.dailyLogs,
+            groupedKeyPath: \.dailyLogsByProjectID,
+            projectID: { $0.projectId },
+            activityEqual: ProjectActivityIndexBuilder.hasSameActivity,
+            refreshesFileSearch: true
+        )
     }
 
-    func setTemplates(_ value: [ProjectTemplate]) { templates = value }
-    func setMaterialPriceEntries(_ value: [MaterialPriceEntry]) { materialPriceEntries = value }
-    func setMaterialSheetDrafts(_ value: [MaterialSheetDraft]) { materialSheetDrafts = value }
-    func setSupplierProfiles(_ value: [SupplierProfile]) { supplierProfiles = value }
-    func setConstructionMethods(_ value: [ConstructionMethod]) { constructionMethods = value }
-    func setUserMaterials(_ value: [UserMaterial]) { userMaterials = value }
-    func setDeletedUserMaterials(_ value: [UserMaterial]) { deletedUserMaterials = value }
-}
-
-@MainActor
-@Observable
-final class MaterialLibraryPreferencesStore {
-    @ObservationIgnored private let mutationSink: DomainStoreMutationSink
-
-    init(mutationSink: DomainStoreMutationSink? = nil) {
-        self.mutationSink = mutationSink ?? DomainStoreMutationSink()
-    }
-    private(set) var favoriteMaterialKeys: [String] = [] {
-        didSet { mutationSink.didMutate("favoriteMaterialKeys") }
-    }
-    private(set) var recentMaterialKeys: [String] = [] {
-        didSet { mutationSink.didMutate("recentMaterialKeys") }
-    }
-    private(set) var hiddenPresetKeys: Set<String> = [] {
-        didSet { mutationSink.didMutate("hiddenPresetKeys") }
+    func appendSiteTodoIncremental(_ todo: SiteTodo) {
+        appendActivityElement(
+            todo,
+            collectionName: "siteTodos",
+            to: \.siteTodos,
+            groupedKeyPath: \.siteTodosByProjectID,
+            projectID: { $0.projectId },
+            refreshesFileSearch: true,
+            refreshesDueReminder: true
+        )
     }
 
-    func setFavoriteMaterialKeys(_ value: [String]) { favoriteMaterialKeys = value }
-    func setRecentMaterialKeys(_ value: [String]) { recentMaterialKeys = value }
-    func setHiddenPresetKeys(_ value: Set<String>) { hiddenPresetKeys = value }
+    func insertSiteTodoAtTopIncremental(_ todo: SiteTodo) {
+        appendActivityElement(
+            todo,
+            collectionName: "siteTodos",
+            to: \.siteTodos,
+            groupedKeyPath: \.siteTodosByProjectID,
+            projectID: { $0.projectId },
+            atTop: true,
+            refreshesFileSearch: true,
+            refreshesDueReminder: true
+        )
+    }
+
+    @discardableResult
+    func updateSiteTodoIncremental(_ todo: SiteTodo) -> Bool {
+        updateActivityElement(
+            todo,
+            collectionName: "siteTodos",
+            in: \.siteTodos,
+            groupedKeyPath: \.siteTodosByProjectID,
+            projectID: { $0.projectId },
+            activityEqual: ProjectActivityIndexBuilder.hasSameActivity,
+            refreshesFileSearch: true,
+            refreshesDueReminder: true
+        )
+    }
+
+    func appendFinancialRecordIncremental(_ record: ProjectFinancialRecord) {
+        appendActivityElement(
+            record,
+            collectionName: "projectFinancialRecords",
+            to: \.projectFinancialRecords,
+            groupedKeyPath: \.projectFinancialRecordsByProjectID,
+            projectID: { $0.projectId },
+            refreshesDueReminder: true
+        )
+    }
+
+    @discardableResult
+    func updateFinancialRecordIncremental(_ record: ProjectFinancialRecord) -> Bool {
+        updateActivityElement(
+            record,
+            collectionName: "projectFinancialRecords",
+            in: \.projectFinancialRecords,
+            groupedKeyPath: \.projectFinancialRecordsByProjectID,
+            projectID: { $0.projectId },
+            activityEqual: ProjectActivityIndexBuilder.hasSameActivity,
+            refreshesDueReminder: true
+        )
+    }
 }

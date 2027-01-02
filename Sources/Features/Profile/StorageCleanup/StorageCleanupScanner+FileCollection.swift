@@ -1,66 +1,60 @@
 import Foundation
 
-@MainActor
 extension StorageCleanupScanner {
-    static func scanPhotoEntries(store: DataStore) -> [StorageLargeFileItem] {
+    static func scanPhotoEntries(store: BackupSnapshot) -> [StorageLargeFileItem] {
         var entries: [StorageLargeFileItem] = []
         var seen = Set<String>()
+        func collect(_ fileName: String, projectId: UUID?, title: String, detail: String) {
+            guard !fileName.isEmpty, seen.insert(AttachmentStoragePath.comparisonKey(fileName)).inserted else { return }
+            let bytes = PhotoStorage.fileSize(for: fileName)
+            guard bytes > 0 else { return }
+            entries.append(StorageLargeFileItem(
+                id: "photo-\(fileName)", category: .photo, title: title, detail: detail,
+                projectId: projectId, projectName: projectName(for: projectId, projects: store.projects), bytes: bytes
+            ))
+        }
         for log in store.dailyLogs {
-            let projectName = projectName(for: log.projectId, projects: store.projects)
-            for photo in log.photoAttachments {
-                guard seen.insert(photo.fileName).inserted else { continue }
-                let bytes = PhotoStorage.fileSize(for: photo.fileName)
-                guard bytes > 0 else { continue }
-                entries.append(
-                    StorageLargeFileItem(
-                        id: "photo-\(photo.fileName)",
-                        category: .photo,
-                        title: photo.fileName,
-                        detail: log.date.storageText,
-                        projectId: log.projectId,
-                        projectName: projectName,
-                        bytes: bytes
-                    )
-                )
+            if Task.isCancelled { return [] }
+            for name in log.allPhotoFileNames {
+                collect(name, projectId: log.projectId, title: name, detail: log.date.storageText)
             }
         }
         for todo in store.siteTodos {
-            let projectName = projectName(for: todo.projectId, projects: store.projects)
-            let candidates: [(String?, String)] = [
-                (todo.rectificationBeforePhotoFileName, AppLocalization.string("整改前")),
-                (todo.rectificationAfterPhotoFileName, AppLocalization.string("整改后"))
-            ]
-            for (fileName, phase) in candidates {
-                guard let fileName, seen.insert(fileName).inserted else { continue }
-                let bytes = PhotoStorage.fileSize(for: fileName)
-                guard bytes > 0 else { continue }
-                entries.append(
-                    StorageLargeFileItem(
-                        id: "photo-\(fileName)",
-                        category: .photo,
-                        title: "\(todo.title) · \(phase)",
-                        detail: fileName,
-                        projectId: todo.projectId,
-                        projectName: projectName,
-                        bytes: bytes
-                    )
-                )
+            if Task.isCancelled { return [] }
+            if let name = todo.rectificationBeforePhotoFileName {
+                collect(name, projectId: todo.projectId, title: "\(todo.title) · \(AppLocalization.string("整改前"))", detail: name)
+            }
+            if let name = todo.rectificationAfterPhotoFileName {
+                collect(name, projectId: todo.projectId, title: "\(todo.title) · \(AppLocalization.string("整改后"))", detail: name)
             }
         }
+        collectAcceptancePhotos(in: store.projects, collect: collect)
         return entries
     }
 
+    private static func collectAcceptancePhotos(in projects: [Project], collect: (String, UUID?, String, String) -> Void) {
+        for project in projects {
+            if Task.isCancelled { return }
+            for record in project.acceptanceRecords {
+                for name in record.photoFileNames {
+                    collect(name, project.id, record.title, name)
+                }
+            }
+        }
+    }
+
     static func scanVideoEntries(
-        store: DataStore,
+        store: BackupSnapshot,
         videoFileExtensions: Set<String>
     ) -> [StorageLargeFileItem] {
         var entries: [StorageLargeFileItem] = []
-        var seen = Set<String>()
+        var seenQuickNoteVideos = Set<String>()
+        var seenDocumentVideos = Set<String>()
 
         for note in store.quickNotes {
             let projectName = projectName(for: note.projectId, projects: store.projects)
             for attachment in note.attachments where attachment.attachmentKind == .video {
-                guard seen.insert(attachment.fileName).inserted else { continue }
+                guard seenQuickNoteVideos.insert(attachment.fileName).inserted else { continue }
                 let bytes = QuickNoteAttachmentStorage.fileSize(for: attachment.fileName)
                 guard bytes > 0 else { continue }
                 entries.append(
@@ -81,7 +75,7 @@ extension StorageCleanupScanner {
             let ext = document.fileType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard videoFileExtensions.contains(ext),
                   !isTicketCategory(document.category),
-                  seen.insert(document.fileName).inserted else { continue }
+                  seenDocumentVideos.insert(document.fileName).inserted else { continue }
             let bytes = ProjectDocumentStorage.fileSize(for: document.fileName)
             guard bytes > 0 else { continue }
             entries.append(
@@ -100,12 +94,14 @@ extension StorageCleanupScanner {
     }
 
     static func scanDrawingSourceEntries(
-        store: DataStore,
+        store: BackupSnapshot,
         drawingFileExtensions: Set<String>
     ) -> [StorageLargeFileItem] {
-        store.projectDrawings.compactMap { drawing in
+        var seen = Set<String>()
+        return store.projectDrawings.compactMap { drawing in
             let ext = drawing.fileType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard drawingFileExtensions.contains(ext) else { return nil }
+            guard drawingFileExtensions.contains(ext),
+                  seen.insert(drawing.fileName).inserted else { return nil }
             let bytes = DrawingStorage.fileSize(for: drawing.fileName)
             guard bytes > 0 else { return nil }
             return StorageLargeFileItem(
@@ -120,9 +116,11 @@ extension StorageCleanupScanner {
         }
     }
 
-    static func scanTicketEntries(store: DataStore) -> [StorageLargeFileItem] {
-        store.projectDocuments.compactMap { document in
-            guard isTicketCategory(document.category) else { return nil }
+    static func scanTicketEntries(store: BackupSnapshot) -> [StorageLargeFileItem] {
+        var seen = Set<String>()
+        return store.projectDocuments.compactMap { document in
+            guard isTicketCategory(document.category),
+                  seen.insert(document.fileName).inserted else { return nil }
             let bytes = ProjectDocumentStorage.fileSize(for: document.fileName)
             guard bytes > 0 else { return nil }
             let title = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -139,8 +137,9 @@ extension StorageCleanupScanner {
     }
 
     static func scanBackupEntries(cloudBackups: [CloudBackupFile]) -> [StorageLargeFileItem] {
-        cloudBackups.map { backup in
-            StorageLargeFileItem(
+        cloudBackups.compactMap { backup in
+            guard !backup.isPlaceholder, backup.byteSize > 0 else { return nil }
+            return StorageLargeFileItem(
                 id: "backup-\(backup.id)",
                 category: .backup,
                 title: backup.fileName,

@@ -33,18 +33,7 @@ enum ProjectDetailExportWorkflow {
             quickNotes: quickNotes,
             backupState: backupState
         )
-        let header = [
-            AppLocalization.string("project.preDeliveryInspection.export.column.check"),
-            AppLocalization.string("project.preDeliveryInspection.export.column.status"),
-            AppLocalization.string("project.preDeliveryInspection.export.column.severity"),
-            AppLocalization.string("project.preDeliveryInspection.export.column.objectType"),
-            AppLocalization.string("project.preDeliveryInspection.export.column.object"),
-            AppLocalization.string("project.preDeliveryInspection.export.column.owner"),
-            AppLocalization.string("project.preDeliveryInspection.export.column.dueDate"),
-            AppLocalization.string("project.preDeliveryInspection.export.column.fileName"),
-            AppLocalization.string("project.preDeliveryInspection.export.column.detail"),
-            AppLocalization.string("project.preDeliveryInspection.export.column.action")
-        ]
+        let header = preDeliveryInspectionHeader
         let bodyLines = rows.map { row in
             ReportBuilder.tsv([
                 row.checkDisplay,
@@ -79,12 +68,27 @@ enum ProjectDetailExportWorkflow {
         )
     }
 
+    private static var preDeliveryInspectionHeader: [String] {
+        [
+            AppLocalization.string("project.preDeliveryInspection.export.column.check"),
+            AppLocalization.string("project.preDeliveryInspection.export.column.status"),
+            AppLocalization.string("project.preDeliveryInspection.export.column.severity"),
+            AppLocalization.string("project.preDeliveryInspection.export.column.objectType"),
+            AppLocalization.string("project.preDeliveryInspection.export.column.object"),
+            AppLocalization.string("project.preDeliveryInspection.export.column.owner"),
+            AppLocalization.string("project.preDeliveryInspection.export.column.dueDate"),
+            AppLocalization.string("project.preDeliveryInspection.export.column.fileName"),
+            AppLocalization.string("project.preDeliveryInspection.export.column.detail"),
+            AppLocalization.string("project.preDeliveryInspection.export.column.action")
+        ]
+    }
+
     static func packageRequestDecision(
         documents: [ProjectDocument],
         drawings: [ProjectDrawing],
         logs: [DailyLog],
         quickNotes: [QuickNote],
-        todos: [SiteTodo] = []
+        todos: [SiteTodo] = [], acceptanceRecords: [ProjectAcceptanceRecord] = []
     ) -> ProjectDetailPackageRequestDecision {
         // ① 先检查缺失文件（阻断性错误，让用户第一时间看到）
         let missingFiles = ProjectDetailImportExportActions.missingProjectPackageFiles(
@@ -92,7 +96,7 @@ enum ProjectDetailExportWorkflow {
             drawings: drawings,
             logs: logs,
             quickNotes: quickNotes,
-            todos: todos
+            todos: todos, acceptanceRecords: acceptanceRecords
         )
         if !missingFiles.isEmpty {
             let preview = missingFiles.prefix(8).joined(separator: AppLocalization.string("、"))
@@ -117,7 +121,7 @@ enum ProjectDetailExportWorkflow {
             drawings: drawings,
             logs: logs,
             quickNotes: quickNotes,
-            todos: todos
+            todos: todos, acceptanceRecords: acceptanceRecords
         )
         switch ProjectDetailImportExportActions.packageSizeDecision(for: estimatedBytes) {
         case .normal:
@@ -157,6 +161,14 @@ enum ProjectDetailExportWorkflow {
             return AppLocalization.string("project.preDeliveryInspection.export.object.financialRecord")
         case "drawing_group":
             return AppLocalization.string("project.preDeliveryInspection.export.object.drawingGroup")
+        case "project_document":
+            return AppLocalization.string("项目资料")
+        case "daily_log":
+            return AppLocalization.string("施工日志")
+        case "acceptance_record":
+            return AppLocalization.string("acceptance.section.basic")
+        case "quick_note":
+            return AppLocalization.string("随手记")
         default:
             return rawValue
         }
@@ -220,20 +232,35 @@ enum ProjectDetailExportWorkflow {
                     )
                 }
 
-                guard !Task.isCancelled else {
-                    onCancelled()
-                    return
-                }
-
-                switch result {
-                case .success(let payload):
-                    onCompletion(.success(payload))
-                case .failure(let message):
-                    onCompletion(.failure(message))
-                }
+                finishPackageExport(result, onCancelled: onCancelled, onCompletion: onCompletion)
             } catch {
-                onCancelled()
+                if Task.isCancelled || error is CancellationError {
+                    onCancelled()
+                } else {
+                    onCompletion(.failure(error.localizedDescription))
+                }
             }
+        }
+    }
+
+    @MainActor
+    private static func finishPackageExport(
+        _ result: ProjectDetailActionResult<ExportPayload>,
+        onCancelled: @MainActor () -> Void, onCompletion: @MainActor (ProjectDetailPackageExportTaskResult) -> Void
+    ) {
+        guard !Task.isCancelled else {
+            if case .success(let payload) = result, let url = payload.sourceFileURL {
+                ExportFileURLPreparer.cleanup(fileURL: url)
+            }
+            onCancelled()
+            return
+        }
+
+        switch result {
+        case .success(let payload):
+            onCompletion(.success(payload))
+        case .failure(let message):
+            onCompletion(.failure(message))
         }
     }
 }

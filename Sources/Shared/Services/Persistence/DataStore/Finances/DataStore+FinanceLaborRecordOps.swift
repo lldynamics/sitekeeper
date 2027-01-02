@@ -16,7 +16,7 @@ extension DataStore {
     }
 
     func mergeLaborRecordsByID(_ records: [LaborRecord]) {
-        replaceLaborRecords(mergedFinanceElementsByID(laborRecords, with: records))
+        replaceLaborRecords(mergedUniqueByID(laborRecords, with: records))
     }
 
     func restoreLaborRecords(from deletion: DataStoreRemovalResult<LaborRecord>) {
@@ -30,7 +30,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<LaborRecord> {
-        removeFinanceElements(
+        removeElements(
             from: laborRecords,
             ids: ids,
             id: \.id,
@@ -38,6 +38,24 @@ extension DataStore {
             audit: audit,
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
+        )
+    }
+
+    @discardableResult
+    func settleLaborRecordsWithFinance(
+        plan: LaborSettlementFinancePlan,
+        counterparty: String,
+        date: BusinessDateValue,
+        note: String,
+        createFinancialExpense: Bool
+    ) async throws -> ProjectFinancialRecord? {
+        try await LaborSettlementWorkflowService.settleAndRecordExpense(
+            plan: plan,
+            counterparty: counterparty,
+            date: date,
+            note: note,
+            createFinancialExpense: createFinancialExpense,
+            store: self
         )
     }
 }

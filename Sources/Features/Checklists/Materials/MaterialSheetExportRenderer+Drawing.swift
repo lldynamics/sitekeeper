@@ -47,11 +47,17 @@ extension MaterialSheetExportRenderer {
         return y + 10
     }
 
+    static func closingHeight(template: ExportTemplate, options: MaterialSheetExportOptions, width: CGFloat) -> CGFloat {
+        let totals = drawTotalsSection(template: template, options: options, at: CGPoint(x: 0, y: 10), width: width, measureOnly: true)
+        return drawSignatureSection(template: template, at: CGPoint(x: 0, y: totals + 12), width: width, measureOnly: true)
+    }
+
     static func drawTotalsSection(
         template: ExportTemplate,
         options: MaterialSheetExportOptions,
         at origin: CGPoint,
-        width: CGFloat
+        width: CGFloat,
+        measureOnly: Bool = false
     ) -> CGFloat {
         var y = origin.y
         if options.showPrice, template.totalEstimate.isPositive {
@@ -60,7 +66,7 @@ extension MaterialSheetExportRenderer {
                 at: CGPoint(x: origin.x, y: y),
                 w: width,
                 f: .systemFont(ofSize: 10),
-                color: bodyColor
+                color: bodyColor, measureOnly: measureOnly
             )
         }
         if options.showLabor, template.totalLabor.isPositive {
@@ -69,7 +75,7 @@ extension MaterialSheetExportRenderer {
                 at: CGPoint(x: origin.x, y: y),
                 w: width,
                 f: .systemFont(ofSize: 10),
-                color: bodyColor
+                color: bodyColor, measureOnly: measureOnly
             )
         }
         if template.grandTotal.isPositive {
@@ -78,14 +84,14 @@ extension MaterialSheetExportRenderer {
                 at: CGPoint(x: origin.x, y: y),
                 w: width,
                 f: .boldSystemFont(ofSize: 12),
-                color: titleColor
+                color: titleColor, measureOnly: measureOnly
             )
         }
         return y
     }
 
-    static func drawSignatureSection(template: ExportTemplate, at origin: CGPoint, width: CGFloat) -> CGFloat {
-        var y = drawSectionTitle(text("materialSheet.export.signatureArea"), at: origin, width: width)
+    static func drawSignatureSection(template: ExportTemplate, at origin: CGPoint, width: CGFloat, measureOnly: Bool = false) -> CGFloat {
+        var y = measureOnly ? origin.y + 28 : drawSectionTitle(text("materialSheet.export.signatureArea"), at: origin, width: width)
         let labels = [
             text("materialSheet.export.preparedBy"),
             text("materialSheet.export.receivedBy"),
@@ -96,7 +102,7 @@ extension MaterialSheetExportRenderer {
         let rowHeight: CGFloat = 42
         for index in labels.indices {
             let rect = CGRect(x: origin.x + CGFloat(index) * cellWidth, y: y, width: cellWidth, height: rowHeight)
-            drawSignatureCell(label: labels[index], value: values[index], in: rect)
+            if !measureOnly { drawSignatureCell(label: labels[index], value: values[index], in: rect) }
         }
         y += rowHeight + 10
         return drawText(
@@ -105,7 +111,7 @@ extension MaterialSheetExportRenderer {
             w: width,
             f: .systemFont(ofSize: 8),
             a: .center,
-            color: mutedColor
+            color: mutedColor, measureOnly: measureOnly
         )
     }
 
@@ -327,7 +333,8 @@ extension MaterialSheetExportRenderer {
         w: CGFloat,
         f: UIFont,
         a: NSTextAlignment = .left,
-        color: UIColor = bodyColor
+        color: UIColor = bodyColor,
+        measureOnly: Bool = false
     ) -> CGFloat {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = a
@@ -342,7 +349,7 @@ extension MaterialSheetExportRenderer {
             context: nil
         )
         let height = ceil(rect.height)
-        attributes.draw(in: CGRect(x: origin.x, y: origin.y, width: w, height: height))
+        if !measureOnly { attributes.draw(in: CGRect(x: origin.x, y: origin.y, width: w, height: height)) }
         return origin.y + max(16, height + 3)
     }
 
@@ -382,72 +389,5 @@ extension MaterialSheetExportRenderer {
             .foregroundColor: color
         ]
         NSAttributedString(string: text, attributes: attributes).draw(in: rect)
-    }
-
-    static func amountRaw(_ value: MoneyValue) -> String {
-        ReportBuilder.amountRaw(value)
-    }
-
-    static func parsedAmountRaw(_ text: String) -> String {
-        guard let decimal = DataValueParser.decimalValueIfPresent(from: text) else {
-            return ""
-        }
-        return ReportBuilder.amountRaw(MoneyValue(decimal))
-    }
-
-    static func amountDisplay(
-        _ value: MoneyValue,
-        currencyDisplayMode: ExportCurrencyDisplayMode
-    ) -> String {
-        ReportBuilder.amountDisplay(value, currencyDisplayMode: currencyDisplayMode)
-    }
-
-    static func displayText(_ value: String) -> String {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "-" : trimmed
-    }
-
-    static func currentCurrencyDisplayMode() -> ExportCurrencyDisplayMode {
-        let rawValue = UserPreferencesStore.shared.string(
-            UserPreferenceKeys.exportCurrencyDisplayMode,
-            default: ExportCurrencyDisplayMode.defaultMode.rawValue
-        )
-        return StringEnumFallback.value(rawValue, default: ExportCurrencyDisplayMode.defaultMode)
-    }
-
-    static func text(_ key: String) -> String {
-        AppLocalization.string(String.LocalizationValue(stringLiteral: key))
-    }
-
-    static func format(_ key: String, _ arguments: CVarArg...) -> String {
-        String(format: text(key), arguments: arguments)
-    }
-
-    static var accentColor: UIColor {
-        AppTheme.current.palette.inventoryUIColor
-    }
-
-    static var titleColor: UIColor {
-        UIColor(red: 0.12, green: 0.16, blue: 0.14, alpha: 1)
-    }
-
-    static var bodyColor: UIColor {
-        UIColor(red: 0.20, green: 0.24, blue: 0.22, alpha: 1)
-    }
-
-    static var mutedColor: UIColor {
-        UIColor(red: 0.48, green: 0.52, blue: 0.49, alpha: 1)
-    }
-
-    static var tableBorderColor: UIColor {
-        UIColor(red: 0.78, green: 0.82, blue: 0.79, alpha: 1)
-    }
-
-    static var tableHeaderFillColor: UIColor {
-        accentColor.withAlphaComponent(0.12)
-    }
-
-    static var sectionFillColor: UIColor {
-        accentColor.withAlphaComponent(0.08)
     }
 }

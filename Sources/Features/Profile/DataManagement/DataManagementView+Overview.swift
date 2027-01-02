@@ -3,7 +3,10 @@ import SwiftUI
 extension DataManagementView {
     var sampleDataImportEnabled: Bool {
 #if DEBUG
-        AppFeatureFlags.allowsSampleDataImport || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let environment = ProcessInfo.processInfo.environment
+        // Import the fixtures before relaunching with the same controls as Release.
+        guard environment["UITEST_CAPTURE_APP_STORE_SCREENSHOTS"] != "1" else { return false }
+        return AppFeatureFlags.allowsSampleDataImport || environment["XCTestConfigurationFilePath"] != nil
 #else
         false
 #endif

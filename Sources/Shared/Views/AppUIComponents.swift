@@ -2,9 +2,36 @@ import SwiftUI
 import UIKit
 
 enum AppSpacing {
+    static let compact: CGFloat = 4
     static let tight: CGFloat = 8
     static let normal: CGFloat = 12
     static let relaxed: CGFloat = 16
+    static let section: CGFloat = 24
+}
+
+enum AppCornerRadius {
+    static let small: CGFloat = 8
+    static let medium: CGFloat = 12
+    static let card: CGFloat = 16
+    static let pill: CGFloat = 999
+}
+
+/// Shared symbols for project records and their status, including iOS 17 fallbacks.
+enum AppSymbol {
+    static let receipt: String = {
+        if #available(iOS 18.2, *) { return "receipt" }
+        return "doc.plaintext"
+    }()
+    static let receiptFilled = receipt + ".fill"
+    static let missingPhoto: String = {
+        if #available(iOS 18.0, *) { return "photo.badge.exclamationmark" }
+        return "photo"
+    }()
+    static let missingDocument = "doc.questionmark"
+    static let dataSecurity = "lock.shield"
+    static let scanOriginals = "doc.text.magnifyingglass"
+    static let receiptOriginal = "checkmark.seal.fill"
+    static let emptyMethods = "square.stack.3d.up.slash"
 }
 
 /// The expanded phone workspace follows its container, never a device name or screen size.
@@ -123,27 +150,43 @@ extension Color {
         })
     }
 
-    static func appDynamicTint(_ base: UIColor, lightOpacity: CGFloat, darkOpacity: CGFloat) -> Color {
-        Color(light: base.withAlphaComponent(lightOpacity), dark: base.withAlphaComponent(darkOpacity))
-    }
+    // MARK: 工程表面与边框 Token（方案 A：户外强光清晰层级）
+
+    static var appCanvasBackground: Color { AppTheme.current.palette.canvasBackground }
+    static var appCardBackground: Color { AppTheme.current.palette.cardBackground }
+    static var appSubCardBackground: Color { AppTheme.current.palette.subCardBackground }
+    static var appEngineeringStroke: Color { AppTheme.current.palette.engineeringStroke }
+    static var appWarningSurface: Color { AppTheme.current.palette.warningSurface }
 
     // MARK: 动态主题色
 
-    static var appPrimaryAction: Color { AppTheme.current.palette.primary }
+    static var appPrimaryAccent: Color { AppTheme.current.palette.primary }
+    static var appPrimaryText: Color { AppTheme.current.palette.primaryText }
+    static var appPrimaryButtonFill: Color { AppTheme.current.palette.primaryButtonFill }
+    static let appOnPrimaryButton = Color.white
+
+    // Existing selected controls use the action tint as a solid background.
+    static var appPrimaryAction: Color { appPrimaryText }
+    static let appOnPrimaryAction = Color(light: .white, dark: .black)
     static var appSuccess: Color { AppTheme.current.palette.success }
+    static var appOnSuccess: Color { AppTheme.current.palette.onSuccess }
     static var appWarning: Color { AppTheme.current.palette.warning }
+    static var appOnWarning: Color { AppTheme.current.palette.onWarning }
     static var appRisk: Color { AppTheme.current.palette.risk }
+    static var appOnRisk: Color { AppTheme.current.palette.onRisk }
     static var appDoc: Color { AppTheme.current.palette.doc }
-    static var appPrimarySurface: Color { Color.appDynamicTint(AppTheme.current.palette.primaryUIColor, lightOpacity: 0.14, darkOpacity: 0.28) }
-    static var appPrimarySurfaceSubtle: Color { Color.appDynamicTint(AppTheme.current.palette.primaryUIColor, lightOpacity: 0.08, darkOpacity: 0.20) }
-    static var appRiskSurface: Color { Color.appDynamicTint(AppTheme.current.palette.riskUIColor, lightOpacity: 0.14, darkOpacity: 0.28) }
-    static var appDocSurfaceSubtle: Color { Color.appDynamicTint(AppTheme.current.palette.docUIColor, lightOpacity: 0.10, darkOpacity: 0.22) }
-    static var appSuccessSurfaceSubtle: Color { Color.appDynamicTint(AppTheme.current.palette.successUIColor, lightOpacity: 0.10, darkOpacity: 0.22) }
+    static var appOnDoc: Color { AppTheme.current.palette.onDoc }
+    static var appPrimarySurface: Color { AppTheme.current.palette.primarySurface }
+    static var appPrimarySurfaceSubtle: Color { AppTheme.current.palette.primarySurfaceSubtle }
+    static var appRiskSurface: Color { AppTheme.current.palette.riskSurface }
+    static var appDocSurfaceSubtle: Color { AppTheme.current.palette.docSurfaceSubtle }
+    static var appSuccessSurfaceSubtle: Color { AppTheme.current.palette.successSurfaceSubtle }
     static var appWillowSurfaceSubtle: Color { appSuccessSurfaceSubtle }
 
     // MARK: - 新维度色（按功能域独立）
 
     static var appFinance: Color { AppTheme.current.palette.finance }
+    static var appOnFinance: Color { AppTheme.current.palette.onFinance }
     static var appInventory: Color { AppTheme.current.palette.inventory }
     static var appPeople: Color { AppTheme.current.palette.people }
     static var appMuted: Color { AppTheme.current.palette.people }
@@ -151,8 +194,8 @@ extension Color {
     static var appPhoto: Color { AppTheme.current.palette.photo }
     static var appCalculations: Color { AppTheme.current.palette.calculations }
     static var appQuotation: Color { AppTheme.current.palette.quotation }
-    static var appFinanceSurface: Color { Color.appDynamicTint(AppTheme.current.palette.financeUIColor, lightOpacity: 0.12, darkOpacity: 0.25) }
-    static var appMutedSurface: Color { Color.appDynamicTint(AppTheme.current.palette.peopleUIColor, lightOpacity: 0.12, darkOpacity: 0.25) }
+    static var appFinanceSurface: Color { AppTheme.current.palette.financeSurface }
+    static var appMutedSurface: Color { AppTheme.current.palette.mutedSurface }
     // MARK: - 桥接别名（兼容旧名称，逐步迁移）
 
     static var appPeachSurfaceSubtle: Color { appPrimarySurfaceSubtle }
@@ -169,6 +212,10 @@ extension Color {
 // MARK: - ShapeStyle 桥接（允许 .appRisk / .appWarning 等不加 Color. 前缀）
 
 extension ShapeStyle where Self == Color {
+    static var appPrimaryAccent: Color { Color.appPrimaryAccent }
+    static var appPrimaryText: Color { Color.appPrimaryText }
+    static var appPrimaryButtonFill: Color { Color.appPrimaryButtonFill }
+    static var appOnPrimaryButton: Color { Color.appOnPrimaryButton }
     static var appPrimaryAction: Color { Color.appPrimaryAction }
     static var appSuccess: Color { Color.appSuccess }
     static var appWarning: Color { Color.appWarning }

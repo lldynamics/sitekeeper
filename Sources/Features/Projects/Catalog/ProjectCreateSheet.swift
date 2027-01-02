@@ -14,22 +14,34 @@ struct ProjectCreateSheet: View {
     @Binding var customerName: String
     @Binding var customerPhone: String
     @Binding var managerName: String
-    @Binding var startDate: Date
-    @Binding var expectedEndDate: Date
+    @Binding var blueprint: ProjectBlueprintForm
     @Binding var contractAmount: String
     @Binding var paidAmount: String
     @Binding var materialCost: String
     @Binding var laborCost: String
     @Binding var paymentStatus: PaymentStatus
-    @Binding var requiredDocumentCategories: Set<ProjectDocumentCategory>
     @FocusState private var focusedField: ProjectCreateNumericField?
     let canCreate: Bool
     let onCancel: () -> Void
     let onCreate: () -> Void
+    @State private var showsDetails = false
     @State private var recommendationStage: ProjectDocumentRecommendationStage = .preConstruction
 
     private var savedDocumentChecklistTemplates: [ProjectDocumentChecklistTemplate] {
         ProjectDocumentChecklistTemplate.customTemplates(from: store.templates)
+    }
+
+    private var moreSummary: String {
+        let defaults = Set(ProjectDocumentRecommendationStage.preConstruction.recommendedCategories)
+        let requiredDocumentCategories = blueprint.requiredDocumentCategories
+        let key = requiredDocumentCategories == defaults ? "project.create.defaults" : "project.create.selection"
+        return String(format: AppLocalization.string(key), Int64(requiredDocumentCategories.count))
+    }
+
+    private var hasAmountError: Bool {
+        [contractAmount, paidAmount, materialCost, laborCost].contains {
+            !InputValidator.validate($0, kind: .amount, requirement: .optionalNonNegative).isValid
+        }
     }
 
     var body: some View {
@@ -42,93 +54,51 @@ struct ProjectCreateSheet: View {
                         .lineLimit(2...4)
                     TextField(AppLocalization.string("负责人"), text: $managerName)
                 }
-                ProjectDocumentChecklistTemplateSection(
-                    selectedCategories: $requiredDocumentCategories,
-                    recommendationStage: $recommendationStage,
-                    customTemplates: savedDocumentChecklistTemplates
+                ProjectCloneSectionView(
+                    projects: store.projects,
+                    allProgressTasks: store.progressTasks,
+                    allQuoteItems: store.quoteItems,
+                    allMaterialItems: store.materialItems,
+                    allContacts: store.projectContacts,
+                    blueprint: $blueprint
                 )
-                Section(AppLocalization.string("客户")) {
-                    TextField(AppLocalization.string("客户姓名/单位"), text: $customerName)
-                    TextField(AppLocalization.string("客户电话"), text: $customerPhone)
-                        .keyboardType(.phonePad)
+                Section {
+                    Button {
+                        focusedField = nil
+                        AppKeyboard.dismiss()
+                        withAnimation { showsDetails.toggle() }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(AppLocalization.string("更多资料")).font(.headline)
+                                Text(moreSummary).font(.caption).foregroundStyle(.secondary)
+                                if blueprint.requiredDocumentCategories.isEmpty {
+                                    Text(AppLocalization.string("请至少选择一类资料。")).foregroundStyle(Color.appRisk)
+                                }
+                                if hasAmountError {
+                                    Text(AppLocalization.string("请检查合同与收款金额。")).foregroundStyle(Color.appRisk)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: showsDetails ? "chevron.up" : "chevron.down")
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("project-create-more")
                 }
-                Section(AppLocalization.string("工期")) {
-                    DatePicker(AppLocalization.string("开工日期"), selection: $startDate, displayedComponents: .date)
-                    DatePicker(AppLocalization.string("预计完工"), selection: $expectedEndDate, displayedComponents: .date)
-                }
-                Section(AppLocalization.string("合同与收款")) {
-                    LabeledContent(AppLocalization.string("合同金额")) {
-                        VStack(alignment: .trailing, spacing: 2) {
-                            TextField("0", text: $contractAmount.numericInput(.amount))
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .focused($focusedField, equals: .contractAmount)
-                                .accessibilityIdentifier("project-create-contract-amount")
-                            NumericInputValidationHint(
-                                validation: InputValidator.validate(
-                                    contractAmount,
-                                    kind: .amount,
-                                    requirement: .optionalNonNegative
-                                )
-                            )
-                        }
-                    }
-                    LabeledContent(AppLocalization.string("已收款")) {
-                        VStack(alignment: .trailing, spacing: 2) {
-                            TextField("0", text: $paidAmount.numericInput(.amount))
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .focused($focusedField, equals: .paidAmount)
-                                .accessibilityIdentifier("project-create-paid-amount")
-                            NumericInputValidationHint(
-                                validation: InputValidator.validate(
-                                    paidAmount,
-                                    kind: .amount,
-                                    requirement: .optionalNonNegative
-                                )
-                            )
-                        }
-                    }
-                    LabeledContent(AppLocalization.string("材料成本")) {
-                        VStack(alignment: .trailing, spacing: 2) {
-                            TextField("0", text: $materialCost.numericInput(.amount))
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .focused($focusedField, equals: .materialCost)
-                                .accessibilityIdentifier("project-create-material-cost")
-                            NumericInputValidationHint(
-                                validation: InputValidator.validate(
-                                    materialCost,
-                                    kind: .amount,
-                                    requirement: .optionalNonNegative
-                                )
-                            )
-                        }
-                    }
-                    LabeledContent(AppLocalization.string("人工成本")) {
-                        VStack(alignment: .trailing, spacing: 2) {
-                            TextField("0", text: $laborCost.numericInput(.amount))
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .focused($focusedField, equals: .laborCost)
-                                .accessibilityIdentifier("project-create-labor-cost")
-                            NumericInputValidationHint(
-                                validation: InputValidator.validate(
-                                    laborCost,
-                                    kind: .amount,
-                                    requirement: .optionalNonNegative
-                                )
-                            )
-                        }
-                    }
-                    Picker(AppLocalization.string("收款状态"), selection: $paymentStatus) {
-                        ForEach(PaymentStatus.allCases, id: \.self) { status in
-                            Text(status.displayName).tag(status)
-                        }
-                    }
+                if showsDetails {
+                    additionalFields
+                    ProjectDocumentChecklistTemplateSection(
+                        selectedCategories: $blueprint.requiredDocumentCategories,
+                        recommendationStage: $recommendationStage,
+                        customTemplates: savedDocumentChecklistTemplates
+                    )
                 }
             }
             .accessibilityIdentifier("project-create-form")
+            .onChange(of: blueprint.sourceProjectID.map { store.projectStore.projectsByID[$0] == nil }, initial: true) { _, missing in
+                if missing == true { blueprint.selectSource(nil) }
+            }
             .navigationTitle(AppLocalization.string("新建工程"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -141,15 +111,99 @@ struct ProjectCreateSheet: View {
                         .accessibilityIdentifier("project-create-submit")
                 }
             }
-            .appKeyboardToolbar {
-                KeyboardNavigationToolbar(
-                    focusedField: $focusedField,
-                    currentField: focusedField,
-                    fields: [.contractAmount, .paidAmount, .materialCost, .laborCost]
-                )
-            }
+            .appKeyboardNavigation(
+                focus: $focusedField, fields: [.contractAmount, .paidAmount, .materialCost, .laborCost]
+            )
         }
         .presentationDetents([.large])
+    }
+
+    @ViewBuilder
+    private var additionalFields: some View {
+        Section(AppLocalization.string("客户")) {
+            TextField(AppLocalization.string("客户姓名/单位"), text: $customerName)
+            TextField(AppLocalization.string("客户电话"), text: $customerPhone)
+                .keyboardType(.phonePad)
+        }
+        Section(AppLocalization.string("工期")) {
+            DatePicker(AppLocalization.string("开工日期"), selection: $blueprint.startDate, displayedComponents: .date)
+            DatePicker(AppLocalization.string("预计完工"), selection: $blueprint.expectedEndDate, displayedComponents: .date)
+        }
+        Section(AppLocalization.string("合同与收款")) {
+            LabeledContent(AppLocalization.string("合同金额")) {
+                VStack(alignment: .trailing, spacing: 2) {
+                    TextField("0", text: $contractAmount.numericInput(.amount))
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focusedField, equals: .contractAmount)
+                        .accessibilityIdentifier("project-create-contract-amount")
+                    NumericInputValidationHint(
+                        validation: InputValidator.validate(
+                            contractAmount,
+                            kind: .amount,
+                            requirement: .optionalNonNegative
+                        )
+                    )
+                }
+            }
+            .id(ProjectCreateNumericField.contractAmount)
+            LabeledContent(AppLocalization.string("已收款")) {
+                VStack(alignment: .trailing, spacing: 2) {
+                    TextField("0", text: $paidAmount.numericInput(.amount))
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focusedField, equals: .paidAmount)
+                        .accessibilityIdentifier("project-create-paid-amount")
+                    NumericInputValidationHint(
+                        validation: InputValidator.validate(
+                            paidAmount,
+                            kind: .amount,
+                            requirement: .optionalNonNegative
+                        )
+                    )
+                }
+            }
+            .id(ProjectCreateNumericField.paidAmount)
+            LabeledContent(AppLocalization.string("材料成本")) {
+                VStack(alignment: .trailing, spacing: 2) {
+                    TextField("0", text: $materialCost.numericInput(.amount))
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focusedField, equals: .materialCost)
+                        .accessibilityIdentifier("project-create-material-cost")
+                    NumericInputValidationHint(
+                        validation: InputValidator.validate(
+                            materialCost,
+                            kind: .amount,
+                            requirement: .optionalNonNegative
+                        )
+                    )
+                }
+            }
+            .id(ProjectCreateNumericField.materialCost)
+            LabeledContent(AppLocalization.string("人工成本")) {
+                VStack(alignment: .trailing, spacing: 2) {
+                    TextField("0", text: $laborCost.numericInput(.amount))
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focusedField, equals: .laborCost)
+                        .accessibilityIdentifier("project-create-labor-cost")
+                    NumericInputValidationHint(
+                        validation: InputValidator.validate(
+                            laborCost,
+                            kind: .amount,
+                            requirement: .optionalNonNegative
+                        )
+                    )
+                }
+            }
+            .id(ProjectCreateNumericField.laborCost)
+            Picker(AppLocalization.string("收款状态"), selection: $paymentStatus) {
+                ForEach(PaymentStatus.allCases, id: \.self) { status in
+                    Text(status.displayName).tag(status)
+                }
+            }
+        }
     }
 }
 

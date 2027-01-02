@@ -1,10 +1,9 @@
 import Foundation
 import SwiftUI
 
-@MainActor
 extension StorageCleanupScanner {
     static func buildCategorySummaries(
-        store: DataStore,
+        store: BackupSnapshot,
         cloudBackups: [CloudBackupFile],
         historyBytes: Int,
         photoEntries: [StorageLargeFileItem],
@@ -59,7 +58,7 @@ extension StorageCleanupScanner {
     }
 
     static func buildLargeFileItems(
-        store: DataStore,
+        store: BackupSnapshot,
         largeFileThresholdBytes: Int,
         historyBytes: Int,
         photoEntries: [StorageLargeFileItem],
@@ -89,7 +88,7 @@ extension StorageCleanupScanner {
     }
 
     static func buildProjectUsages(
-        store: DataStore,
+        store: BackupSnapshot,
         projectBackupEstimateByID: [UUID: Int],
         photoEntries: [StorageLargeFileItem],
         videoEntries: [StorageLargeFileItem],

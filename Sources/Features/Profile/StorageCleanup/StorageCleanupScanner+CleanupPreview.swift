@@ -10,27 +10,21 @@ extension StorageCleanupScanner {
             $0.rectificationBeforePhotoFileName != nil || $0.rectificationAfterPhotoFileName != nil
         }
 
-        var selectedPhotoNames = Set<String>()
-        for log in projectLogs {
-            selectedPhotoNames.formUnion(log.allPhotoFileNames)
-        }
-        for todo in projectTodos {
-            if let before = todo.rectificationBeforePhotoFileName {
-                selectedPhotoNames.insert(before)
-            }
-            if let after = todo.rectificationAfterPhotoFileName {
-                selectedPhotoNames.insert(after)
-            }
-        }
+        let selected = store.projects.filter { $0.id == projectId }
+        let acceptance = selected.flatMap(\.acceptanceRecords).filter { !$0.photoFileNames.isEmpty }
+        let selectedPhotoNames = PhotoStorage.referencedFileNames(logs: projectLogs, todos: projectTodos, projects: selected)
         let remainingLogs = store.dailyLogs.filter { $0.projectId != projectId }
         let remainingTodos = store.siteTodos.filter { $0.projectId != projectId }
-        let remainingPhotoNames = PhotoStorage.referencedFileNames(logs: remainingLogs, todos: remainingTodos)
-        let deletablePhotoNames = selectedPhotoNames.filter { !remainingPhotoNames.contains($0) }
+        let remainingPhotoNames = PhotoStorage.referencedFileNames(
+            logs: remainingLogs, todos: remainingTodos, projects: store.projects.filter { $0.id != projectId }
+        )
+        let deletablePhotoNames = selectedPhotoNames.excludingFileAliases(in: remainingPhotoNames)
 
         var summary = CleanupImpactSummary()
         summary.addFile(title: AppLocalization.string("照片原文件"), count: deletablePhotoNames.count)
         summary.addRecord(title: AppLocalization.string("日志照片记录"), count: logsWithPhotos.count)
         summary.addRecord(title: AppLocalization.string("待办整改照片"), count: todosWithPhotos.count)
+        summary.addRecord(title: AppLocalization.string("acceptance.photos.sectionTitle"), count: acceptance.count)
         summary.addSampleFileNames(deletablePhotoNames)
         return summary
     }
@@ -62,27 +56,15 @@ extension StorageCleanupScanner {
         let videoDocumentIDs = Set(videoDocuments.map(\.id))
         let videoDocumentFileNames = Set(videoDocuments.map(\.fileName))
 
-        let notesAfterCleanup = store.quickNotes.map { note -> QuickNote in
-            guard note.projectId == projectId else { return note }
-            var value = note
-            value.attachments.removeAll { $0.attachmentKind == .video }
-            return value
-        }
-
-        let extraMethodAttachments = store.constructionMethods.flatMap(\.attachments)
-            + store.constructionMethods.flatMap(\.tutorialAttachments)
-        let remainingAttachmentNames = QuickNoteAttachmentStorage.referencedFileNames(
-            for: notesAfterCleanup,
-            extraAttachments: extraMethodAttachments
-        )
-        let deletableAttachmentNames = selectedAttachmentNames.filter { !remainingAttachmentNames.contains($0) }
+        let remainingAttachmentNames = remainingVideoAttachmentNames(store: store, projectId: projectId)
+        let deletableAttachmentNames = selectedAttachmentNames.excludingFileAliases(in: remainingAttachmentNames)
 
         let remainingDocumentNamesAfterCleanup = Set(
             store.projectDocuments
                 .filter { !videoDocumentIDs.contains($0.id) }
                 .map(\.fileName)
         )
-        let deletableDocumentNames = videoDocumentFileNames.filter { !remainingDocumentNamesAfterCleanup.contains($0) }
+        let deletableDocumentNames = videoDocumentFileNames.excludingFileAliases(in: remainingDocumentNamesAfterCleanup)
 
         let financialLinkedCount = store.projectFinancialRecords.filter { record in
             record.linkedDocumentIds.contains(where: videoDocumentIDs.contains)
@@ -96,10 +78,29 @@ extension StorageCleanupScanner {
         summary.addFile(title: AppLocalization.string("资料视频文件"), count: deletableDocumentNames.count)
         summary.addRecord(title: AppLocalization.string("随手记视频记录"), count: notesWithVideos.count)
         summary.addRecord(title: AppLocalization.string("视频资料记录"), count: videoDocumentIDs.count)
+        summary.addRecord(title: AppLocalization.string("验收资料"), count: acceptanceCount(store, documents: videoDocumentIDs))
         summary.addRecord(title: AppLocalization.string("财务关联变更"), count: financialLinkedCount)
         summary.addRecord(title: AppLocalization.string("仓库关联变更"), count: warehouseLinkedCount)
         summary.addSampleFileNames(Set(deletableAttachmentNames).union(deletableDocumentNames))
         return summary
+    }
+
+    private static func remainingVideoAttachmentNames(
+        store: DataStore, projectId: UUID
+    ) -> Set<String> {
+        let notesAfterCleanup = store.quickNotes.map { note -> QuickNote in
+            guard note.projectId == projectId else { return note }
+            var value = note
+            value.attachments.removeAll { $0.attachmentKind == .video }
+            return value
+        }
+
+        let extraMethodAttachments = store.constructionMethods.flatMap(\.attachments)
+            + store.constructionMethods.flatMap(\.tutorialAttachments)
+        return QuickNoteAttachmentStorage.referencedFileNames(
+            for: notesAfterCleanup,
+            extraAttachments: extraMethodAttachments
+        )
     }
 
     static func drawingCleanupPreview(
@@ -123,7 +124,7 @@ extension StorageCleanupScanner {
                 }
                 .map(\.fileName)
         )
-        let deletableDrawingNames = drawingFileNames.filter { !remainingDrawingNamesAfterCleanup.contains($0) }
+        let deletableDrawingNames = drawingFileNames.excludingFileAliases(in: remainingDrawingNamesAfterCleanup)
 
         var summary = CleanupImpactSummary()
         summary.addFile(title: AppLocalization.string("图纸原件"), count: deletableDrawingNames.count)
@@ -141,7 +142,7 @@ extension StorageCleanupScanner {
                 .filter { !removedDocumentIDs.contains($0.id) }
                 .map(\.fileName)
         )
-        let deletableDocumentNames = documentFileNames.filter { !remainingDocumentNamesAfterCleanup.contains($0) }
+        let deletableDocumentNames = documentFileNames.excludingFileAliases(in: remainingDocumentNamesAfterCleanup)
 
         let financialLinkedCount = store.projectFinancialRecords.filter { record in
             record.linkedDocumentIds.contains(where: removedDocumentIDs.contains)
@@ -153,9 +154,17 @@ extension StorageCleanupScanner {
         var summary = CleanupImpactSummary()
         summary.addFile(title: AppLocalization.string("票据文件"), count: deletableDocumentNames.count)
         summary.addRecord(title: AppLocalization.string("票据资料记录"), count: removedDocumentIDs.count)
+        summary.addRecord(title: AppLocalization.string("验收资料"), count: acceptanceCount(store, documents: removedDocumentIDs))
         summary.addRecord(title: AppLocalization.string("财务关联变更"), count: financialLinkedCount)
         summary.addRecord(title: AppLocalization.string("仓库关联变更"), count: warehouseLinkedCount)
         summary.addSampleFileNames(deletableDocumentNames)
         return summary
+    }
+
+    private static func acceptanceCount(_ store: DataStore, documents: Set<UUID>) -> Int {
+        guard !documents.isEmpty else { return 0 }
+        return store.projects.flatMap(\.acceptanceRecords).filter {
+            $0.archivedDocumentID.map(documents.contains) == true
+        }.count
     }
 }

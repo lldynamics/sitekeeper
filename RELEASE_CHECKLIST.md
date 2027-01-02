@@ -55,7 +55,7 @@
 - [ ] App 图标槽位无过时告警
 - [ ] 截图与应用版本一致（手机 + 平板）
 - [ ] 版本更新说明完成
-- [ ] 更新说明避免夸大 CAD 能力（表述为“图纸台账 + 原件外部专业看图软件打开”）
+- [ ] 更新说明避免夸大 CAD 能力（表述为“图纸台账 + 应用内本地 CAD/PDF 看图预览与外部专业看图软件协同”）
 - [ ] 更新说明包含提示：“电工计算、测量、算量结果用于辅助估算，现场以规范和专业判断为准”
 
 ## 8. 发布后留档
@@ -65,6 +65,6 @@
 ## 9. 预检脚本参数
 - `scripts/release/preflight.sh`: 默认执行 `xcodegen + Debug/Release build + unit/UI tests`
 - 预检脚本会在 `xcodegen` 后校验工程漂移，并在工作区脏时输出前 80 条变更明细
-- 预检脚本默认自动选择可用 iPhone 模拟器；如需指定可传入环境变量 `SIM_ID=<SIMULATOR_ID>`
+- 预检和一键检查复用全局主池 iPhone，UI 冒烟通过 `--device-family` 选择设备。必须安装支持 `--check-held` 的共享脚本，禁止重置、临时创建设备或覆盖共享 ID。
 - `scripts/release/preflight.sh --skip-tests`: 仅跑构建与工程同步检查
 - `scripts/release/preflight.sh --allow-dirty`: 允许工作区非干净（仅用于紧急场景，需留档）

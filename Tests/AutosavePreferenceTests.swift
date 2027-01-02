@@ -3,6 +3,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct AutosavePreferenceTests {
     @Test func recordsAreSavedEvenWhenTheRetiredToggleWasTurnedOff() async throws {
         // Earlier versions skipped autosave while this value was false.

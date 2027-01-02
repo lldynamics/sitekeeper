@@ -42,14 +42,7 @@ struct MaterialLibraryView: View {
     }
 
     var priceEntryByKey: [String: MaterialPriceEntry] {
-        var map: [String: MaterialPriceEntry] = [:]
-        for entry in materialPriceEntries {
-            let key = materialKey(name: entry.name, specification: entry.specification, unit: entry.unit)
-            if map[key] == nil {
-                map[key] = entry
-            }
-        }
-        return map
+        materialLibraryStore.priceEntryByKey
     }
 
     var normalizedSearchKeyword: String {
@@ -61,11 +54,12 @@ struct MaterialLibraryView: View {
     }
 
     private var filteredPreset: [CommonMaterial] {
-        visiblePresetMaterials.filter { item in
+        let prices = priceEntryByKey
+        return visiblePresetMaterials.filter { item in
             if let cat = categoryState.selectedCategory, item.category.rawValue != cat {
                 return false
             }
-            let entry = priceEntry(for: item)
+            let entry = prices[materialKey(item)]
             guard matchesPriceFilter(entry) else { return false }
             return matchesSearch(
                 item,
@@ -80,11 +74,12 @@ struct MaterialLibraryView: View {
     }
 
     private var filteredUser: [UserMaterial] {
-        userMaterials.filter { item in
+        let prices = priceEntryByKey
+        return userMaterials.filter { item in
             if let cat = categoryState.selectedCategory, normalizedCategory(item.category) != cat {
                 return false
             }
-            let entry = priceEntry(forUser: item)
+            let entry = prices[materialKey(name: item.name, specification: item.specification, unit: item.unit)]
             guard matchesPriceFilter(entry) else { return false }
             return matchesSearch(
                 item,
@@ -111,27 +106,17 @@ struct MaterialLibraryView: View {
     }
 
     private var recentMaterials: [RecentMaterialItem] {
-        recentMaterialKeys.prefix(5).compactMap { key in
-            if let preset = MaterialLibrary.all.first(where: {
-                materialKey($0) == key || legacyMaterialKey($0) == key
-            }) {
-                return RecentMaterialItem(key: key, source: .preset(preset))
-            }
-            if let userMaterial = userMaterials.first(where: {
-                let normalized = materialKey(name: $0.name, specification: $0.specification, unit: $0.unit)
-                let legacy = legacyMaterialKey(name: $0.name, specification: $0.specification, unit: $0.unit)
-                return normalized == key || legacy == key
-            }) {
-                return RecentMaterialItem(key: key, source: .user(userMaterial))
-            }
-            return nil
-        }
+        MaterialLibraryLogicHelpers.recentMaterials(
+            keys: recentMaterialKeys, presets: visiblePresetMaterials, userMaterials: userMaterials
+        )
     }
 
     var showRecycleBin: Bool {
         !deletedUserMaterials.isEmpty || !hiddenPresetKeys.isEmpty
     }
+}
 
+extension MaterialLibraryView {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
@@ -329,7 +314,7 @@ struct MaterialLibraryView: View {
                 Text(
                     String(
                         format: AppLocalization.string("materials.library.addedMultiple.format"),
-                        appendState.recentlyAddedItemCount,
+                        Int64(appendState.recentlyAddedItemCount),
                         title
                     )
                 )

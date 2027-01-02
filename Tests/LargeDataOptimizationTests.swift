@@ -49,6 +49,41 @@ struct LargeDataOptimizationTests {
             projectFinancialRecords: records, projectDocuments: [], quickNotes: [], templates: [])
     }
 
+    @MainActor @Test func singleEditChunksStayCanonicalAcrossLengthChangesAndSkippedRevisions() throws {
+        let sink = DomainStoreMutationSink()
+        let store = ProjectStore(mutationSink: sink)
+        var value = snapshot()
+        let day = BusinessDateValue(legacyText: "2026-10-01")
+        store.setDailyLogs((0..<1050).map { DailyLog(date: day, weather: "", content: "\($0)", workers: 1) })
+        var encoder = SnapshotSectionEncoder()
+        func verify() throws {
+            value.dailyLogs = store.dailyLogs
+            let data = try encoder.encode(value, versions: sink.versions, edits: sink.edits)
+            let expected = try BackupArchiveRestoreJournal.encodeMetadata(value)
+            #expect(data == expected)
+        }
+        func change(_ index: Int, _ text: String) {
+            var log = store.dailyLogs[index]
+            log.content = text
+            #expect(store.updateDailyLogIncremental(log))
+            #expect(sink.edits["dailyLogs"]?.index == index)
+        }
+        try verify()
+        for index in [0, 511, 512, 1049, 0, 513] {
+            change(index, "新值 \"é\"𠮷\n" + store.dailyLogs[index].content)
+            try verify()
+        }
+        change(10, "跨批次")
+        change(1010, "跳过一次保存")
+        try verify()
+        change(0, "")
+        try verify()
+        store.setDailyLogs(Array(store.dailyLogs.reversed()))
+        #expect(sink.edits["dailyLogs"] == nil)
+        try verify()
+        change(1025, "重新排序后")
+        try verify()
+    }
     @Test func pageBoundsDeletionAndFilterShrinkRemainCorrect() {
         let records = Array(0 ..< 101)
         #expect(RecordPage(records, index: -1).items == Array(0 ..< 50))
@@ -170,5 +205,48 @@ struct LargeDataOptimizationTests {
             #expect(initial.count > 0)
             print("LARGE_DATA count=\(count) bytes=\(cached.count) full=\(full) cached=\(incremental) decode=\(load) renderedRows=50 encodedCollections=projects")
         }
+    }
+}
+
+extension LargeDataOptimizationTests {
+    @Test func chunkBoundariesPreserveCanonicalEscapesAndMutationGenerations() throws {
+        var data = snapshot(count: 1025)
+        data.projectFinancialRecords[512].note = "钢筋 / \"A\" \n\t🔧"
+        var encoder = SnapshotSectionEncoder()
+        for index in [511, 512, 1024] {
+            data.projectFinancialRecords[index].amount = 19
+            let encoded = try encoder.encode(data, versions: ["projectFinancialRecords": UInt64(index)])
+            #expect(encoded == (try BackupArchiveRestoreJournal.encodeMetadata(data)))
+        }
+    }
+
+    @Test func materialImagePageCountRespectsCanvasLimit() {
+        #expect(MaterialSheetExportRenderer.imagePageCount(0) == 1)
+        #expect(MaterialSheetExportRenderer.imagePageCount(48) == 1)
+        #expect(MaterialSheetExportRenderer.imagePageCount(49) == 2)
+        #expect(MaterialSheetExportRenderer.imagePageCount(96) == 2)
+        #expect(MaterialSheetExportRenderer.imagePageCount(97) == 3)
+        #expect(MaterialSheetExportRenderer.imagePageCount(Int.max) == (Int.max - 1) / 48 + 1)
+    }
+}
+
+extension LargeDataOptimizationTests {
+    @MainActor @Test func dailyLogQueryMatchesLinkedTitlesAndDateBoundaries() async {
+        let id = UUID()
+        let day = BusinessDateValue(legacyText: "2026-06-09")
+        var log = DailyLog(date: day, weather: "", content: "日志", workers: 1)
+        log.linkedConstructionMethodIDs = [id]
+        let next = DailyLog(date: .init(legacyText: "2026-06-10"), weather: "", content: "防水", workers: 1)
+        let request = DailyLogQuery(logsVersion: 1, methodsVersion: 1, keyword: "防水", project: nil,
+                                    start: day.date(), end: day.date(), calendar: .current, locale: .current)
+        let titles = [id: "外墙防水"]
+        let rows = request.matching([next, log], titles: titles)
+        #expect(rows.map(\.id) == [log.id])
+        let model = DailyLogQueryModel()
+        await model.refresh(request, logs: [next, log], titles: titles)
+        let result = model.display(request, logs: [next, log], methods: [])
+        #expect(result.logs.map(\.id) == [log.id])
+        #expect(result.calendar.logs(on: day.date()!).map(\.id) == [log.id])
+        #expect(result.photos(tag: nil).isEmpty)
     }
 }

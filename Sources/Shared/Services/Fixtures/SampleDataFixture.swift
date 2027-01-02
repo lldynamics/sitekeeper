@@ -49,128 +49,28 @@ enum SyntheticSampleFixtureBuilder {
     }
 
     static func makeSnapshot() -> BackupSnapshot {
-        func project(_ i: Int) -> UUID { identifier(1, (i - 1) % 5 + 1) }
-        func method(_ i: Int) -> UUID { identifier(18, (i - 1) % 5 + 1) }
-        func label(_ name: String, _ i: Int) -> String { "虚构\(name)-\(i)" }
-        func money(_ i: Int) -> MoneyValue { MoneyValue(Decimal(17 + 3 * i)) }
-        func quantity(_ i: Int) -> QuantityValue { QuantityValue(Decimal(2 + i % 4)) }
-        func phone(_ i: Int) -> String { "NON-DIALABLE-\(i)" }
-        func file(_ category: String, _ i: Int, _ ext: String) -> String { "synth-v1-\(category)-\(i).\(ext)" }
-
         let photoFiles = (1...4).map { PhotoBackupFile(fileName: file("photo", $0, "png"), data: png($0)) }
         let drawingFiles = (1...3).map { DrawingBackupFile(fileName: file("drawing", $0, "pdf"), data: pdf($0)) }
         let documentFiles = (1...5).map { ProjectDocumentBackupFile(fileName: file("document", $0, "pdf"), data: pdf($0 + 3)) }
         let attachmentFiles = (1...3).map { QuickNoteAttachmentBackupFile(fileName: file("note", $0, "png"), data: png($0 + 4)) }
 
-        let projects = (1...5).map { i in
-            Project(id: project(i), name: label("项目", i), location: label("区域", i),
-                    customerName: label("客户", i), customerPhone: phone(i), startDate: day,
-                    expectedEndDate: .day(CalendarDay(year: 2042, month: 4, day: 4)!),
-                    managerName: label("负责人", i), contractAmount: money(i + 20),
-                    paidAmount: .zero, paymentStatus: .unpaid, materialCost: .zero, laborCost: .zero,
-                    requiredDocumentCategories: [.constructionRecord], paymentPlans: [])
-        }
-        let materials = (1...10).map { i in
-            MaterialItem(id: identifier(2, i), name: label("材料", i), quantity: quantity(i), unit: "件",
-                         unitPrice: money(i), specification: "人工规格", brand: "虚构品牌",
-                         supplier: label("供货方", (i - 1) % 6 + 1), arrivalDate: day, projectId: project(i))
-        }
-        let quotes = (1...8).map { i in
-            QuoteItem(id: identifier(3, i), name: label("报价", i), unitPrice: money(i), quantity: quantity(i),
-                      unit: "件", notes: "人工报价示例", taxRate: .zero, discountRate: .zero,
-                      customerConfirmedDate: .empty, contractAmount: .zero, projectId: project(i))
-        }
-        let labor = (1...8).map { i in
-            LaborRecord(id: identifier(4, i), date: day, workers: quantity(i), hours: 2,
-                        workloadUnit: .hour, unitRate: money(i), workType: "人工工种",
-                        teamName: label("班组", i), note: "人工用工示例", projectId: project(i))
-        }
-        let logs = (1...8).map { i in
-            DailyLog(id: identifier(5, i), date: day, weather: "人工天气", content: label("施工记录", i),
-                     workers: quantity(i), photoFileName: nil,
-                     photos: [LogPhoto(id: identifier(20, i), fileName: photoFiles[(i - 1) % 4].fileName,
-                                       note: "人工色块", tag: .general)],
-                     linkedConstructionMethodIDs: [method(i)], projectId: project(i))
-        }
-        let tasks = (1...8).map { i in
-            ProgressTask(id: identifier(6, i), projectId: project(i), title: label("进度", i),
-                         startDate: day, dueDate: day, completion: Double(i % 3) / 2, note: "人工进度示例")
-        }
-        let todos = (1...8).map { i in
-            SiteTodo(id: identifier(7, i), title: label("待办", i), owner: label("负责人", i), dueDate: day,
-                     isDone: false, completedAt: nil, note: "人工待办示例",
-                     linkedConstructionMethodIDs: [method(i)], projectId: project(i))
-        }
-        let drawings = (1...3).map { i in
-            ProjectDrawing(id: identifier(8, i), projectId: project(i), name: label("图纸", i),
-                           drawingNumber: "SYNTH-\(i)", fileName: drawingFiles[i - 1].fileName, fileType: "pdf",
-                           issuedAt: day, relatedLogDate: day, linkedTodoIDs: [identifier(7, i)],
-                           linkedLogIDs: [identifier(5, i)], linkedDocumentIDs: [identifier(10, i)],
-                           fileAvailabilityStatus: .available, fileAvailabilityCheckedAt: day,
-                           externalOpenFailedAt: .empty, importedAt: day, note: "人工矢量矩形，无真实图纸")
-        }
-        let contacts = (1...8).map { i in
-            ProjectContact(id: identifier(9, i), projectId: project(i), relatedProjectIds: [],
-                           name: label("联系人", i), role: .other, company: label("单位", i),
-                           phone: phone(i), note: "actor-\(i)@example.invalid")
-        }
-        let documents = (1...5).map { i in
-            ProjectDocument(id: identifier(10, i), projectId: project(i), title: label("文档", i),
-                            category: .constructionRecord, fileName: documentFiles[i - 1].fileName,
-                            fileType: "pdf", pageCount: 1, amount: money(i),
-                            linkedFinancialRecordId: identifier(11, i), linkedConstructionMethodIDs: [method(i)],
-                            responsiblePerson: label("负责人", i), formedAt: day,
-                            archiveNumber: "SYNTH-DOC-\(i)", createdAt: day, note: "人工单页示例",
-                            statusHistory: [], versionNumber: 1, versionState: .current,
-                            replacesDocumentId: nil, replacedByDocumentId: nil)
-        }
-        let financial = (1...8).map { i in
-            ProjectFinancialRecord(id: identifier(11, i), projectId: project(i), date: day,
-                                   direction: .expense, category: .other, amount: money(i),
-                                   counterparty: label("交易方", i), invoiceNumber: "",
-                                   linkedDocumentIds: i <= 5 ? [identifier(10, i)] : [],
-                                   status: .active, dueDate: .empty, reminderStatus: .none,
-                                   note: "人工金额，不对应真实交易", origin: nil, paymentAllocation: nil)
-        }
-        let notes = (1...8).map { i in
-            QuickNote(id: identifier(12, i), title: label("便签", i), content: "人工示例 https://fixture.example.invalid/notes/\(i)",
-                      projectId: project(i), createdAt: day, updatedAt: day,
-                      attachments: i <= 3 ? [QuickNoteAttachment(id: identifier(21, i), kind: .photo,
-                                                              fileName: attachmentFiles[i - 1].fileName,
-                                                              originalName: "人工色块-\(i).png", createdAt: day,
-                                                              durationSeconds: nil)] : [])
-        }
-        let movements = (1...8).map { i in
-            ProjectWarehouseMovement(id: identifier(13, i), projectId: project(i), date: day,
-                                     movementType: .inbound, materialName: label("材料", i),
-                                     specification: "人工规格", unit: "件", quantity: quantity(i),
-                                     counterparty: label("供货方", (i - 1) % 6 + 1), handler: label("经办人", i),
-                                     note: "人工入库示例", createdAt: day, origin: nil)
-        }
-        let prices = (1...9).map { i in
-            MaterialPriceEntry(id: identifier(14, i), name: label("参考材料", i), unit: "件",
-                               referencePrice: money(i), supplier: label("供货方", (i - 1) % 6 + 1),
-                               note: "人工参考价", updatedAt: day)
-        }
-        let drafts = (1...4).map { i in
-            MaterialSheetDraft(id: identifier(15, i), title: label("材料单", i), projectId: project(i),
-                               exportProjectName: label("项目", i), exportPreparer: label("编制人", i), exportDate: day,
-                               items: [MaterialSheetDraftItem(id: identifier(22, i), name: label("材料", i),
-                                                              unit: "件", quantity: quantity(i), unitPrice: money(i),
-                                                              laborCost: .zero, note: "人工草稿条目",
-                                                              attachmentData: nil, attachmentFileName: nil)],
-                               createdAt: day, updatedAt: day)
-        }
-        let suppliers = (1...6).map { i in
-            SupplierProfile(id: identifier(16, i), name: label("供货方", i), contact: label("联系人", i),
-                            phone: phone(i), address: label("区域", i), note: "人工供应商示例", updatedAt: day)
-        }
-        let methods = (1...5).map { i in
-            ConstructionMethod(id: method(i), title: label("工法", i), trade: "人工工种", tutorialBody: "人工演示",
-                               procedureSteps: ["演示步骤"], qualityChecklist: ["演示检查"], safetyChecklist: ["演示确认"],
-                               sourceID: "synth-method-\(i)", sourceURL: "https://fixture.example.invalid/methods/\(i)",
-                               sourceVersion: recipeVersion, sourceUpdatedAt: day, updatedAt: day)
-        }
+        let projects = makeProjects()
+        let materials = makeMaterials()
+        let quotes = makeQuotes()
+        let labor = makeLabor()
+        let logs = makeLogs(photoFiles)
+        let tasks = makeTasks()
+        let todos = makeTodos()
+        let drawings = makeDrawings(drawingFiles)
+        let contacts = makeContacts()
+        let documents = makeDocuments(documentFiles)
+        let financial = makeFinancial()
+        let notes = makeNotes(attachmentFiles)
+        let movements = makeMovements()
+        let prices = makePrices()
+        let drafts = makeDrafts()
+        let suppliers = makeSuppliers()
+        let methods = makeMethods()
         let history = [HistoryRecord(id: identifier(17, 1), tool: label("计算", 1), input: "2 × 3",
                                      result: "6", date: day, projectId: project(1))]
         let templates = [ProjectTemplate(id: identifier(19, 1), name: label("日志模板", 1),
@@ -188,6 +88,176 @@ enum SyntheticSampleFixtureBuilder {
         )
     }
 
+    private static func project(_ i: Int) -> UUID { identifier(1, (i - 1) % 5 + 1) }
+    private static func method(_ i: Int) -> UUID { identifier(18, (i - 1) % 5 + 1) }
+    private static func label(_ name: String, _ i: Int) -> String { "虚构\(name)-\(i)" }
+    private static func money(_ i: Int) -> MoneyValue { MoneyValue(Decimal(17 + 3 * i)) }
+    private static func quantity(_ i: Int) -> QuantityValue { QuantityValue(Decimal(2 + i % 4)) }
+    private static func phone(_ i: Int) -> String { "NON-DIALABLE-\(i)" }
+    private static func file(_ category: String, _ i: Int, _ ext: String) -> String { "synth-v1-\(category)-\(i).\(ext)" }
+
+    private static func makeProjects() -> [Project] {
+        (1...5).map { i in
+            Project(id: project(i), name: label("项目", i), location: label("区域", i),
+                    customerName: label("客户", i), customerPhone: phone(i), startDate: day,
+                    expectedEndDate: .day(CalendarDay(year: 2042, month: 4, day: 4)!),
+                    managerName: label("负责人", i), contractAmount: money(i + 20),
+                    paidAmount: .zero, paymentStatus: .unpaid, materialCost: .zero, laborCost: .zero,
+                    requiredDocumentCategories: [.constructionRecord], paymentPlans: [])
+        }
+    }
+
+    private static func makeMaterials() -> [MaterialItem] {
+        (1...10).map { i in
+            MaterialItem(id: identifier(2, i), name: label("材料", i), quantity: quantity(i), unit: "件",
+                         unitPrice: money(i), specification: "人工规格", brand: "虚构品牌",
+                         supplier: label("供货方", (i - 1) % 6 + 1), arrivalDate: day, projectId: project(i))
+        }
+    }
+
+    private static func makeQuotes() -> [QuoteItem] {
+        (1...8).map { i in
+            QuoteItem(id: identifier(3, i), name: label("报价", i), unitPrice: money(i), quantity: quantity(i),
+                      unit: "件", notes: "人工报价示例", taxRate: .zero, discountRate: .zero,
+                      customerConfirmedDate: .empty, contractAmount: .zero, projectId: project(i))
+        }
+    }
+
+    private static func makeLabor() -> [LaborRecord] {
+        (1...8).map { i in
+            LaborRecord(id: identifier(4, i), date: day, workers: quantity(i), hours: 2,
+                        workloadUnit: .hour, unitRate: money(i), workType: "人工工种",
+                        teamName: label("班组", i), note: "人工用工示例", projectId: project(i))
+        }
+    }
+
+    private static func makeLogs(_ photoFiles: [PhotoBackupFile]) -> [DailyLog] {
+        (1...8).map { i in
+            DailyLog(id: identifier(5, i), date: day, weather: "人工天气", content: label("施工记录", i),
+                     workers: quantity(i), photoFileName: nil,
+                     photos: [LogPhoto(id: identifier(20, i), fileName: photoFiles[(i - 1) % 4].fileName,
+                                       note: "人工色块", tag: .general)],
+                     linkedConstructionMethodIDs: [method(i)], projectId: project(i))
+        }
+    }
+
+    private static func makeTasks() -> [ProgressTask] {
+        (1...8).map { i in
+            ProgressTask(id: identifier(6, i), projectId: project(i), title: label("进度", i),
+                         startDate: day, dueDate: day, completion: Double(i % 3) / 2, note: "人工进度示例")
+        }
+    }
+
+    private static func makeTodos() -> [SiteTodo] {
+        (1...8).map { i in
+            SiteTodo(id: identifier(7, i), title: label("待办", i), owner: label("负责人", i), dueDate: day,
+                     isDone: false, completedAt: nil, note: "人工待办示例",
+                     linkedConstructionMethodIDs: [method(i)], projectId: project(i))
+        }
+    }
+
+    private static func makeDrawings(_ drawingFiles: [DrawingBackupFile]) -> [ProjectDrawing] {
+        (1...3).map { i in
+            ProjectDrawing(id: identifier(8, i), projectId: project(i), name: label("图纸", i),
+                           drawingNumber: "SYNTH-\(i)", fileName: drawingFiles[i - 1].fileName, fileType: "pdf",
+                           issuedAt: day, relatedLogDate: day, linkedTodoIDs: [identifier(7, i)],
+                           linkedLogIDs: [identifier(5, i)], linkedDocumentIDs: [identifier(10, i)],
+                           fileAvailabilityStatus: .available, fileAvailabilityCheckedAt: day,
+                           externalOpenFailedAt: .empty, importedAt: day, note: "人工矢量矩形，无真实图纸")
+        }
+    }
+
+    private static func makeContacts() -> [ProjectContact] {
+        (1...8).map { i in
+            ProjectContact(id: identifier(9, i), projectId: project(i), relatedProjectIds: [],
+                           name: label("联系人", i), role: .other, company: label("单位", i),
+                           phone: phone(i), note: "actor-\(i)@example.invalid")
+        }
+    }
+
+    private static func makeDocuments(_ documentFiles: [ProjectDocumentBackupFile]) -> [ProjectDocument] {
+        (1...5).map { i in
+            ProjectDocument(id: identifier(10, i), projectId: project(i), title: label("文档", i),
+                            category: .constructionRecord, fileName: documentFiles[i - 1].fileName,
+                            fileType: "pdf", pageCount: 1, amount: money(i),
+                            linkedFinancialRecordId: identifier(11, i), linkedConstructionMethodIDs: [method(i)],
+                            responsiblePerson: label("负责人", i), formedAt: day,
+                            archiveNumber: "SYNTH-DOC-\(i)", createdAt: day, note: "人工单页示例",
+                            statusHistory: [], versionNumber: 1, versionState: .current,
+                            replacesDocumentId: nil, replacedByDocumentId: nil)
+        }
+    }
+
+    private static func makeFinancial() -> [ProjectFinancialRecord] {
+        (1...8).map { i in
+            ProjectFinancialRecord(id: identifier(11, i), projectId: project(i), date: day,
+                                   direction: .expense, category: .other, amount: money(i),
+                                   counterparty: label("交易方", i), invoiceNumber: "",
+                                   linkedDocumentIds: i <= 5 ? [identifier(10, i)] : [],
+                                   status: .active, dueDate: .empty, reminderStatus: .none,
+                                   note: "人工金额，不对应真实交易", origin: nil, paymentAllocation: nil)
+        }
+    }
+
+    private static func makeNotes(_ attachmentFiles: [QuickNoteAttachmentBackupFile]) -> [QuickNote] {
+        (1...8).map { i in
+            QuickNote(id: identifier(12, i), title: label("便签", i), content: "人工示例 https://fixture.example.invalid/notes/\(i)",
+                      projectId: project(i), createdAt: day, updatedAt: day,
+                      attachments: i <= 3 ? [QuickNoteAttachment(id: identifier(21, i), kind: .photo,
+                                                              fileName: attachmentFiles[i - 1].fileName,
+                                                              originalName: "人工色块-\(i).png", createdAt: day,
+                                                              durationSeconds: nil)] : [])
+        }
+    }
+
+    private static func makeMovements() -> [ProjectWarehouseMovement] {
+        (1...8).map { i in
+            ProjectWarehouseMovement(id: identifier(13, i), projectId: project(i), date: day,
+                                     movementType: .inbound, materialName: label("材料", i),
+                                     specification: "人工规格", unit: "件", quantity: quantity(i),
+                                     counterparty: label("供货方", (i - 1) % 6 + 1), handler: label("经办人", i),
+                                     note: "人工入库示例", createdAt: day, origin: nil)
+        }
+    }
+
+    private static func makePrices() -> [MaterialPriceEntry] {
+        (1...9).map { i in
+            MaterialPriceEntry(id: identifier(14, i), name: label("参考材料", i), unit: "件",
+                               referencePrice: money(i), supplier: label("供货方", (i - 1) % 6 + 1),
+                               note: "人工参考价", updatedAt: day)
+        }
+    }
+
+    private static func makeDrafts() -> [MaterialSheetDraft] {
+        (1...4).map { i in
+            MaterialSheetDraft(id: identifier(15, i), title: label("材料单", i), projectId: project(i),
+                               exportProjectName: label("项目", i), exportPreparer: label("编制人", i), exportDate: day,
+                               items: [MaterialSheetDraftItem(id: identifier(22, i), name: label("材料", i),
+                                                              unit: "件", quantity: quantity(i), unitPrice: money(i),
+                                                              laborCost: .zero, note: "人工草稿条目",
+                                                              attachmentData: nil, attachmentFileName: nil)],
+                               createdAt: day, updatedAt: day)
+        }
+    }
+
+    private static func makeSuppliers() -> [SupplierProfile] {
+        (1...6).map { i in
+            SupplierProfile(id: identifier(16, i), name: label("供货方", i), contact: label("联系人", i),
+                            phone: phone(i), address: label("区域", i), note: "人工供应商示例", updatedAt: day)
+        }
+    }
+
+    private static func makeMethods() -> [ConstructionMethod] {
+        (1...5).map { i in
+            ConstructionMethod(id: method(i), title: label("工法", i), trade: "人工工种", tutorialBody: "人工演示",
+                               procedureSteps: ["演示步骤"], qualityChecklist: ["演示检查"], safetyChecklist: ["演示确认"],
+                               sourceID: "synth-method-\(i)", sourceURL: "https://fixture.example.invalid/methods/\(i)",
+                               sourceVersion: recipeVersion, sourceUpdatedAt: day, updatedAt: day)
+        }
+    }
+}
+
+extension SyntheticSampleFixtureBuilder {
     /// PNG with uncompressed zlib/DEFLATE: reproducible bytes without encoder metadata or dependencies.
     private static func png(_ index: Int) -> Data {
         func word(_ value: UInt32) -> [UInt8] {
@@ -219,7 +289,7 @@ enum SyntheticSampleFixtureBuilder {
         for byte in raw { a = (a + UInt32(byte)) % 65521
         b = (b + a) % 65521 }
         compressed += word((b << 16) | a)
-        return Data([137,80,78,71,13,10,26,10] + chunk("IHDR", word(8) + word(8) + [8,6,0,0,0])
+        return Data([137, 80, 78, 71, 13, 10, 26, 10] + chunk("IHDR", word(8) + word(8) + [8, 6, 0, 0, 0])
                     + chunk("IDAT", compressed) + chunk("IEND", []))
     }
 

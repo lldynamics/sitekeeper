@@ -3,22 +3,45 @@ import SwiftUI
 extension SiteTodoEditSheet {
     var draftStore: BusinessDraftStore { .scoped(to: store.storeURL) }
     var draftKey: BusinessDraftStore.Key {
-        todo.map { .todoEdit($0.id) } ?? .todo(projectID: initialProjectId)
+        todo.map { .todoEdit($0.id) } ?? .todo(projectID: draftScopeID)
     }
-    var isImportingPhoto: Bool { beforePhotoImportTask != nil || afterPhotoImportTask != nil }
+    var isImportingPhoto: Bool { cameraPermissionTask != nil || beforePhotoImportTask != nil || afterPhotoImportTask != nil }
 
     func loadDraft() {
         guard !draftLoaded else { return }
         do {
             if let saved = try draftStore.load(SiteTodoFormDraft.self, key: draftKey) {
                 hasSavedDraft = true
-                if todo != nil { pendingRestoration = saved } else { try restore(saved) }
+                if todo != nil || saved.record.projectId != draftScopeID {
+                    pendingRestoration = saved
+                } else { try restore(saved) }
             }
             draftLoaded = true
             draftError = nil
             // Preserve the incoming camera photo independently while an older draft is unresolved.
             if pendingRestoration == nil { applyIncomingPhotosIfVacant() }
         } catch { draftError = String(format: AppLocalization.string("读取草稿失败，原文件已保留：%@"), error.localizedDescription) }
+    }
+
+    func switchTodoProject(to projectID: UUID?, copying: Bool) {
+        guard todo == nil, !isSaving, !isImportingPhoto, pendingRestoration == nil, projectID != draftScopeID else { return }
+        persistDraft()
+        guard draftError == nil else { return }
+        let key = BusinessDraftStore.Key.todo(projectID: projectID)
+        do {
+            let target = try draftStore.todoEntry(projectID: projectID, copying: copying ? draft : nil)
+            // Verify both files before replacing any visible field.
+            let before = try target.beforePhotoID.map { try draftStore.photo(id: $0, key: copying ? draftKey : key) }
+            let after = try target.afterPhotoID.map { try draftStore.photo(id: $0, key: copying ? draftKey : key) }
+            beforePhotoData = before
+            afterPhotoData = after
+            draftScopeID = projectID
+            hasSavedDraft = draftStore.hasDraft(key)
+            draft = target
+            persistDraft()
+        } catch {
+            draftError = String(format: AppLocalization.string("读取草稿失败，原文件已保留：%@"), error.localizedDescription)
+        }
     }
 
     func restore(_ saved: SiteTodoFormDraft) throws {
@@ -42,7 +65,7 @@ extension SiteTodoEditSheet {
     }
 
     func applyIncomingPhotosIfVacant() {
-        if draft.beforePhotoID == nil, draft.record.rectificationBeforePhotoFileName == nil, let initialBeforePhotoData {
+        if draft.record.projectId == initialProjectId, draft.beforePhotoID == nil, draft.record.rectificationBeforePhotoFileName == nil, let initialBeforePhotoData {
             beforePhotoData = initialBeforePhotoData
             draft.beforePhotoID = UUID()
         }
@@ -96,22 +119,31 @@ extension SiteTodoEditSheet {
         }
     }
 
-    func persistDraft() {
+    func persistDraft(background: Bool = false) {
         guard draftLoaded, !draftCompleted, !isSaving, pendingRestoration == nil else { return }
-        if !hasSavedDraft, todo != nil,
-           BusinessDraftStore.fingerprint(draft.record) == draft.baseRecord,
-           draft.beforePhotoID == nil, draft.afterPhotoID == nil { return }
-        do {
-            if let id = draft.beforePhotoID, let beforePhotoData { try draftStore.savePhoto(beforePhotoData, id: id, key: draftKey) }
-            if let id = draft.afterPhotoID, let afterPhotoData { try draftStore.savePhoto(afterPhotoData, id: id, key: draftKey) }
-            try draftStore.save(draft, key: draftKey)
-            hasSavedDraft = true
-            draftError = nil
-        } catch { draftError = String(format: AppLocalization.string("草稿保存失败，请保留此页面并重试：%@"), error.localizedDescription) }
+        if draft.matchesBaseline(editing: todo != nil) {
+            do {
+                if hasSavedDraft || draftStore.hasDraft(draftKey) { try draftStore.discardTodo(key: draftKey, in: store) }
+                hasSavedDraft = false
+                draftError = nil
+            } catch { draftError = error.localizedDescription }
+            return
+        }
+        var photos: [(UUID, Data)] = []
+        if let id = draft.beforePhotoID, let beforePhotoData { photos.append((id, beforePhotoData)) }
+        if let id = draft.afterPhotoID, let afterPhotoData { photos.append((id, afterPhotoData)) }
+        let key = draftKey
+        if background { hasSavedDraft = true }
+        draftStore.persist(draft, key: key, photos: photos, background: background) { message in
+            guard key == draftKey else { return }
+            if message == nil { hasSavedDraft = true }
+            draftError = message
+        }
     }
 
     func saveDraft() {
-        guard draftLoaded, !isSaving, !isImportingPhoto, pendingRestoration == nil, !incomingAfterPhotoPending, !hasIncomingProjectMismatch else { return }
+        guard draftLoaded, !draftCompleted, !isSaving, !dictation.isBusy, !isImportingPhoto,
+              pendingRestoration == nil, !incomingAfterPhotoPending, !hasIncomingProjectMismatch else { return }
         persistDraft()
         guard draftError == nil else { return }
         isSaving = true
@@ -139,7 +171,7 @@ extension SiteTodoEditSheet {
     var draftStatusSection: some View {
         Section {
             if let draftError {
-                Text(draftError).foregroundStyle(.red)
+                Text(draftError).foregroundStyle(Color.appRisk)
                 if !draftLoaded {
                     Button(AppLocalization.string("重试"), action: loadDraft)
                 }
@@ -148,8 +180,11 @@ extension SiteTodoEditSheet {
             }
             if isSaving || isImportingPhoto { ProgressView(AppLocalization.string("正在保存，请稍候…")) }
             if let pendingRestoration {
+                if todo == nil, pendingRestoration.record.projectId != draftScopeID {
+                    Text(AppLocalization.string("草稿归属与本次所选工程不同，请核对后再恢复。")).foregroundStyle(Color.appWarning)
+                }
                 if pendingRestoration.baseRecord != todo.flatMap({ BusinessDraftStore.fingerprint($0) }) {
-                    Text(AppLocalization.string("原记录在草稿保存后已有变化，恢复后请逐项核对。")).foregroundStyle(.orange)
+                    Text(AppLocalization.string("原记录在草稿保存后已有变化，恢复后请逐项核对。")).foregroundStyle(Color.appWarning)
                 }
                 Text(AppLocalization.string("恢复草稿只会填入表单；请核对当前记录后再保存。"))
                 Button(AppLocalization.string("恢复草稿")) {
@@ -173,5 +208,13 @@ extension SiteTodoEditSheet {
             Button(AppLocalization.string("丢弃草稿"), role: .destructive) { showDiscardDraft = true }
                 .accessibilityIdentifier("todo-discard-draft")
         }
+    }
+}
+
+extension SiteTodoFormDraft {
+    func matchesBaseline(editing: Bool) -> Bool {
+        guard editing else { return !hasEntryContent }
+        guard let baseRecord, beforePhotoID == nil, afterPhotoID == nil else { return false }
+        return BusinessDraftStore.fingerprint(record) == baseRecord
     }
 }

@@ -3,9 +3,11 @@ import Foundation
 /// Shared export/streaming-import contract, independent of single-attachment imports.
 struct BackupArchiveLimits: Sendable {
     let maximumEntryBytes: UInt64
-    let maximumTotalBytes: UInt64
+    var maximumTotalBytes: UInt64
     let maximumEntryCount: Int
     var maximumMetadataBytes: UInt64 = 128 * 1024 * 1024
+    var maximumIndexPathBytes = 16 * 1024 * 1024
+    static let maximumSourceBytes = 33 * 1024 * 1024 * 1024
 
     static let backup = BackupArchiveLimits(
         maximumEntryBytes: 1024 * 1024 * 1024,
@@ -21,7 +23,7 @@ struct BackupArchiveLimits: Sendable {
 
     func validate(path: String, size: UInt64, entryCount: Int, total: inout UInt64) throws {
         guard entryCount <= maximumEntryCount else {
-            throw SimpleZipArchiveReader.ZipReadError.limitExceeded("文件数量过多")
+            throw SimpleZipArchiveReader.ZipReadError.limitExceeded(AppLocalization.string("文件数量过多"))
         }
         let entryLimit: UInt64
         switch path {
@@ -37,7 +39,7 @@ struct BackupArchiveLimits: Sendable {
         }
         let (newTotal, overflow) = total.addingReportingOverflow(size)
         guard !overflow, newTotal <= maximumTotalBytes else {
-            throw SimpleZipArchiveReader.ZipReadError.limitExceeded("解压后总大小过大")
+            throw SimpleZipArchiveReader.ZipReadError.limitExceeded(AppLocalization.string("解压后总大小过大"))
         }
         total = newTotal
     }

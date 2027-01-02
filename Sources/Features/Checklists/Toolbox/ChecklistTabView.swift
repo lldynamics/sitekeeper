@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+@MainActor @Observable
+final class ToolboxBrowsingState {
+    var query = ""
+    var destination: ToolboxDestination?
+}
+
 // MARK: - 工具箱主页
 
 struct ChecklistTabView: View {
@@ -9,20 +15,18 @@ struct ChecklistTabView: View {
     let embedsNavigationStack: Bool
     @AppStorage(UserPreferenceKeys.checklistQuickToolOrder) private var quickToolOrderRaw = ""
     @AppStorage(UserPreferenceKeys.checklistQuickToolCustomized) private var quickToolCustomized = false
-    @State private var showQuickToolEditor = false
-    @State private var mobileSelectedItem: ToolboxItem?
+    @State var showQuickToolEditor = false
+    @State private var browsing: ToolboxBrowsingState
+    @AppStorage(UserPreferenceKeys.recentQuickTools) private var recentRaw = ""
     @State private var phoneSelectedItem: ToolboxItem?
     @State private var phoneToolPath = NavigationPath()
     @State private var phoneShowsDetail = false
     @State private var phoneDetailExpanded = false
     @ScaledMetric(relativeTo: .body) private var expandedPhoneMinimumWidth: CGFloat = 820
 
-    init(embedsNavigationStack: Bool = true) {
+    init(embedsNavigationStack: Bool = true, browsing: ToolboxBrowsingState? = nil) {
         self.embedsNavigationStack = embedsNavigationStack
-    }
-
-    private var usesPadIconLayout: Bool {
-        horizontalSizeClass == .regular
+        _browsing = State(initialValue: browsing ?? ToolboxBrowsingState())
     }
 
     private var practicalTools: [QuickToolEntry] {
@@ -62,15 +66,15 @@ struct ChecklistTabView: View {
         }
     }
 
-    private var quickToolItems: [ToolboxItem] {
+    var quickToolItems: [ToolboxItem] {
         orderedVisibleTools.map(toolboxItem(from:))
     }
 
-    private var practicalUnselectedTools: [QuickToolEntry] {
+    var practicalUnselectedTools: [QuickToolEntry] {
         practicalTools.filter { !selectedQuickToolIDSet.contains($0.id) }
     }
 
-    private var toolboxSections: [ToolboxSection] {
+    var toolboxSections: [ToolboxSection] {
         var sections: [ToolboxSection] = []
         if !practicalUnselectedTools.isEmpty {
             sections.append(
@@ -93,15 +97,19 @@ struct ChecklistTabView: View {
         } else if embedsNavigationStack {
             NavigationStack {
                 checklistSurface
+                    .navigationDestination(item: $browsing.destination, destination: destinationView(for:))
             }
         } else {
             checklistSurface
+                .navigationDestination(for: ToolboxDestination.self, destination: destinationView(for:))
         }
     }
 
     private var checklistSurface: some View {
         Group {
-            if usesPadIconLayout {
+            if !ToolSearch.normalized(browsing.query).isEmpty {
+                searchResults { browsing.destination = $0.destination }
+            } else if horizontalSizeClass == .regular {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         VStack(alignment: .leading, spacing: 10) {
@@ -118,7 +126,7 @@ struct ChecklistTabView: View {
                             }
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 12)], spacing: 12) {
                                 ForEach(orderedVisibleTools) { tool in
-                                    Button { mobileSelectedItem = toolboxItem(from: tool) } label: {
+                                    Button { browsing.destination = tool.destination } label: {
                                         ToolboxIconCard(
                                             icon: tool.icon,
                                             title: tool.title,
@@ -126,7 +134,7 @@ struct ChecklistTabView: View {
                                             color: tool.color
                                         )
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.appCard)
                                 }
                             }
                         }
@@ -135,7 +143,7 @@ struct ChecklistTabView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(Color.appSuccess)
-                                Text(AppLocalization.string("已添加全部工具，长按拖拽可排序"))
+                                Text(AppLocalization.string("toolbox.all_added_customize_hint"))
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -148,7 +156,7 @@ struct ChecklistTabView: View {
                                     .font(.headline)
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 12)], spacing: 12) {
                                     ForEach(section.items) { item in
-                                        Button { mobileSelectedItem = item } label: {
+                                        Button { browsing.destination = item.destination } label: {
                                             ToolboxIconCard(
                                                 icon: item.icon,
                                                 title: item.title,
@@ -156,7 +164,7 @@ struct ChecklistTabView: View {
                                                 color: item.color
                                             )
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.appCard)
                                     }
                                 }
                             }
@@ -165,14 +173,14 @@ struct ChecklistTabView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
+                .background(Color.appCanvasBackground)
             } else {
-                mobileToolList { mobileSelectedItem = $0 }
+                mobileToolList { browsing.destination = $0.destination }
             }
         }
         .navigationTitle(AppLocalization.string("工程工具箱"))
-        .navigationDestination(item: $mobileSelectedItem) { item in
-            destinationView(for: item.destination)
-        }
+        .searchable(text: $browsing.query, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: AppLocalization.string("搜索工具、关键词或拼音"))
         .sheet(isPresented: $showQuickToolEditor) {
             quickToolEditor
         }
@@ -190,7 +198,9 @@ struct ChecklistTabView: View {
             }
         )
     }
+}
 
+extension ChecklistTabView {
     // Keep both navigation owners mounted while the available width changes.
     // Expanding the selected tool changes frames, never its view identity or navigation path.
     private var phoneToolboxWorkspace: some View {
@@ -212,11 +222,24 @@ struct ChecklistTabView: View {
 
             HStack(spacing: spacing) {
                 NavigationStack {
-                    mobileToolList(
-                        highlightedItemID: phoneSelectedItem?.id,
-                        fillsExpandedPane: isWide,
-                        onSelect: selectPhoneTool
-                    )
+                    Group {
+                        if ToolSearch.normalized(browsing.query).isEmpty {
+                            mobileToolList(highlightedItemID: phoneSelectedItem?.id,
+                                           fillsExpandedPane: isWide, onSelect: selectPhoneTool)
+                        } else {
+                            searchResults(onSelect: selectPhoneTool)
+                        }
+                    }
+                        .phoneTabRoot(.checklist) { [detail = $phoneShowsDetail, path = $phoneToolPath,
+                                                    expanded = $phoneDetailExpanded] in
+                            guard detail.wrappedValue else { return false }
+                            detail.wrappedValue = false
+                            expanded.wrappedValue = false
+                            path.wrappedValue = NavigationPath()
+                            return true
+                        }
+                        .searchable(text: $browsing.query, placement: .navigationBarDrawer(displayMode: .always),
+                                    prompt: AppLocalization.string("搜索工具、关键词或拼音"))
                         .navigationTitle(AppLocalization.string("工程工具箱"))
                         .navigationBarTitleDisplayMode(isWide ? .inline : .automatic)
                         .toolbarBackground(
@@ -315,6 +338,34 @@ struct ChecklistTabView: View {
         )
     }
 
+    private func searchResults(onSelect: @escaping (ToolboxItem) -> Void) -> some View {
+        let calculators = ToolSearch.calculators(browsing.query).map { tool in
+            ToolboxItem(id: "calc-" + tool.id, icon: tool.icon, title: tool.localizedTitle,
+                        desc: tool.localizedDescription, color: .appPrimaryAction, destination: .calculator(tool.destination))
+        }
+        let entries = practicalTools.filter { ToolSearch.matches($0, query: browsing.query) }.map(toolboxItem(from:))
+        return List {
+            if calculators.isEmpty && entries.isEmpty {
+                ContentUnavailableView(AppLocalization.string("没有匹配工具"), systemImage: "magnifyingglass")
+            }
+            ForEach(calculators + entries) { item in
+                Button {
+                    AppKeyboard.dismiss()
+                    if case .calculator(let tool) = item.destination {
+                        recentRaw = ToolSearch.recent(recentRaw, adding: tool.title)
+                    }
+                    onSelect(item)
+                } label: {
+                    ToolRow(icon: item.icon, title: item.title, desc: item.desc, color: item.color, showsChevron: true)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tool-search-" + item.id)
+            }
+        }
+    }
+
     private func selectPhoneTool(_ item: ToolboxItem) {
         if phoneSelectedItem?.id != item.id {
             phoneToolPath = NavigationPath()
@@ -322,115 +373,9 @@ struct ChecklistTabView: View {
         phoneSelectedItem = item
         phoneShowsDetail = true
     }
+}
 
-    private func mobileToolList(
-        highlightedItemID: String? = nil,
-        fillsExpandedPane: Bool = false,
-        onSelect: @escaping (ToolboxItem) -> Void
-    ) -> some View {
-        List {
-            Section {
-                if fillsExpandedPane {
-                    catalogSectionHeader(fillsExpandedPane: true) { quickToolsHeader }
-                }
-                ForEach(quickToolItems) { item in
-                    Button {
-                        onSelect(item)
-                    } label: {
-                        ToolRow(icon: item.icon, title: item.title, desc: item.desc, color: item.color, showsChevron: true)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: fillsExpandedPane ? .infinity : nil, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .listRowInsets(fillsExpandedPane ? EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12) : nil)
-                    .modifier(ToolboxCatalogRowBackgroundModifier(
-                        isSelected: highlightedItemID == item.id,
-                        fillsExpandedPane: fillsExpandedPane
-                    ))
-                    .accessibilityAddTraits(highlightedItemID == item.id ? .isSelected : [])
-                }
-            } header: {
-                if !fillsExpandedPane {
-                    catalogSectionHeader(fillsExpandedPane: false) { quickToolsHeader }
-                }
-            }
-            if practicalUnselectedTools.isEmpty {
-                Section {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Color.appSuccess)
-                        Text(AppLocalization.string("已添加全部工具，长按拖拽可排序"))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            ForEach(toolboxSections) { section in
-                Section {
-                    if fillsExpandedPane {
-                        catalogSectionHeader(fillsExpandedPane: true) { Text(section.title) }
-                    }
-                    ForEach(section.items) { item in
-                        Button {
-                            onSelect(item)
-                        } label: {
-                            ToolRow(icon: item.icon, title: item.title, desc: item.desc, color: item.color, showsChevron: true)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-                        .frame(maxWidth: fillsExpandedPane ? .infinity : nil, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .listRowInsets(fillsExpandedPane ? EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12) : nil)
-                        .modifier(ToolboxCatalogRowBackgroundModifier(
-                            isSelected: highlightedItemID == item.id,
-                            fillsExpandedPane: fillsExpandedPane
-                        ))
-                        .accessibilityAddTraits(highlightedItemID == item.id ? .isSelected : [])
-                    }
-                } header: {
-                    if !fillsExpandedPane {
-                        catalogSectionHeader(fillsExpandedPane: false) { Text(section.title) }
-                    }
-                }
-            }
-        }
-        .modifier(ToolboxCatalogListStyleModifier(isExpanded: fillsExpandedPane))
-        .frame(maxWidth: fillsExpandedPane ? .infinity : nil, maxHeight: fillsExpandedPane ? .infinity : nil)
-        // The outer workspace already stays within the screen's safe area. Its catalogue
-        // is an interior pane, so it must not reserve the screen's trailing navigation rail again.
-        .ignoresSafeArea(.container, edges: fillsExpandedPane ? .horizontal : [])
-        .modifier(ExpandedPhoneSidebarScrollModifier(isExpanded: fillsExpandedPane))
-    }
-
-    private var quickToolsHeader: some View {
-        HStack {
-            Text(AppLocalization.string("快捷工具"))
-            Spacer()
-            Button {
-                showQuickToolEditor = true
-            } label: {
-                Label(AppLocalization.string("自定义"), systemImage: "slider.horizontal.3")
-                    .font(.caption)
-                    .foregroundStyle(Color.appPrimaryAction)
-            }
-        }
-    }
-
-    private func catalogSectionHeader<Content: View>(
-        fillsExpandedPane: Bool,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        content()
-            .font(fillsExpandedPane ? .subheadline : nil)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: fillsExpandedPane ? .infinity : nil, alignment: .leading)
-            .listRowInsets(fillsExpandedPane ? EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12) : nil)
-            .listRowBackground(fillsExpandedPane ? Color(.secondarySystemGroupedBackground) : nil)
-            .listRowSeparator(fillsExpandedPane ? .hidden : .automatic)
-            .accessibilityAddTraits(.isHeader)
-    }
-
+extension ChecklistTabView {
     private func sanitizeStoredQuickToolOrder() {
         guard !quickToolOrderRaw.isEmpty else { return }
 
@@ -471,6 +416,8 @@ struct ChecklistTabView: View {
             ProjectFileBrowserView()
         case .calculators:
             QuickToolCategoryListView()
+        case .calculator(let tool):
+            tool.destination
         case .quotation:
             QuotationView()
         case .labor:
@@ -482,81 +429,5 @@ struct ChecklistTabView: View {
         case .drawingLibrary:
             DrawingLibraryToolView()
         }
-    }
-}
-
-private struct ToolboxCatalogListStyleModifier: ViewModifier {
-    let isExpanded: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isExpanded {
-            // This is a bounded catalogue pane, not a full-screen grouped settings list.
-            // Its headers and rows share the same list viewport and explicit surface.
-            content.listStyle(.plain)
-        } else {
-            content
-        }
-    }
-}
-
-private struct ToolboxCatalogRowBackgroundModifier: ViewModifier {
-    let isSelected: Bool
-    let fillsExpandedPane: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if fillsExpandedPane {
-            content.listRowBackground(
-                Color(.secondarySystemGroupedBackground)
-                    .overlay(isSelected ? Color.appSuccess.opacity(0.12) : Color.clear)
-            )
-        } else {
-            content.listRowBackground(isSelected ? Color.appSuccess.opacity(0.12) : nil)
-        }
-    }
-}
-
-private struct ToolboxSection: Identifiable {
-    let title: String
-    let items: [ToolboxItem]
-
-    var id: String { title }
-}
-
-private struct ToolboxItem: Identifiable {
-    let id: String
-    let icon: String
-    let title: String
-    let desc: String
-    let color: Color
-    let destination: ToolboxDestination
-
-    init(icon: String, title: String, desc: String, color: Color, destination: ToolboxDestination) {
-        self.id = title
-        self.icon = icon
-        self.title = title
-        self.desc = desc
-        self.color = color
-        self.destination = destination
-    }
-
-    init(id: String, icon: String, title: String, desc: String, color: Color, destination: ToolboxDestination) {
-        self.id = id
-        self.icon = icon
-        self.title = title
-        self.desc = desc
-        self.color = color
-        self.destination = destination
-    }
-}
-
-extension ToolboxItem: Hashable {
-    static func == (lhs: ToolboxItem, rhs: ToolboxItem) -> Bool {
-        lhs.id == rhs.id
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(id)
     }
 }

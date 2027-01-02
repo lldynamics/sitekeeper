@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProjectOverviewView<LogRowContent: View>: View {
+    @AppStorage(UserPreferenceKeys.privacyMaskAmountsEnabled) private var privacyMaskAmountsEnabled = false
     let project: Project
     let businessSummary: ProjectBusinessSummary
     let paidAmount: MoneyValue
@@ -8,7 +9,6 @@ struct ProjectOverviewView<LogRowContent: View>: View {
     let materialCost: MoneyValue
     let laborCost: MoneyValue
     let estimatedProfit: MoneyValue
-    let laborHours: String
     let projectBookIncome: MoneyValue
     let projectBookExpense: MoneyValue
     let logDayCount: Int
@@ -34,7 +34,11 @@ struct ProjectOverviewView<LogRowContent: View>: View {
     let onOpenAssets: () -> Void
     let onOpenLogs: () -> Void
     let onOpenTodos: () -> Void
-    let onOpenTimeline: () -> Void
+    let onOpenFieldWorkflow: () -> Void
+    let onOpenDeliveryGuide: () -> Void
+    let onAddFinancialRecord: () -> Void
+    let onAddLabor: () -> Void
+    let onCapturePhoto: () -> Void
     let onAddLog: () -> Void
     let onEditProgress: (ProgressTask) -> Void
     let onOpenTimelineItem: (ProjectTimelineItem) -> Void
@@ -57,42 +61,82 @@ struct ProjectOverviewView<LogRowContent: View>: View {
                     )
                 }
             }
+
+            if !recentItems.isEmpty {
+                Section(AppLocalization.string("project.overview.recentActivity")) {
+                    ForEach(recentItems.prefix(3)) { item in
+                        Button {
+                            onOpenTimelineItem(item)
+                        } label: {
+                            HStack(spacing: AppSpacing.normal) {
+                                Image(systemName: item.systemImage)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(item.tint)
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if !item.subtitle.isEmpty {
+                                        Text(item.subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: AppSpacing.tight)
+                                Text(Formatters.displayRelativeOrShortDate(item.date))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .frame(minHeight: 40)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
         }
     }
 
     private var compactEntries: [ProjectDetailEntryShortcut] {
         [
             .init(
-                title: AppLocalization.string("现场"),
-                subtitle: siteShortcutSubtitle,
-                systemImage: "checklist.checked",
-                tint: .appSuccess,
-                statusColor: siteShortcutColor,
-                action: onOpenRecords
+                title: AppLocalization.string("汇报对账"),
+                subtitle: AppLocalization.string("日报 / 周报 / 对账"),
+                systemImage: "doc.text.magnifyingglass",
+                tint: .appPrimaryAction,
+                statusColor: .secondary,
+                action: onOpenFieldWorkflow
             ),
             .init(
-                title: AppLocalization.string("资料"),
+                title: AppLocalization.string("交付检查"),
                 subtitle: assetShortcutSubtitle,
-                systemImage: "folder.fill",
+                systemImage: "checklist.checked",
                 tint: .appDoc,
                 statusColor: assetShortcutColor,
-                action: onOpenAssets
+                action: onOpenDeliveryGuide
             ),
             .init(
-                title: AppLocalization.string("成本"),
+                title: AppLocalization.string("快捷记一笔"),
                 subtitle: financeShortcutSubtitle,
                 systemImage: "yensign.circle.fill",
                 tint: .appFinance,
                 statusColor: financeShortcutColor,
-                action: onOpenFinance
+                action: onAddFinancialRecord
             ),
             .init(
-                title: AppLocalization.string("时间线"),
-                subtitle: timelineShortcutSubtitle,
-                systemImage: "clock.arrow.circlepath",
-                tint: .appPrimaryAction,
-                statusColor: .secondary,
-                action: onOpenTimeline
+                title: AppLocalization.string("写日志"),
+                subtitle: siteShortcutSubtitle,
+                systemImage: "book.pages.fill",
+                tint: .appSuccess,
+                statusColor: siteShortcutColor,
+                action: onAddLog
             )
         ]
     }
@@ -136,7 +180,8 @@ struct ProjectOverviewView<LogRowContent: View>: View {
             return AppLocalization.string("business_scope_receipts_review")
         }
         if unpaidAmount > 0 {
-            return ReportBuilder.money(unpaidAmount)
+            return String(format: AppLocalization.string("entry.unpaid"),
+                          AppPrivacyMask.money(ReportBuilder.money(unpaidAmount), masked: privacyMaskAmountsEnabled))
         }
         if missingReceiptCount > 0 {
             return String(format: AppLocalization.string("%lld 笔缺票"), Int64(missingReceiptCount))
@@ -151,16 +196,6 @@ struct ProjectOverviewView<LogRowContent: View>: View {
         return .secondary
     }
 
-    private var timelineShortcutSubtitle: String {
-        if !recentItems.isEmpty {
-            return countValue(recentItems.count, unit: AppLocalization.string("条"))
-        }
-        if contactCount > 0 {
-            return countValue(contactCount, unit: AppLocalization.string("人"))
-        }
-        return AppLocalization.string("暂无动态")
-    }
-
     private var nextStepSuggestions: [ProjectNextStepSuggestion] {
         var suggestions: [ProjectNextStepSuggestion] = []
         if !hasTodayLog {
@@ -172,7 +207,7 @@ struct ProjectOverviewView<LogRowContent: View>: View {
         if !unpaidAmount.isValid {
             suggestions.append(.init(title: AppLocalization.string("business_scope_receipts_review"), subtitle: AppLocalization.string("business_scope_receipts_review_detail"), systemImage: "yensign.circle.fill", tint: .appWarning, action: .finance))
         } else if unpaidAmount > 0 {
-            suggestions.append(.init(title: AppLocalization.string("跟进未收款"), subtitle: ReportBuilder.money(unpaidAmount), systemImage: "yensign.circle.fill", tint: .appFinance, action: .finance))
+            suggestions.append(.init(title: AppLocalization.string("跟进未收款"), subtitle: AppPrivacyMask.money(ReportBuilder.money(unpaidAmount), masked: privacyMaskAmountsEnabled), systemImage: "yensign.circle.fill", tint: .appFinance, action: .finance))
         }
         if missingReceiptCount > 0 {
             suggestions.append(.init(title: AppLocalization.string("补齐票据资料"), subtitle: String(format: AppLocalization.string("%lld 笔账目缺票"), Int64(missingReceiptCount)), systemImage: "doc.badge.plus", tint: .appDoc, action: .assets))

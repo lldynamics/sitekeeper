@@ -4,8 +4,97 @@ import Testing
 
 @MainActor
 struct DashboardBusinessSearchTests {
+    @Test func boundedResultsMatchFullRankingIncludingLateExactMatchesAndTies() {
+        let a = Project(name: "East", location: "")
+        let b = Project(name: "West", location: "")
+        let day = BusinessDateValue(legacyText: "2026-10-12")
+        var logs: [DailyLog] = []
+        var records: [ProjectFinancialRecord] = []
+        var todos: [SiteTodo] = []
+        var notes: [QuickNote] = []
+        for index in (0..<160).reversed() {
+            let project = index.isMultiple(of: 2) ? a.id : b.id
+            let label = "施工 \(index % 19)"
+            logs.append(DailyLog(date: day, weather: "晴", content: label, workers: 1, projectId: project))
+            records.append(ProjectFinancialRecord(projectId: project, amount: 12, counterparty: label))
+            todos.append(SiteTodo(title: label, projectId: project))
+            notes.append(QuickNote(title: label, content: "验收", projectId: project))
+        }
+        let exact = DailyLog(date: day, weather: "晴", content: "  施工\n", workers: 1, projectId: a.id)
+        logs.append(exact)
+        typealias Category = RealtimeSearchSuggestion.Category
+        let groups: [Set<Category>] = [[.log], [.financial], [.todo], [.note], [.log, .financial, .todo, .note]]
+        for categories in groups {
+            func find(_ limit: Int) -> [RealtimeSearchSuggestion] {
+                RealtimeSearchSuggestionBuilder.suggestions(
+                    keyword: "施工", categories: categories, projects: [a, b], logs: logs, todos: todos,
+                    notes: notes, financialRecords: records, projectID: a.id, limit: limit
+                )
+            }
+            let all = find(1000)
+            #expect(all.count == 80 * categories.count + (categories.contains(.log) ? 1 : 0))
+            if categories.contains(.log) {
+                #expect(all.first?.entityId == exact.id)
+                #expect(all.first?.score == 308)
+            }
+            for limit in [1, 10, 64, 65] {
+                #expect(find(limit) == Array(all.prefix(limit)))
+            }
+        }
+    }
+
+    @Test func repeatedFieldsPreserveExactPrefixSubstringAndMultiTermScoring() {
+        for query in ["abc", "施工", "abc 施工", "abc abc", "不存在"] {
+            var matcher = RealtimeSearchSuggestionBuilder.RecordMatcher(query)
+            for value in ["", "\n ABC\u{3000}", "AbcD", "xABC", "施工记录", "abc 施工", "未匹配", "ABC"] {
+                let fields = ["", value, "验收施工", "2026-10-28"]
+                let expected = RealtimeSearchSuggestionBuilder.matchScore(query: query, fields: fields)
+                #expect(matcher.score(fields) == expected)
+                #expect(matcher.score(Array(fields.reversed())) == expected)
+            }
+        }
+    }
+
     private func quote(projectID: UUID?, id: UUID = UUID(), name: String = "Search copper quote") -> QuoteItem {
         QuoteItem(id: id, name: name, unitPrice: NumericInputSupport.money("12"), quantity: NumericInputSupport.quantity("2"), unit: "m", notes: "Search notes", taxRate: .zero, discountRate: .zero, versionName: "V3", projectId: projectID)
+    }
+
+    @Test func quoteEditIsSearchableImmediatelyAfterRestartAndFailureDoesNotOverwriteNewerEdit() async throws {
+        enum Failure: Error { case injected }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DataStore(storageDirectory: directory)
+        await store.awaitInitialLoad()
+        let original = quote(projectID: nil, name: "SharedSearch")
+        let edited = quote(projectID: nil, id: original.id, name: "SharedSearch Revised")
+        do {
+            try await store.commitQuoteForm(original, editing: false) { throw Failure.injected }
+            Issue.record("Expected failed insertion")
+        } catch Failure.injected {}
+        #expect(store.quoteItems.isEmpty)
+        try await store.commitQuoteForm(original, editing: false)
+        do {
+            try await store.commitQuoteForm(edited, editing: true) { throw Failure.injected }
+            Issue.record("Expected failed update")
+        } catch Failure.injected {}
+        #expect(store.quoteItems.map(\.name) == [original.name])
+        try await store.commitQuoteForm(edited, editing: true)
+        let reopened = DataStore(storageDirectory: directory)
+        await reopened.awaitInitialLoad()
+        let rows = RealtimeSearchSuggestionBuilder.suggestions(keyword: "Revised", quotes: reopened.quoteItems)
+        #expect(rows.map(\.entityId) == [original.id])
+        #expect(rows.map(\.title) == [edited.name])
+        let newer = quote(projectID: nil, id: original.id, name: "Latest")
+        do {
+            try await reopened.commitQuoteForm(original, editing: true) {
+                #expect(reopened.updateQuoteItem(newer))
+                throw Failure.injected
+            }
+            Issue.record("Expected failed concurrent update")
+        } catch Failure.injected {}
+        #expect(reopened.quoteItems.map(\.name) == [newer.name])
+        try await reopened.flushSaveOrThrow()
     }
 
     @Test func findsQuoteNameInvoiceNumberDrawingNumberAndDocumentArchiveNumber() {
@@ -69,5 +158,30 @@ struct DashboardBusinessSearchTests {
         ProjectDetailFocusedItemApplier.apply(item, setFinancialRecord: { _ in Issue.record("Wrong editor") }, setDocument: { _ in Issue.record("Wrong editor") }, setContact: { _ in Issue.record("Wrong editor") }, setDrawing: { selected = $0.id })
         #expect(selected == drawing.id)
         #expect(ProjectDetailFocusRouter.resolve(focus: .drawing(UUID()), financialRecords: [], documents: [], contacts: [], drawings: [drawing]) == nil)
+    }
+
+    @Test func searchSupportsPinyinInitialsFullPinyinAndMultiTermQueries() {
+        let project = Project(name: "万科中心机电改造", location: "上海浦东", status: .active)
+        let material = MaterialPriceEntry(name: "镀锌线管", specification: "DN20", brand: "联塑", unit: "根", referencePrice: NumericInputSupport.money("18"))
+        let contact = ProjectContact(projectId: project.id, name: "张建国", role: .customer, company: "万科地产", phone: "13800001111")
+
+        #expect(RealtimeSearchSuggestionBuilder.suggestions(keyword: "wkzx", projects: [project]).map(\.entityId) == [project.id])
+        #expect(RealtimeSearchSuggestionBuilder.suggestions(keyword: "wanke", projects: [project]).map(\.entityId) == [project.id])
+        #expect(RealtimeSearchSuggestionBuilder.suggestions(keyword: "dxxg", materials: [material]).map(\.entityId) == [material.id])
+        #expect(RealtimeSearchSuggestionBuilder.suggestions(keyword: "zjg", projects: [project], contacts: [contact]).map(\.entityId) == [contact.id])
+        #expect(RealtimeSearchSuggestionBuilder.suggestions(keyword: "万科 浦东", projects: [project]).map(\.entityId) == [project.id])
+        #expect(RealtimeSearchSuggestionBuilder.suggestions(keyword: "wk dn20", projects: [project], materials: [material]).isEmpty)
+        #expect(RealtimeSearchSuggestionBuilder.suggestions(keyword: "dxxg dn20", materials: [material]).map(\.entityId) == [material.id])
+    }
+
+    @Test func calendarDayASCIIParserMatchesGregorianLeapRules() {
+        #expect(CalendarDay("2024-02-29") == CalendarDay(year: 2024, month: 2, day: 29))
+        #expect(CalendarDay("2000/2/29") == CalendarDay(year: 2000, month: 2, day: 29))
+        #expect(CalendarDay("2023-02-29") == nil)
+        #expect(CalendarDay("1900-02-29") == nil)
+        #expect(CalendarDay("2026-13-01") == nil)
+        #expect(CalendarDay("2026-04-31") == nil)
+        #expect(CalendarDay("2026-01-05 12:00") == nil)
+        #expect(CalendarDay(" 2026-01-05") == nil)
     }
 }

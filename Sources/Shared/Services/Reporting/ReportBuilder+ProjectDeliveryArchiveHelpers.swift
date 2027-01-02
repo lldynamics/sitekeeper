@@ -11,23 +11,23 @@ extension ReportBuilder {
         todos: [SiteTodo],
         quickNotes: [QuickNote]
     ) -> String {
-        let logExpectation = projectDeliveryLogExpectation(project: project, logs: logs)
+        let zone = TimeZone.current
+        let logExpectation = ProjectDeliveryLogCoverage.calculate(
+            project: project, logs: logs, today: CalendarDay(date: Date(), timeZone: zone), timeZone: zone, sampleLimit: 20
+        )
         let drawingsWithoutCurrent = projectPackageDrawingGroupsWithoutCurrentVersion(drawings)
         let currentDrawings = currentProjectPackageDrawings(drawings)
         let missingDrawingOriginalEntries = projectPackageMissingDrawingEntries(drawings)
         let openDrawingIssues = projectPackageOpenDrawingIssueRows(drawings: drawings, todos: todos)
-        let missingReceipts = projectPackageMissingReceiptRecords(
-            financialRecords: financialRecords,
+        let missingReceipts = ProjectFinancialMetrics.missingReceiptRecords(
+            financialRecords,
             documents: documents
         )
         let documentChecklist = DocumentArchiveChecklistSnapshot(
             documents: documents,
             requiredCategories: project.requiredDocumentCategories
         )
-        let unsettledRecords = financialRecords.filter { record in
-            record.normalizedStatus == .active
-                && !record.dueDate.isEmpty
-        }
+        let unsettledRecords = financialRecords.filter(\.isUnsettledFinancial)
         let unsettledAmount = unsettledRecords
             .reduce(MoneyValue.zero) { $0 + $1.amount }
         let deliveryHealth = projectDeliveryHealthReport(
@@ -36,11 +36,10 @@ extension ReportBuilder {
             drawings: drawings,
             todos: todos,
             logs: logs,
-            quickNotes: quickNotes
+            quickNotes: quickNotes, acceptanceRecords: project.acceptanceRecords
         )
         let advisoryWarningCount = [
-            !logExpectation.missingDates.isEmpty,
-            !drawingsWithoutCurrent.isEmpty,
+            logExpectation.missingCount > 0,
             !openDrawingIssues.isEmpty,
             contacts.isEmpty,
             !unsettledRecords.isEmpty,
@@ -90,18 +89,21 @@ extension ReportBuilder {
     }
 
     private static func projectDeliveryLogCoverageLines(
-        logExpectation: (expectedCount: Int, missingDates: [String]),
+        logExpectation: ProjectDeliveryLogCoverage,
         logs: [DailyLog]
     ) -> [String] {
         var lines: [String] = []
         if logExpectation.expectedCount > 0 {
             lines.append(locFormat("   - 应覆盖施工日: %lld 天", Int64(logExpectation.expectedCount)))
-            if logExpectation.missingDates.isEmpty {
+            if logExpectation.missingCount == 0 {
                 lines.append(loc("   - 结果: 已覆盖"))
             } else {
-                lines.append(locFormat("   - 结果: 缺 %lld 天", Int64(logExpectation.missingDates.count)))
-                lines.append(locFormat("   - 缺失日期: %@", logExpectation.missingDates.prefix(20).joined(separator: loc("、"))))
+                lines.append(locFormat("   - 结果: 缺 %lld 天", Int64(logExpectation.missingCount)))
+                lines.append(locFormat("   - 缺失日期: %@", logExpectation.samples.joined(separator: loc("、"))))
             }
+        } else if logExpectation.isBeforeStart {
+            lines.append(locFormat("   - 应覆盖施工日: %lld 天", Int64(0)))
+            lines.append("   - " + loc("开工前"))
         } else if logs.isEmpty {
             lines.append(loc("   - 结果: 未设置开工日期，且未记录施工日志"))
         } else {
@@ -146,7 +148,7 @@ extension ReportBuilder {
         var lines: [String] = [
             "",
             loc("3. 缺票检查"),
-            locFormat("   - 需票据账目: %lld 笔", Int64(financialRecords.filter(\.requiresAttachment).count)),
+            locFormat("   - 需票据账目: %lld 笔", Int64(financialRecords.filter { $0.countsInBusinessMetrics && $0.requiresAttachment }.count)),
             missingReceipts.isEmpty ? loc("   - 结果: 全部已关联票据/资料") : locFormat("   - 结果: 还有 %lld 笔缺票", Int64(missingReceipts.count))
         ]
 
@@ -209,11 +211,11 @@ extension ReportBuilder {
         drawings: [ProjectDrawing],
         todos: [SiteTodo],
         logs: [DailyLog],
-        quickNotes: [QuickNote]
+        quickNotes: [QuickNote], acceptanceRecords: [ProjectAcceptanceRecord] = []
     ) -> ProjectDeliveryPackageHealthReport {
         ProjectDeliveryPackageHealthReport(
-            missingReceiptCount: projectPackageMissingReceiptRecords(
-                financialRecords: financialRecords,
+            missingReceiptCount: ProjectFinancialMetrics.missingReceiptRecords(
+                financialRecords,
                 documents: documents
             ).count,
             drawingCount: drawings.count,
@@ -224,39 +226,44 @@ extension ReportBuilder {
                 drawings: drawings,
                 logs: logs,
                 quickNotes: quickNotes,
-                todos: todos
+                todos: todos, acceptanceRecords: acceptanceRecords
             ),
             drawingGroupsWithoutCurrent: projectPackageDrawingGroupsWithoutCurrentVersion(drawings)
         )
     }
+}
 
-    private static func projectDeliveryLogExpectation(project: Project, logs: [DailyLog]) -> (expectedCount: Int, missingDates: [String]) {
-        guard let start = Formatters.date.date(from: project.startDate) else {
-            return (0, [])
+struct ProjectDeliveryLogCoverage {
+    let expectedCount: Int
+    let missingCount: Int
+    let samples: [String]
+    let isBeforeStart: Bool
+
+    static func calculate(
+        project: Project, logs: [DailyLog], today: CalendarDay, timeZone: TimeZone, sampleLimit: Int = 5
+    ) -> Self {
+        guard let start = project.startDate.calendarDay(in: timeZone) else {
+            return Self(expectedCount: 0, missingCount: logs.isEmpty ? 1 : 0, samples: [], isBeforeStart: false)
         }
-
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        let configuredEnd = Formatters.date.date(from: project.expectedEndDate) ?? today
-        let effectiveEnd = min(calendar.startOfDay(for: configuredEnd), today)
-        var cursor = calendar.startOfDay(for: start)
-        guard cursor <= effectiveEnd else {
-            return (0, [])
+        let end = min(project.expectedEndDate.calendarDay(in: timeZone) ?? today, today)
+        guard start <= end, let first = start.date(in: .gmt), let last = end.date(in: .gmt) else {
+            return Self(expectedCount: 0, missingCount: 0, samples: [], isBeforeStart: start > today)
         }
-
-        let loggedDates = Set(logs.compactMap { normalizedReportDateKey($0.date) })
-        var expectedDates: [String] = []
-        while cursor <= effectiveEnd {
-            expectedDates.append(Formatters.date.string(from: cursor))
-            guard expectedDates.count < 370 else { break }
-            guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
+        // Business days are already normalized. Use a fixed zone to avoid DST gaps.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let count = (calendar.dateComponents([.day], from: first, to: last).day ?? 0) + 1
+        let logged = Set(logs.compactMap { $0.date.calendarDay(in: timeZone) }.filter { start <= $0 && $0 <= end })
+        let missing = max(0, count - logged.count)
+        var samples: [String] = []
+        var cursor = first
+        while samples.count < min(sampleLimit, missing), cursor <= last {
+            let day = CalendarDay(date: cursor, timeZone: .gmt)
+            if !logged.contains(day) { samples.append(day.storageText) }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: cursor), next > cursor else { break }
             cursor = next
         }
-        return (expectedDates.count, expectedDates.filter { !loggedDates.contains($0) })
-    }
-
-    private static func normalizedReportDateKey(_ value: BusinessDateValue) -> String? {
-        value.calendarDay()?.storageText
+        return Self(expectedCount: count, missingCount: missing, samples: samples, isBeforeStart: false)
     }
 }
 
@@ -268,6 +275,7 @@ struct ProjectPackageSourceReference {
     }
 
     let storage: Storage
+    let sourceID: UUID
     let fileName: String
     let archivePath: String
     let missingDescription: String
@@ -302,12 +310,32 @@ extension ReportBuilder {
         drawings: [ProjectDrawing],
         logs: [DailyLog],
         quickNotes: [QuickNote],
-        todos: [SiteTodo] = []
+        todos: [SiteTodo] = [], acceptanceRecords: [ProjectAcceptanceRecord] = []
     ) -> [ProjectPackageSourceReference] {
+        var usedPaths = Set<String>()
+        var nextSuffix: [String: Int] = [:]
+        func uniqueArchivePath(_ proposed: String) -> String {
+            if usedPaths.insert(proposed).inserted {
+                return proposed
+            }
+            let ns = proposed as NSString
+            let ext = ns.pathExtension
+            let stem = ext.isEmpty ? proposed : ns.deletingPathExtension
+            var counter = nextSuffix[proposed, default: 2]
+            while true {
+                let candidate = ext.isEmpty ? "\(stem)-\(counter)" : "\(stem)-\(counter).\(ext)"
+                if usedPaths.insert(candidate).inserted {
+                    nextSuffix[proposed] = counter + 1
+                    return candidate
+                }
+                counter += 1
+            }
+        }
+
         var references = documents.map { document in
             ProjectPackageSourceReference(
-                storage: .document, fileName: document.fileName,
-                archivePath: "\(ProjectPackageSchema.documentDirectory)/\(safeZipName(document.title))-\(document.fileName)",
+                storage: .document, sourceID: document.id, fileName: document.fileName,
+                archivePath: uniqueArchivePath("\(ProjectPackageSchema.documentDirectory)/\(safeZipName(document.title))-\(document.fileName)"),
                 missingDescription: locFormat("资料 %@", document.title),
                 checkProgress: locFormat("检查票据 %@", document.title),
                 writeProgress: locFormat("打包票据 %@", document.title),
@@ -316,19 +344,30 @@ extension ReportBuilder {
         }
         references += drawings.map { drawing in
             ProjectPackageSourceReference(
-                storage: .drawing, fileName: drawing.fileName,
-                archivePath: "\(ProjectPackageSchema.drawingDirectory)/\(safeZipName(drawing.name))-\(drawing.fileName)",
+                storage: .drawing, sourceID: drawing.id, fileName: drawing.fileName,
+                archivePath: uniqueArchivePath("\(ProjectPackageSchema.drawingDirectory)/\(safeZipName(drawing.name))-\(drawing.fileName)"),
                 missingDescription: locFormat("图纸 %@", drawing.name),
                 checkProgress: locFormat("检查图纸 %@", drawing.name),
                 writeProgress: locFormat("打包图纸 %@", drawing.name),
                 issueDetails: ["asset_type": "project_drawing", "file_name": drawing.fileName, "item_title": drawing.name]
             )
         }
+        appendPhotoReferences(logs: logs, todos: todos, to: &references, uniqueArchivePath: uniqueArchivePath)
+        appendAcceptancePhotos(acceptanceRecords, to: &references, uniqueArchivePath: uniqueArchivePath)
+        appendNoteReferences(quickNotes, to: &references, uniqueArchivePath: uniqueArchivePath)
+        return references
+    }
+
+    private static func appendPhotoReferences(
+        logs: [DailyLog], todos: [SiteTodo], to references: inout [ProjectPackageSourceReference],
+        uniqueArchivePath: (String) -> String
+    ) {
         for log in logs {
+            let safeDate = safeZipName(log.date.storageText, fallback: "date")
             references += log.photoAttachments.map { photo in
                 ProjectPackageSourceReference(
-                    storage: .photo, fileName: photo.fileName,
-                    archivePath: "\(ProjectPackageSchema.photoDirectory)/\(log.date)-\(safeZipName(photo.tag.displayName))-\(photo.fileName)",
+                    storage: .photo, sourceID: log.id, fileName: photo.fileName,
+                    archivePath: uniqueArchivePath("\(ProjectPackageSchema.photoDirectory)/\(safeDate)-\(safeZipName(photo.tag.displayName))-\(photo.fileName)"),
                     missingDescription: locFormat("照片 %@ %@", log.date.storageText, photo.tag.displayName),
                     checkProgress: locFormat("检查照片 %@ %@", log.date.storageText, photo.tag.displayName),
                     writeProgress: locFormat("打包照片 %@ %@", log.date.storageText, photo.tag.displayName),
@@ -344,8 +383,8 @@ extension ReportBuilder {
             for (name, stage, tag) in stages {
                 guard let name, !name.isEmpty else { continue }
                 references.append(ProjectPackageSourceReference(
-                    storage: .photo, fileName: name,
-                    archivePath: "\(ProjectPackageSchema.photoDirectory)/todos/\(todo.id.uuidString)/\(stage)-\(name)",
+                    storage: .photo, sourceID: todo.id, fileName: name,
+                    archivePath: uniqueArchivePath("\(ProjectPackageSchema.photoDirectory)/todos/\(todo.id.uuidString)/\(stage)-\(name)"),
                     missingDescription: locFormat("照片 %@ %@", todo.title, tag.displayName),
                     checkProgress: locFormat("检查照片 %@ %@", todo.title, tag.displayName),
                     writeProgress: locFormat("打包照片 %@ %@", todo.title, tag.displayName),
@@ -353,14 +392,20 @@ extension ReportBuilder {
                 ))
             }
         }
+    }
+
+    private static func appendNoteReferences(
+        _ quickNotes: [QuickNote], to references: inout [ProjectPackageSourceReference],
+        uniqueArchivePath: (String) -> String
+    ) {
         for note in quickNotes {
             let title = safeZipName(note.title, fallback: "quick_note")
             let created = safeZipName(Formatters.displayDateText(note.createdAt))
             let displayTitle = note.title.isEmpty ? Formatters.displayDateText(note.createdAt) : note.title
             references += note.attachments.map { attachment in
                 ProjectPackageSourceReference(
-                    storage: .quickNote, fileName: attachment.fileName,
-                    archivePath: "\(ProjectPackageSchema.quickNoteDirectory)/\(attachment.attachmentKind.rawValue)/\(created)-\(title)-\(attachment.fileName)",
+                    storage: .quickNote, sourceID: note.id, fileName: attachment.fileName,
+                    archivePath: uniqueArchivePath("\(ProjectPackageSchema.quickNoteDirectory)/\(attachment.attachmentKind.rawValue)/\(created)-\(title)-\(attachment.fileName)"),
                     missingDescription: locFormat("随手记附件 %@", note.title.isEmpty ? note.createdAt.storageText : note.title),
                     checkProgress: locFormat("检查随手记附件 %@", displayTitle),
                     writeProgress: locFormat("打包随手记附件 %@", displayTitle),
@@ -368,6 +413,5 @@ extension ReportBuilder {
                 )
             }
         }
-        return references
     }
 }

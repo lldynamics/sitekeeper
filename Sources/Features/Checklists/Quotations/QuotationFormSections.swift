@@ -26,6 +26,7 @@ struct QuotationEditFormSections: View {
     let isEditing: Bool
     let validationMessages: [String]
     @Binding var formName: String
+    @Binding var formSectionName: String
     @Binding var formUnit: String
     @Binding var formPrice: String
     @Binding var formQty: String
@@ -42,7 +43,9 @@ struct QuotationEditFormSections: View {
     let onRequestDelete: () -> Void
 
     private var quotationTemplates: [ProjectTemplate] {
-        templates.filter { $0.category == .quotation }
+        templates.filter {
+            $0.category == .quotation && !QuotationTemplatePolicy.lines($0.content, editing: isEditing).isEmpty
+        }
     }
 
     var body: some View {
@@ -59,10 +62,11 @@ struct QuotationEditFormSections: View {
                     }
                 }
                 TextField(AppLocalization.string("项目名称"), text: $formName)
+                QuotationSectionInputField(sectionName: $formSectionName)
                 LabeledContent(AppLocalization.string("单价 ¥")) {
                     VStack(alignment: .trailing, spacing: 2) {
                         TextField("0", text: $formPrice.numericInput(.amount))
-                            .keyboardType(.decimalPad)
+                            .formNumericKeyboard()
                             .multilineTextAlignment(.trailing)
                             .focused($focusedField, equals: .price)
                         NumericInputValidationHint(
@@ -77,7 +81,7 @@ struct QuotationEditFormSections: View {
                 LabeledContent(AppLocalization.string("数量")) {
                     VStack(alignment: .trailing, spacing: 2) {
                         TextField("0", text: $formQty.numericInput(.quantity))
-                            .keyboardType(.decimalPad)
+                            .formNumericKeyboard()
                             .multilineTextAlignment(.trailing)
                             .focused($focusedField, equals: .quantity)
                         NumericInputValidationHint(
@@ -105,7 +109,7 @@ struct QuotationEditFormSections: View {
                 LabeledContent(AppLocalization.string("合同金额")) {
                     VStack(alignment: .trailing, spacing: 2) {
                         TextField("0", text: $formContractAmount.numericInput(.amount))
-                            .keyboardType(.decimalPad)
+                            .formNumericKeyboard()
                             .multilineTextAlignment(.trailing)
                             .focused($focusedField, equals: .contractAmount)
                         NumericInputValidationHint(
@@ -132,7 +136,7 @@ struct QuotationEditFormSections: View {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
                         TextField("0", text: $formTax.numericInput(.taxRate))
-                            .keyboardType(.decimalPad)
+                            .formNumericKeyboard()
                             .multilineTextAlignment(.trailing)
                             .frame(width: 60)
                             .focused($focusedField, equals: .taxRate)
@@ -150,7 +154,7 @@ struct QuotationEditFormSections: View {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
                         TextField("0", text: $formDiscount.numericInput(.discountRate))
-                            .keyboardType(.decimalPad)
+                            .formNumericKeyboard()
                             .multilineTextAlignment(.trailing)
                             .frame(width: 60)
                             .focused($focusedField, equals: .discountRate)
@@ -173,7 +177,8 @@ struct QuotationEditFormSections: View {
                 }
             }
         }
-        .appKeyboardToolbar {
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .appKeyboardToolbar(hasFocusedField: focusedField != nil) {
             KeyboardNavigationToolbar(
                 focusedField: $focusedField,
                 currentField: focusedField,
@@ -193,6 +198,44 @@ struct QuotationGenerateFormSections: View {
     @Binding var generateDiscount: String
     let unconfirmedLaborCount: Int
     @FocusState private var focusedField: GenerateQuoteField?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var priceModePicker: some View {
+        Picker(AppLocalization.string("材料报价方式"), selection: $materialPriceMode) {
+            Text(AppLocalization.string("请选择报价方式")).tag(nil as MaterialQuotePriceMode?)
+            ForEach(MaterialQuotePriceMode.allCases) { mode in
+                Text(mode.displayName).tag(mode as MaterialQuotePriceMode?)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var priceModeControl: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            // The standard picker truncates the selected mode to one line.
+            let title = AppLocalization.string("材料报价方式")
+            let value = materialPriceMode?.displayName ?? AppLocalization.string("请选择报价方式")
+            Menu {
+                priceModePicker.pickerStyle(.inline).labelsHidden()
+            } label: {
+                VStack(alignment: .leading, spacing: AppSpacing.tight) {
+                    Text(title).foregroundStyle(.primary)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(value)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down").font(.footnote)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityLabel(title)
+            .accessibilityValue(value)
+        } else {
+            priceModePicker
+        }
+    }
 
     var body: some View {
         Form {
@@ -213,13 +256,8 @@ struct QuotationGenerateFormSections: View {
                 }
             }
             Section(AppLocalization.string("默认价格")) {
-                Picker(AppLocalization.string("材料报价方式"), selection: $materialPriceMode) {
-                    Text(AppLocalization.string("请选择报价方式")).tag(nil as MaterialQuotePriceMode?)
-                    ForEach(MaterialQuotePriceMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode as MaterialQuotePriceMode?)
-                    }
-                }
-                .accessibilityIdentifier("quotation-material-price-mode")
+                priceModeControl
+                    .accessibilityIdentifier("quotation-material-price-mode")
                 Text(AppLocalization.string("材料单价通常是成本参考；选择统一设置时填写的是对外报价。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -228,7 +266,7 @@ struct QuotationGenerateFormSections: View {
                         VStack(alignment: .trailing, spacing: 2) {
                             TextField("0", text: $defaultMaterialPrice.numericInput(.amount))
                                 .accessibilityIdentifier("quotation-generate-material-price")
-                                .keyboardType(.decimalPad)
+                                .formNumericKeyboard()
                                 .multilineTextAlignment(.trailing)
                                 .focused($focusedField, equals: .materialPrice)
                             NumericInputValidationHint(
@@ -240,29 +278,31 @@ struct QuotationGenerateFormSections: View {
                             )
                         }
                     }
+                    .id(GenerateQuoteField.materialPrice)
                 }
-                LabeledContent(AppLocalization.string("人工默认单价（按记录单位）")) {
+                LabeledContent(AppLocalization.string("quote_workday_override")) {
                     VStack(alignment: .trailing, spacing: 2) {
-                        TextField("120", text: $defaultLaborRate.numericInput(.laborRate))
+                        TextField(AppLocalization.string("quote_keep_rate"), text: $defaultLaborRate.numericInput(.laborRate))
                             .accessibilityIdentifier("quotation-generate-labor-rate")
-                            .keyboardType(.decimalPad)
+                            .formNumericKeyboard()
                             .multilineTextAlignment(.trailing)
                             .focused($focusedField, equals: .laborRate)
                         NumericInputValidationHint(
                             validation: InputValidator.validate(
                                 defaultLaborRate,
                                 kind: .laborRate,
-                                requirement: .requiredNonNegative
+                                requirement: .optionalNonNegative
                             )
                         )
                     }
                 }
+                .id(GenerateQuoteField.laborRate)
             }
             Section(AppLocalization.string("费率")) {
                 LabeledContent(AppLocalization.string("税率 %")) {
                     VStack(alignment: .trailing, spacing: 2) {
                         TextField("0", text: $generateTax.numericInput(.taxRate))
-                            .keyboardType(.decimalPad)
+                            .formNumericKeyboard()
                             .multilineTextAlignment(.trailing)
                             .focused($focusedField, equals: .taxRate)
                         NumericInputValidationHint(
@@ -274,10 +314,11 @@ struct QuotationGenerateFormSections: View {
                         )
                     }
                 }
+                .id(GenerateQuoteField.taxRate)
                 LabeledContent(AppLocalization.string("折扣 %")) {
                     VStack(alignment: .trailing, spacing: 2) {
                         TextField("0", text: $generateDiscount.numericInput(.discountRate))
-                            .keyboardType(.decimalPad)
+                            .formNumericKeyboard()
                             .multilineTextAlignment(.trailing)
                             .focused($focusedField, equals: .discountRate)
                         NumericInputValidationHint(
@@ -289,15 +330,14 @@ struct QuotationGenerateFormSections: View {
                         )
                     }
                 }
+                .id(GenerateQuoteField.discountRate)
             }
         }
-        .appKeyboardToolbar {
-            KeyboardNavigationToolbar(
-                focusedField: $focusedField,
-                currentField: focusedField,
-                fields: GenerateQuoteField.visibleFields(for: materialPriceMode)
-            )
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .appKeyboardNavigation(
+            focus: $focusedField, fields: GenerateQuoteField.visibleFields(for: materialPriceMode),
+            hasFocusedField: focusedField != nil
+        )
         .onChange(of: materialPriceMode) { _, mode in
             if focusedField == .materialPrice, mode != .overrideAll {
                 focusedField = .laborRate
@@ -306,15 +346,18 @@ struct QuotationGenerateFormSections: View {
     }
 }
 
-struct QuotationExportFormSections: View {
+struct QuotationExportFormSections<Options: View>: View {
     @Binding var quoteCustomerName: String
     @Binding var quoteProjectAddress: String
     @Binding var quoteSignerName: String
     @Binding var companyName: String
     @Binding var companyPhone: String
     @Binding var companyAddress: String
+    @Binding var termsText: String
+    @Binding var bankAccountInfo: String
     let quoteValidityDays: Int
     let isCompanyProfileComplete: Bool
+    @ViewBuilder let options: () -> Options
 
     var body: some View {
         Form {
@@ -323,6 +366,7 @@ struct QuotationExportFormSections: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            options()
             Section(AppLocalization.string("客户信息")) {
                 TextField(AppLocalization.string("客户名称"), text: $quoteCustomerName)
                 TextField(AppLocalization.string("项目地址"), text: $quoteProjectAddress, axis: .vertical)
@@ -342,6 +386,7 @@ struct QuotationExportFormSections: View {
                         .foregroundStyle(.appWarning)
                 }
             }
+            QuotationExportTermsSection(termsText: $termsText, bankAccountInfo: $bankAccountInfo)
         }
     }
 }

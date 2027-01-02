@@ -6,27 +6,39 @@ enum ConstructionMethodPackLimits {
     static let maximumItems = 1_000
     static let maximumStringBytes = 256 * 1024
 
+    private static func check(_ text: String) throws {
+        guard text.utf8.count <= maximumStringBytes else { throw ConstructionMethodPackLimitError.exceeded }
+    }
+
     static func validate(_ payload: RemoteConstructionMethodPackPayload) throws {
-        func check(_ text: String) throws {
-            guard text.utf8.count <= maximumStringBytes else { throw ConstructionMethodPackLimitError.exceeded }
-        }
         try check(payload.generatedAt)
         guard payload.packs.count <= maximumItems else { throw ConstructionMethodPackLimitError.exceeded }
+        guard payload.schemaVersion == 1, payload.count == payload.packs.count else { throw URLError(.cannotParseResponse) }
+        var seen = Set<String>()
         for pack in payload.packs {
-            for value in [pack.id, pack.sourceSlug, pack.sourceURL, pack.sourceVersion, pack.title,
-                          pack.trade, pack.versionName, pack.publishStatus, pack.tutorialBody, pack.updatedAt] {
-                try check(value)
+            let id = pack.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, id == pack.id, seen.insert(id).inserted,
+                  !pack.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw URLError(.cannotParseResponse)
             }
-            for values in [pack.procedureSteps, pack.qualityChecklist, pack.safetyChecklist, pack.relatedStandards, pack.tags] {
-                guard values.count <= maximumItems else { throw ConstructionMethodPackLimitError.exceeded }
-                for value in values { try check(value) }
-            }
-            for links in [pack.relatedTemplates, pack.relatedArticles] {
-                guard links.count <= maximumItems else { throw ConstructionMethodPackLimitError.exceeded }
-                for link in links {
-                    try check(link.title)
-                    try check(link.href)
-                }
+            try validateContents(pack)
+        }
+    }
+
+    private static func validateContents(_ pack: RemoteConstructionMethodPack) throws {
+        for value in [pack.id, pack.sourceSlug, pack.sourceURL, pack.sourceVersion, pack.title,
+                      pack.trade, pack.versionName, pack.publishStatus, pack.tutorialBody, pack.updatedAt] {
+            try check(value)
+        }
+        for values in [pack.procedureSteps, pack.qualityChecklist, pack.safetyChecklist, pack.relatedStandards, pack.tags] {
+            guard values.count <= maximumItems else { throw ConstructionMethodPackLimitError.exceeded }
+            for value in values { try check(value) }
+        }
+        for links in [pack.relatedTemplates, pack.relatedArticles] {
+            guard links.count <= maximumItems else { throw ConstructionMethodPackLimitError.exceeded }
+            for link in links {
+                try check(link.title)
+                try check(link.href)
             }
         }
     }
@@ -101,6 +113,12 @@ struct RemoteConstructionMethodPack: Identifiable, Codable, Sendable {
     @ConstructionMethodPackBoundedArray var relatedArticles: [RemoteConstructionMethodPackLink]
     @ConstructionMethodPackBoundedArray var tags: [String]
     let updatedAt: String
+
+    func existingMethod(in methods: [ConstructionMethod]) -> ConstructionMethod? {
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        // User-authored methods have no source ID. Matching names never grant permission to overwrite them.
+        return methods.first { $0.sourceID == id }
+    }
 
     func constructionMethod(existing: ConstructionMethod?) -> ConstructionMethod {
         var method = existing ?? ConstructionMethod()
@@ -193,54 +211,6 @@ enum ConstructionMethodPackImportStatusStore {
     }
 }
 
-struct ConstructionMethodPackOfflineCacheSnapshot: Codable {
-    let endpoint: String
-    let payload: RemoteConstructionMethodPackPayload
-    let cachedAt: TimeInterval
-    let rawBytes: Int
-
-    var cachedDate: Date? {
-        guard cachedAt > 0 else { return nil }
-        return Date(timeIntervalSince1970: cachedAt)
-    }
-}
-
-enum ConstructionMethodPackOfflineCacheStore {
-    private static let key = UserPreferenceKeys.constructionMethodPackOfflineCache
-
-    static func load(store: UserPreferencesStore = .shared) -> ConstructionMethodPackOfflineCacheSnapshot? {
-        guard let data = store.data(key), data.count <= ConstructionMethodPackLimits.maximumCacheBytes,
-              let snapshot = try? JSONDecoder().decode(ConstructionMethodPackOfflineCacheSnapshot.self, from: data),
-              (try? ConstructionMethodPackLimits.validate(snapshot.payload)) != nil else { return nil }
-        return snapshot
-    }
-
-    @discardableResult
-    static func save(
-        endpoint: URL,
-        payload: RemoteConstructionMethodPackPayload,
-        rawBytes: Int,
-        store: UserPreferencesStore = .shared
-    ) -> ConstructionMethodPackOfflineCacheSnapshot? {
-        guard rawBytes >= 0, rawBytes <= ConstructionMethodPackLimits.maximumResponseBytes,
-              (try? ConstructionMethodPackLimits.validate(payload)) != nil else { return nil }
-        let snapshot = ConstructionMethodPackOfflineCacheSnapshot(
-            endpoint: endpoint.absoluteString,
-            payload: payload,
-            cachedAt: Date().timeIntervalSince1970,
-            rawBytes: rawBytes
-        )
-        guard let data = try? JSONEncoder().encode(snapshot),
-              data.count <= ConstructionMethodPackLimits.maximumCacheBytes else { return nil }
-        store.set(data, for: key)
-        return snapshot
-    }
-
-    static func clear() {
-        UserPreferencesStore.shared.removeObject(for: key)
-    }
-}
-
 struct ConstructionMethodPackFetchResult: Sendable {
     let endpoint: URL
     let payload: RemoteConstructionMethodPackPayload
@@ -273,7 +243,7 @@ enum ConstructionMethodPackImportConfiguration {
         guard AppFeatureFlags.allowsConstructionMethodPackEndpointOverride else {
             return productionEndpoint
         }
-        guard let override = validUserEndpoint(
+        guard let override = ConstructionMethodLinks.webURL(
             UserPreferencesStore.shared.string(UserPreferenceKeys.constructionMethodPackImportEndpoint, default: "")
         ) else {
             return productionEndpoint
@@ -290,17 +260,8 @@ enum ConstructionMethodPackImportConfiguration {
         return String(format: AppLocalization.string("自定义端点：%@"), configured)
     }
 
-    private static func validUserEndpoint(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let url = URL(string: trimmed) else { return nil }
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return nil
-        }
-        return url
-    }
-
     static func staticEndpoint(raw: String, label: String, fallback: URL) -> URL {
-        guard let url = validStaticEndpoint(raw) else {
+        guard let url = ConstructionMethodLinks.webURL(raw) else {
             StorageIssueLog.recordEvent(
                 "construction_method_pack.invalid_static_endpoint",
                 category: .dataStore,
@@ -311,18 +272,6 @@ enum ConstructionMethodPackImportConfiguration {
                 ]
             )
             return fallback
-        }
-        return url
-    }
-
-    private static func validStaticEndpoint(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let url = URL(string: trimmed) else { return nil }
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return nil
-        }
-        guard let host = url.host, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return nil
         }
         return url
     }

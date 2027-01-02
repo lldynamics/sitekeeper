@@ -2,38 +2,49 @@ import SwiftUI
 import UIKit
 
 struct DashboardView: View {
-    @State var dashboardSearchModel = DashboardSearchModel()
     @Environment(\.locale) var dashboardSearchLocale
+    @State var timelineCache = RecentTimelineCache()
     @State var dashboardSummaryCache = DashboardSummaryCache()
+    @State var dashboardRowsCache = DashboardProjectRowsCache()
     @Environment(DataStore.self) var store
     @Environment(ProjectStore.self) var projectStore
     @Environment(FinanceStore.self) var financeStore
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) var accessibilityReduceMotion
     @Environment(\.expandedPhoneWorkspaceWidth) private var rootWorkspaceWidth
-    @State var dashboardSearchText = ""
-    @State var dashboardSearchProjectID: UUID?
-    @State var dashboardSearchCategory: RealtimeSearchSuggestion.Category?
-    @State var selectedDashboardSuggestion: RealtimeSearchSuggestion?
+    @State var dashboardSearch: DashboardSearchSelection
     @State private var selectedDashboardDestination: DashboardDestinationSelection?
+    @State var todayReportProjectID: UUID?
     @State var showDashboardProjectPicker = false
     @State var quickActionToastMessage: String?
+    @State var todoNotice: OperationToastNotice?
     @State private var containerWidth: CGFloat = 0
     @State private var padHeaderMeasuredHeight: CGFloat = 240
     @ScaledMetric(relativeTo: .body) private var independentPadMinimumWidth: CGFloat = 820
     @ScaledMetric(relativeTo: .body) private var phoneMinimumPaneHeight: CGFloat = 240
+    @AppStorage(UserPreferenceKeys.dashboardFocus) var dashboardFocus = DashboardFocus.standard
     @AppStorage(UserPreferenceKeys.dashboardCurrentProjectId) var selectedProjectIdRaw = ""
     @AppStorage(UserPreferenceKeys.dashboardIgnoredBackupRiskDay) var ignoredBackupRiskDay = ""
-    @State private var dashboardRiskExpanded = false
+    @State var dashboardRiskExpanded = false
+    @State var savingRiskTodos = false
     @AppStorage(UserPreferenceKeys.dashboardIgnoredMissingReceiptRiskDay) var ignoredMissingReceiptRiskDay = ""
     @AppStorage(UserPreferenceKeys.dashboardIgnoredPriceSpikeRiskDay) var ignoredPriceSpikeRiskDay = ""
     @AppStorage(UserPreferenceKeys.dashboardIgnoredNegativeStockRiskDay) var ignoredNegativeStockRiskDay = ""
+    @AppStorage(UserPreferenceKeys.privacyMaskAmountsEnabled) var privacyMaskAmountsEnabled = false
     let dashboardProjectDisplayLimit = 5
+
+    @State var showMoreOverview = false
+
+    init(dashboardSearch: DashboardSearchSelection? = nil) {
+        _dashboardSearch = State(initialValue: dashboardSearch ?? DashboardSearchSelection())
+    }
 
     var body: some View {
         NavigationStack {
             dashboardBodyContent
-            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .phoneTabRoot(.dashboard)
+            .background(Color.appCanvasBackground.ignoresSafeArea())
             .background(DashboardWidthReader(width: $containerWidth))
             .overlay(alignment: .top) {
                 if let quickActionToastMessage {
@@ -42,9 +53,25 @@ struct DashboardView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .animation(.snappy(duration: 0.22), value: quickActionToastMessage)
+            .animation(accessibilityReduceMotion ? nil : .snappy(duration: 0.22), value: quickActionToastMessage)
+            .operationToast(notice: $todoNotice, edge: .bottom)
             .navigationTitle(AppLocalization.string("今日工作台"))
             .navigationBarTitleDisplayMode(usesExpandedPhoneDashboard ? .inline : .large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    DashboardCADShortcut()
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        privacyMaskAmountsEnabled.toggle()
+                        AppHaptics.impact(.light)
+                    } label: {
+                        Image(systemName: privacyMaskAmountsEnabled ? "eye.slash" : "eye")
+                    }
+                    .accessibilityLabel(AppLocalization.string(privacyMaskAmountsEnabled ? "dashboard.privacy.showAmounts" : "dashboard.privacy.hideAmounts"))
+                    .accessibilityIdentifier("dashboard-privacy-mask-toggle")
+                }
+            }
             .task {
                 store.scheduleDataHealthScanIfStale()
             }
@@ -58,15 +85,14 @@ struct DashboardView: View {
                     }
                 )
             }
-            .navigationDestination(item: $selectedDashboardSuggestion) { suggestion in
-                dashboardDestinationView(dashboardDestination(for: suggestion))
-            }
             .navigationDestination(item: $selectedDashboardDestination) { selection in
                 dashboardDestinationView(selection.destination)
             }
+            .todayFieldReportDestination($todayReportProjectID, projects: activeProjects)
             .onAppear(perform: cleanupSelectedProject)
-            .onChange(of: projectStore.projects.map(\.id)) { _, ids in
-                if let id = dashboardSearchProjectID, !ids.contains(id) { dashboardSearchProjectID = nil }
+            .onChange(of: dashboardSummaryRevision.projects) { _, _ in
+                cleanupSelectedProject()
+                dashboardSearch.reconcileProject { projectStore.projectsByID[$0] != nil }
             }
             .task(id: quickActionToastMessage) {
                 await dismissQuickActionToastAfterDelay()
@@ -94,7 +120,9 @@ struct DashboardView: View {
     private var usesExpandedPhoneDashboard: Bool {
         ExpandedPhoneWorkspaceLayout.isAvailable(width: containerWidth, minimumWidth: independentPadMinimumWidth)
     }
+}
 
+extension DashboardView {
     private func independentPhoneDashboardContainer(size: CGSize) -> some View {
         // One outer scroller owns navigation/keyboard insets. Short viewports can reach
         // the complete header and panes without moving any content outside that viewport.
@@ -129,24 +157,7 @@ struct DashboardView: View {
                 .accessibilitySortPriority(2)
 
             HStack(alignment: .top, spacing: AppSpacing.normal) {
-                ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: AppSpacing.normal) {
-                        currentProjectSelector
-                        todayTodoPanel
-                        todayQuickActions
-                        if showsBusinessOverviewPanel {
-                            businessOverviewPanel
-                        }
-                        warehousePanel
-                        todayLogPanel
-                        overduePanel
-                    }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(.horizontal, 1)
-                }
-                .scrollIndicators(.visible)
-                .scrollClipDisabled(false)
-                .accessibilityIdentifier("dashboard-expanded-phone-overview-scroll")
+                independentPhoneOverview
                 .frame(width: overviewWidth)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
 
@@ -173,6 +184,29 @@ struct DashboardView: View {
         .environment(\.dashboardFlatSurfaces, true)
     }
 
+    private var independentPhoneOverview: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: AppSpacing.normal) {
+                currentProjectSelector
+                todayTodoPanel
+                todayQuickActions
+                dashboardPriorities
+                if showsBusinessOverviewPanel {
+                    dashboardKPIStrip
+                    businessOverviewPanel
+                }
+                warehousePanel
+                todayLogPanel
+                overduePanel
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 1)
+        }
+        .scrollIndicators(.visible)
+        .scrollClipDisabled(false)
+        .accessibilityIdentifier("dashboard-expanded-phone-overview-scroll")
+    }
+
     private func independentPadDashboardContainer(size: CGSize) -> some View {
         // The outer scroller only moves when the header, reminders and minimum pane
         // height exceed the viewport; the two content panes still scroll independently.
@@ -191,6 +225,7 @@ struct DashboardView: View {
                 compactDashboardContent
             }
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func independentPadDashboard(size: CGSize) -> some View {
@@ -205,24 +240,16 @@ struct DashboardView: View {
         ) {
             // Keep every quick action visible when idle. Search results can grow the
             // header substantially, so only constrain it while a query is active.
-            independentPadHeader(maximumHeight: dashboardSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            independentPadHeader(maximumHeight: dashboardSearch.keyword.isEmpty
                                  ? .infinity : max(0, size.height * 0.4))
 
             HStack(alignment: .top, spacing: AppSpacing.normal) {
-                DashboardPanel(title: AppLocalization.string("时间轴"), systemImage: "calendar.badge.clock") {
-                    ScrollView(.vertical) {
-                        dashboardTimelineContent(prefersSingleColumn: true)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                    }
-                    .scrollIndicators(.visible)
-                    .accessibilityIdentifier("dashboard-ipad-timeline-scroll")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: AppSpacing.normal) {
                         todayTodoPanel
+                        dashboardPriorities
                         if showsBusinessOverviewPanel {
+                            dashboardKPIStrip
                             businessOverviewPanel
                         }
                         warehousePanel
@@ -237,6 +264,16 @@ struct DashboardView: View {
                 .accessibilityIdentifier("dashboard-ipad-overview-scroll")
                 .frame(width: overviewWidth)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
+
+                DashboardPanel(title: AppLocalization.string("时间轴"), systemImage: "calendar.badge.clock") {
+                    ScrollView(.vertical) {
+                        dashboardTimelineContent(prefersSingleColumn: true)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    .scrollIndicators(.visible)
+                    .accessibilityIdentifier("dashboard-ipad-timeline-scroll")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             .frame(maxHeight: .infinity, alignment: .topLeading)
 
@@ -270,286 +307,11 @@ struct DashboardView: View {
         }
         .accessibilityIdentifier("dashboard-ipad-header-scroll")
     }
-
-    @State private var showMoreOverview = false
-    private var hasCompactOverviewSignal: Bool {
-        !activeProjects.isEmpty
-            || hasDashboardRisk
-            || !warehouseStockLines.isEmpty
-            || overdueCount > 0
-            || !todayTodos.isEmpty
-            || !todayLogs.isEmpty
-    }
-
-    private var showsBusinessOverviewPanel: Bool {
-        !activeProjects.isEmpty
-    }
-
-    private var compactDashboardContent: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.normal) {
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["UITEST_DUO_SCROLL_FIXTURE"] == "1" {
-                NavigationLink("Duo Progress Test") { TaskProgressView() }
-                    .accessibilityIdentifier("duo-progress-test-entry")
-            }
-            #endif
-            globalSearchInput
-            currentProjectSelector
-            if hasDashboardRisk { dashboardRiskStrip }
-            todayTodoPanel
-            todayQuickActions
-            if hasCompactOverviewSignal {
-                DisclosureGroup(isExpanded: $showMoreOverview) {
-                    VStack(alignment: .leading, spacing: AppSpacing.normal) {
-                        if showsBusinessOverviewPanel {
-                            businessOverviewPanel
-                        }
-                        warehousePanel
-                        overduePanel
-                        todayLogPanel
-                    }
-                    .padding(.top, AppSpacing.tight)
-                } label: {
-                    HStack(spacing: AppSpacing.tight) {
-                        Image(systemName: "rectangle.grid.2x2")
-                        Text(AppLocalization.string("更多概况"))
-                            .font(.subheadline.weight(.semibold))
-                        if !showMoreOverview {
-                            Spacer()
-                            PanelSummaryLabel(
-                                warehouse: warehouseStockLines.count,
-                                overdue: overdueCount,
-                                todos: todayTodos.count,
-                                logs: todayLogs.count
-                            )
-                        }
-                    }
-                }
-                .accessibilityIdentifier("dashboard-more-overview")
-            } else {
-                HStack(spacing: 12) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(Color.appSuccess)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(AppLocalization.string("全部良好"))
-                            .font(.subheadline.weight(.semibold))
-                        Text(AppLocalization.string("暂无新增提醒，继续保持"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background {
-                    AppSurface(
-                        tone: .grouped,
-                        cornerRadius: 16,
-                        shadow: .card,
-                        stroke: AppSurfaceDefaults.stroke
-                    ) {
-                        Color.clear
-                    }
-                }
-            }
-            projectTimelinePanel
-        }
-        .padding()
-    }
-
-    @ViewBuilder
-    private func wideDashboardContent(containerWidth: CGFloat) -> some View {
-        if containerWidth < 820 {
-            compactDashboardContent
-        } else {
-            wideDashboardTwoColumnContent(containerWidth: containerWidth)
-        }
-    }
-
-    private func wideDashboardTwoColumnContent(containerWidth: CGFloat) -> some View {
-        let sidebarWidth = min(max(containerWidth * 0.27, 300), 336)
-        return VStack(alignment: .leading, spacing: AppSpacing.normal) {
-            wideDashboardTopSection
-
-            HStack(alignment: .top, spacing: AppSpacing.normal) {
-                wideDashboardSidebar
-                    .frame(width: sidebarWidth, alignment: .topLeading)
-
-                VStack(alignment: .leading, spacing: AppSpacing.normal) {
-                    wideDashboardMainPanels
-                    projectTimelinePanel
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-        }
-        .padding(.horizontal, AppSpacing.relaxed)
-        .padding(.vertical, AppSpacing.normal)
-    }
-
-    private var wideDashboardTopSection: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.tight) {
-            globalSearchInput
-            currentProjectSelector
-        }
-    }
-
-    private var wideDashboardSidebar: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.normal) {
-            todayQuickActions
-
-            if hasDashboardRisk { dashboardRiskStrip }
-        }
-    }
-
-    private var wideDashboardMainPanels: some View {
-        LazyVGrid(columns: wideDashboardPanelColumns, alignment: .leading, spacing: AppSpacing.normal) {
-            if showsBusinessOverviewPanel {
-                businessOverviewPanel
-            }
-            warehousePanel
-            overduePanel
-            todayTodoPanel
-            todayLogPanel
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var wideDashboardPanelColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 310), spacing: AppSpacing.normal)]
-    }
-
-    private var currentProjectSelector: some View {
-        DashboardProjectSelector(
-            activeProjectCount: activeProjects.count,
-            displayLimit: dashboardProjectDisplayLimit,
-            rows: dashboardVisibleProjectRows,
-            hiddenProjectCount: hiddenDashboardProjectCount,
-            selectedProjectID: currentProject?.id,
-            selectedProjectIdRaw: $selectedProjectIdRaw,
-            onShowPicker: { showDashboardProjectPicker = true }
-        )
-    }
-
-    private var todayQuickActions: some View {
-        DashboardQuickActions(items: primaryQuickActions, onTrigger: showQuickActionFeedback)
-    }
-
-    private var primaryQuickActions: [DashboardQuickActionItem] {
-        [
-            DashboardQuickActionItem(
-                title: AppLocalization.string("写日志"),
-                systemImage: "book.pages.fill",
-                color: .appSuccess,
-                destination: logEntryDestination,
-                quickActions: logQuickActions
-            ),
-            DashboardQuickActionItem(
-                title: AppLocalization.string("加待办"),
-                systemImage: "checklist",
-                color: .appWarning,
-                destination: todoEntryDestination,
-                quickActions: todoQuickActions
-            ),
-            DashboardQuickActionItem(
-                title: AppLocalization.string("拍照片"),
-                systemImage: "camera.fill",
-                color: .appDoc,
-                destination: photoEntryDestination,
-                quickActions: photoQuickActions
-            ),
-            DashboardQuickActionItem(
-                title: AppLocalization.string("记账"),
-                systemImage: "receipt.fill",
-                color: .appFinance,
-                destination: bookkeepingEntryDestination,
-                quickActions: bookkeepingQuickActions
-            )
-        ]
-    }
-
-    private var dashboardRiskStrip: some View {
-        DashboardRiskStrip(isExpanded: $dashboardRiskExpanded, hasDashboardRisk: hasDashboardRisk, pins: visibleDashboardRiskPins)
-    }
-
-    private var businessOverviewPanel: some View {
-        DashboardBusinessOverviewPanel(
-            summary: dashboardBusinessSummary,
-            projectCount: activeProjects.count,
-            onOpen: { openDashboardDestination(.projectList(initialOverviewFilter: $0)) }
-        )
-    }
 }
 
-private extension DashboardView {
+extension DashboardView {
     func openDashboardDestination(_ destination: DashboardDestination) {
         AppHaptics.impact(.light)
         selectedDashboardDestination = DashboardDestinationSelection(destination: destination)
-    }
-}
-
-private struct DashboardWidthReader: View {
-    @Binding var width: CGFloat
-
-    var body: some View {
-        GeometryReader { proxy in
-            Color.clear
-                .onAppear { width = proxy.size.width }
-                .onChange(of: proxy.size.width) { _, newWidth in width = newWidth }
-        }
-    }
-}
-
-private struct DashboardPadHeaderHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-// Keep the three child owners in declaration order: header, scrolling columns, risk strip.
-// Place risk labels below search visually, without moving or recreating either owner.
-// Only the columns consume the viewport's remaining height.
-private struct DashboardIndependentWorkspaceLayout: Layout {
-    let viewportSize: CGSize
-    let minimumPaneHeight: CGFloat
-    let spacing: CGFloat
-
-    private struct Measurements {
-        let width: CGFloat
-        let headerHeight: CGFloat
-        let paneHeight: CGFloat
-        let riskHeight: CGFloat
-
-        func totalHeight(spacing: CGFloat) -> CGFloat {
-            headerHeight + paneHeight + riskHeight + spacing * 2
-        }
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = measurements(proposedWidth: proposal.width, subviews: subviews)
-        return CGSize(width: sizes.width, height: sizes.totalHeight(spacing: spacing))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let sizes = measurements(proposedWidth: bounds.width, subviews: subviews)
-        let heights = [sizes.headerHeight, sizes.paneHeight, sizes.riskHeight]
-        var y = bounds.minY
-        for index in [0, 2, 1] {
-            subviews[index].place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading,
-                                  proposal: ProposedViewSize(width: sizes.width, height: heights[index]))
-            y += heights[index] + spacing
-        }
-    }
-
-    private func measurements(proposedWidth: CGFloat?, subviews: Subviews) -> Measurements {
-        let width = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? max(0, viewportSize.width)
-        let intrinsicProposal = ProposedViewSize(width: width, height: nil)
-        let headerHeight = subviews[0].sizeThatFits(intrinsicProposal).height
-        let riskHeight = subviews[2].sizeThatFits(intrinsicProposal).height
-        let paneHeight = max(minimumPaneHeight, viewportSize.height - headerHeight - riskHeight - spacing * 2)
-        return Measurements(width: width, headerHeight: headerHeight, paneHeight: paneHeight, riskHeight: riskHeight)
     }
 }

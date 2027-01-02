@@ -3,6 +3,8 @@ import UIKit
 
 struct MaterialEditSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(DataStore.self) private var store
+    @State private var staleSource = false
     let item: MaterialItem
     let useMetric: Bool
     let onSave: (MaterialItem) -> Void
@@ -42,6 +44,9 @@ struct MaterialEditSheet: View {
             onPrimaryAction: { saveAndDismiss() }
         ) {
             Form {
+                if staleSource {
+                    Text(AppLocalization.string("源记录已变化，请重新打开并核对；当前输入仍保留。")).foregroundStyle(Color.appRisk)
+                }
                 TextField(AppLocalization.string("材料名称"), text: $name)
                 TextField(AppLocalization.string("数量"), text: $quantity.numericInput(.quantity)).keyboardType(.decimalPad)
                 TextField(AppLocalization.string("单位"), text: $unit)
@@ -56,12 +61,16 @@ struct MaterialEditSheet: View {
                 }
                 OptionalProjectDatePicker(AppLocalization.string("进场日期"), value: $arrivalDate)
                 LabeledContent(AppLocalization.string("金额")) {
-                    Text(ReportBuilder.money(NumericInputSupport.quantity(quantity) * NumericInputSupport.money(unitPrice)))
+                    Text(AppPrivacyMask.displayMoney(NumericInputSupport.quantity(quantity) * NumericInputSupport.money(unitPrice)))
+                        .monospacedDigit()
                 }
                 AppBusinessFormDestructiveActionSection(title: AppLocalization.string("删除材料")) {
                     onDelete(item.id)
                     dismiss()
                 }
+            }
+            .appKeyboardToolbar {
+                KeyboardDismissToolbar { AppKeyboard.dismiss() }
             }
         }
     }
@@ -73,6 +82,12 @@ struct MaterialEditSheet: View {
     }
 
     private func saveAndDismiss() {
+        guard store.canEditBusinessData, let original = BusinessDraftStore.fingerprint(item),
+              let latest = store.materialItems.first(where: { $0.id == item.id }),
+              BusinessDraftStore.fingerprint(latest) == original else {
+            staleSource = true
+            return
+        }
         var updated = item
         updated.name = name
         updated.quantity = NumericInputSupport.quantity(quantity)
@@ -90,6 +105,8 @@ struct MaterialEditSheet: View {
 
 struct QuoteEditSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(DataStore.self) private var store
+    @State private var staleSource = false
     let item: QuoteItem
     let onSave: (QuoteItem) -> Void
     let onDelete: (UUID) -> Void
@@ -131,6 +148,9 @@ struct QuoteEditSheet: View {
             onPrimaryAction: { saveAndDismiss() }
         ) {
             Form {
+                if staleSource {
+                    Text(AppLocalization.string("源记录已变化，请重新打开并核对；当前输入仍保留。")).foregroundStyle(Color.appRisk)
+                }
                 TextField(AppLocalization.string("项目名称"), text: $name)
                 TextField(AppLocalization.string("单价"), text: $unitPrice.numericInput(.amount)).keyboardType(.decimalPad)
                 TextField(AppLocalization.string("数量"), text: $quantity.numericInput(.quantity)).keyboardType(.decimalPad)
@@ -162,12 +182,16 @@ struct QuoteEditSheet: View {
                         contractAmount: NumericInputSupport.money(contractAmount),
                         projectId: item.projectId
                     )
-                    Text(ReportBuilder.money(ReportBuilder.quoteGrandTotal(preview)))
+                    Text(AppPrivacyMask.displayMoney(ReportBuilder.quoteGrandTotal(preview)))
+                        .monospacedDigit()
                 }
                 AppBusinessFormDestructiveActionSection(title: AppLocalization.string("删除报价")) {
                     onDelete(item.id)
                     dismiss()
                 }
+            }
+            .appKeyboardToolbar {
+                KeyboardDismissToolbar { AppKeyboard.dismiss() }
             }
         }
     }
@@ -182,18 +206,24 @@ struct QuoteEditSheet: View {
     }
 
     private func saveAndDismiss() {
+        guard store.canEditBusinessData, let original = BusinessDraftStore.fingerprint(item),
+              let latest = store.quoteItems.first(where: { $0.id == item.id }),
+              BusinessDraftStore.fingerprint(latest) == original else {
+            staleSource = true
+            return
+        }
         var updated = item
-        updated.name = name
+        updated.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.unitPrice = NumericInputSupport.money(unitPrice)
         updated.quantity = NumericInputSupport.quantity(quantity)
-        updated.unit = unit
+        updated.unit = unit.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.taxRate = NumericInputSupport.quantity(taxRate)
         updated.discountRate = NumericInputSupport.quantity(discountRate)
-        updated.versionName = versionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.versionName = QuotationContractWritePlanner.normalizedVersion(versionName)
         updated.status = status
         updated.customerConfirmedDate = customerConfirmedDate
         updated.contractAmount = NumericInputSupport.money(contractAmount)
-        updated.notes = notes
+        updated.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
         onSave(updated)
         dismiss()
     }
@@ -201,6 +231,8 @@ struct QuoteEditSheet: View {
 
 struct ProgressEditSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(DataStore.self) private var store
+    @State private var staleSource = false
     let item: ProgressTask
     let onSave: (ProgressTask) -> Void
     let onDelete: (UUID) -> Void
@@ -230,11 +262,14 @@ struct ProgressEditSheet: View {
             onPrimaryAction: { saveAndDismiss() }
         ) {
             Form {
+                if staleSource {
+                    Text(AppLocalization.string("源记录已变化，请重新打开并核对；当前输入仍保留。")).foregroundStyle(Color.appRisk)
+                }
                 TextField(AppLocalization.string("任务"), text: $title)
                 OptionalProjectDatePicker(AppLocalization.string("开始日期"), value: $startDate)
                 OptionalProjectDatePicker(AppLocalization.string("截止日期"), value: $dueDate)
                 Slider(value: $completion, in: 0...1, step: 0.05)
-                LabeledContent(AppLocalization.string("完成率"), value: "\(Int(completion * 100))%")
+                LabeledContent(AppLocalization.string("完成率"), value: "\(Int(completion * 100))%").monospacedDigit()
                 TextField(AppLocalization.string("备注"), text: $note, axis: .vertical)
                     .lineLimit(2...4)
                 AppBusinessFormDestructiveActionSection(title: AppLocalization.string("删除任务")) {
@@ -247,9 +282,16 @@ struct ProgressEditSheet: View {
 
     private var canSave: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (startDate.isEmpty || dueDate.isEmpty || startDate <= dueDate)
     }
 
     private func saveAndDismiss() {
+        guard store.canEditBusinessData, let original = BusinessDraftStore.fingerprint(item),
+              let latest = store.progressTasks.first(where: { $0.id == item.id }),
+              BusinessDraftStore.fingerprint(latest) == original else {
+            staleSource = true
+            return
+        }
         var updated = item
         updated.title = title
         updated.startDate = startDate

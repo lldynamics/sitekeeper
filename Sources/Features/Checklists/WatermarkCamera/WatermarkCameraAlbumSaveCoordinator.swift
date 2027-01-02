@@ -43,17 +43,7 @@ actor WatermarkCameraAlbumSaveCoordinator {
             // Always re-read after acquiring the gate. A stale window may already be delivered or deleted.
             current = try await storage.latest(photo)
             if let receipt = unrecordedReceipts[receiptKey] {
-                current.albumStatus = .completed
-                current.albumFailure = nil
-                current.albumAssetIdentifier = receipt.assetIdentifier
-                current.albumAttemptID = nil
-                do {
-                    current = try await storage.completeAlbumAttempt(current, receipt: receipt)
-                    unrecordedReceipts.removeValue(forKey: receiptKey)
-                    return WatermarkAlbumSaveOutcome(result: .success(count: 0), photo: current)
-                } catch {
-                    return uncertainPersistence(photo: current, error: error)
-                }
+                return await persistReceipt(receipt, for: current, key: receiptKey, storage: storage, savedCount: 0)
             }
             if current.albumStatus == .completed { return WatermarkAlbumSaveOutcome(result: .success(count: 0), photo: current) }
             guard current.albumAttemptID == nil else {
@@ -72,35 +62,52 @@ actor WatermarkCameraAlbumSaveCoordinator {
             do {
                 identifier = try await Self.write(data)
             } catch {
-                if error is WatermarkAlbumUnknownResultError {
-                    return uncertainPersistence(photo: current, error: error)
-                }
-                // Photos explicitly rejected the transaction. Clear the durable attempt before retry is allowed.
-                do {
-                    current = try await storage.resolveAlbumAttempt(current, retryConfirmed: true)
-                    current.albumStatus = .failed
-                    current.albumFailure = error.localizedDescription
-                    current = try await storage.updateStatus(current)
-                } catch let statusError {
-                    return uncertainPersistence(photo: current, error: statusError)
-                }
-                return WatermarkAlbumSaveOutcome(result: .error(message: error.localizedDescription), photo: current)
+                return await handleWriteFailure(error, photo: current, storage: storage)
             }
             let receipt = WatermarkAlbumReceipt(photoID: current.id, attemptID: attemptID, assetIdentifier: identifier, savedAt: Date())
             // Retain completion before touching disk so a failed status write cannot trigger another Photos write.
             unrecordedReceipts[receiptKey] = receipt
-            current.albumStatus = .completed
-            current.albumFailure = nil
-            current.albumAssetIdentifier = identifier
-            current.albumAttemptID = nil
-            do {
-                current = try await storage.completeAlbumAttempt(current, receipt: receipt)
-                unrecordedReceipts.removeValue(forKey: receiptKey)
-                return WatermarkAlbumSaveOutcome(result: .success(count: 1), photo: current)
-            } catch { return uncertainPersistence(photo: current, error: error) }
+            return await persistReceipt(receipt, for: current, key: receiptKey, storage: storage, savedCount: 1)
         } catch {
             return WatermarkAlbumSaveOutcome(result: .error(message: error.localizedDescription), photo: current)
         }
+    }
+
+    private func persistReceipt(
+        _ receipt: WatermarkAlbumReceipt, for photo: WatermarkCapturedPhoto,
+        key: String, storage: WatermarkCameraDraftStorage, savedCount: Int
+    ) async -> WatermarkAlbumSaveOutcome {
+        var current = photo
+        current.albumStatus = .completed
+        current.albumFailure = nil
+        current.albumAssetIdentifier = receipt.assetIdentifier
+        current.albumAttemptID = nil
+        do {
+            current = try await storage.completeAlbumAttempt(current, receipt: receipt)
+            unrecordedReceipts.removeValue(forKey: key)
+            return WatermarkAlbumSaveOutcome(result: .success(count: savedCount), photo: current)
+        } catch {
+            return uncertainPersistence(photo: current, error: error)
+        }
+    }
+
+    private func handleWriteFailure(
+        _ error: Error, photo: WatermarkCapturedPhoto, storage: WatermarkCameraDraftStorage
+    ) async -> WatermarkAlbumSaveOutcome {
+        var current = photo
+        if error is WatermarkAlbumUnknownResultError {
+            return uncertainPersistence(photo: current, error: error)
+        }
+        // Photos explicitly rejected the transaction. Clear the durable attempt before retry is allowed.
+        do {
+            current = try await storage.resolveAlbumAttempt(current, retryConfirmed: true)
+            current.albumStatus = .failed
+            current.albumFailure = error.localizedDescription
+            current = try await storage.updateStatus(current)
+        } catch let statusError {
+            return uncertainPersistence(photo: current, error: statusError)
+        }
+        return WatermarkAlbumSaveOutcome(result: .error(message: error.localizedDescription), photo: current)
     }
 
     func resolve(photo: WatermarkCapturedPhoto, storage: WatermarkCameraDraftStorage, retryConfirmed: Bool) async throws -> WatermarkCapturedPhoto {
@@ -132,8 +139,11 @@ actor WatermarkCameraAlbumSaveCoordinator {
                 identifier.set(request.placeholderForCreatedAsset?.localIdentifier)
             } completionHandler: { success, error in
                 if success {
-                    if let value = identifier.get() { continuation.resume(returning: value) }
-                    else { continuation.resume(throwing: WatermarkAlbumUnknownResultError()) }
+                    if let value = identifier.get() {
+                        continuation.resume(returning: value)
+                    } else {
+                        continuation.resume(throwing: WatermarkAlbumUnknownResultError())
+                    }
                 } else { continuation.resume(throwing: error ?? WatermarkPhotoAlbumWriter.WriteError()) }
             }
         }

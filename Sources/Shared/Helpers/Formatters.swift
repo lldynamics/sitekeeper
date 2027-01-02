@@ -4,6 +4,9 @@ import Foundation
 enum Formatters {
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
     private static let formatterCache = BusinessDateFormatterCache()
+    private static let isoFormatterCache = ISO8601FormatterCache()
+    private static let numberFormatterCache = CachedNumberFormatterStore()
+    private static let fileByteCountCache = CachedByteCountFormatterStore()
     private static let fallbackDateFormats = [
         "yyyy-MM-dd HH:mm:ss",
         "yyyy-M-d HH:mm:ss",
@@ -43,13 +46,16 @@ enum Formatters {
     static func parseDateOrDateTime(_ text: String, timeZone: TimeZone = .current) -> Date? {
         let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return nil }
-        if normalized.contains("T") {
-            for fractional in [true, false] {
-                if let value = makeISO8601Formatter(includeFractionalSeconds: fractional).date(from: normalized) {
-                    return value
-                }
-            }
+        switch parseASCIIUTCTimestamp(normalized) {
+        case .parsed(let date):
+            return date
+        case .invalidDateTime:
             return nil
+        case .unmatched:
+            break
+        }
+        if normalized.contains("T") {
+            return isoFormatterCache.date(from: normalized)
         }
         let utc = TimeZone(secondsFromGMT: 0)!
         let timestampFormatter = formatterCache.formatter("yyyy-MM-dd HH:mm:ss'Z'", timeZone: utc)
@@ -79,27 +85,36 @@ enum Formatters {
     }
 
     /// Friendly relative or short date for timeline and dashboard badges
-    static func displayRelativeOrShortDate(_ value: BusinessDateValue, timeZone: TimeZone = .current) -> String {
-        displayRelativeOrShortDate(value.storageText, timeZone: timeZone)
+    static func displayRelativeOrShortDate(
+        _ value: BusinessDateValue, timeZone: TimeZone = .current, now: Date = Date()
+    ) -> String {
+        guard let date = value.date(in: timeZone) else { return value.storageText }
+        return relativeDate(date, includesTime: value.includesTime, timeZone: timeZone, now: now)
     }
 
-    static func displayRelativeOrShortDate(_ text: String, timeZone: TimeZone = .current) -> String {
+    static func displayRelativeOrShortDate(_ text: String, timeZone: TimeZone = .current, now: Date = Date()) -> String {
         guard let date = parseDateOrDateTime(text, timeZone: timeZone) else { return text }
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) {
-            if text.contains(":") {
+        return relativeDate(date, includesTime: text.contains(":"), timeZone: timeZone, now: now)
+    }
+
+    private static func relativeDate(_ date: Date, includesTime: Bool, timeZone: TimeZone, now: Date) -> String {
+        var calendar = Calendar.current
+        calendar.timeZone = timeZone
+        if calendar.isDate(date, inSameDayAs: now) {
+            if includesTime {
                 let timeFormatter = formatterCache.formatter("HH:mm", timeZone: timeZone)
                 return "\(AppLocalization.string("今天")) \(timeFormatter.string(from: date))"
             }
             return AppLocalization.string("今天")
-        } else if calendar.isDateInYesterday(date) {
-            if text.contains(":") {
+        } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+                  calendar.isDate(date, inSameDayAs: yesterday) {
+            if includesTime {
                 let timeFormatter = formatterCache.formatter("HH:mm", timeZone: timeZone)
                 return "\(AppLocalization.string("昨天")) \(timeFormatter.string(from: date))"
             }
             return AppLocalization.string("昨天")
         } else {
-            let monthDayFormatter = formatterCache.formatter(text.contains(":") ? "MM-dd HH:mm" : "MM-dd", timeZone: timeZone)
+            let monthDayFormatter = formatterCache.formatter(includesTime ? "MM-dd HH:mm" : "MM-dd", timeZone: timeZone)
             return monthDayFormatter.string(from: date)
         }
     }
@@ -110,95 +125,37 @@ enum Formatters {
 
     /// 数字格式化（小数位可配）
     static func number(_ v: Double, minFraction: Int = 0, maxFraction: Int = 3) -> String {
-        let f = NumberFormatter()
-        f.locale = posixLocale
-        f.numberStyle = .decimal
-        f.usesGroupingSeparator = true
-        f.minimumFractionDigits = minFraction
-        f.maximumFractionDigits = maxFraction
-        return f.string(from: NSNumber(value: v)) ?? String(v)
+        numberFormatterCache.string(
+            from: NSNumber(value: v),
+            localeIdentifier: posixLocale.identifier,
+            usesGroupingSeparator: true,
+            minFraction: minFraction,
+            maxFraction: maxFraction
+        ) ?? String(v)
+    }
+
+    static func decimalString(
+        _ number: NSNumber,
+        locale: Locale = posixLocale,
+        usesGroupingSeparator: Bool = false,
+        minFraction: Int = 0,
+        maxFraction: Int = 3
+    ) -> String? {
+        numberFormatterCache.string(
+            from: number,
+            localeIdentifier: locale.identifier,
+            usesGroupingSeparator: usesGroupingSeparator,
+            minFraction: minFraction,
+            maxFraction: maxFraction
+        )
+    }
+
+    static func fileSize(_ byteCount: Int64) -> String {
+        fileByteCountCache.string(fromByteCount: byteCount)
     }
 
     /// 两位小数金额
     static func money(_ value: Decimal) -> String { money(decimal: value) }
-
-    /// 中文大写金额转换（用于现场防手滑录错大写校验）
-    static func chineseCurrencySpellout(_ text: String) -> String? {
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let decimal = Decimal(string: clean), decimal >= 0, decimal < 100_000_000_000 else {
-            return nil
-        }
-        if decimal == 0 { return "零元整" }
-
-        let digits = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"]
-        let integerUnits = ["", "拾", "佰", "仟"]
-        let sectionUnits = ["", "万", "亿"]
-
-        var source = decimal
-        var rounded = Decimal.zero
-        NSDecimalRound(&rounded, &source, 2, .plain)
-
-        let number = NSDecimalNumber(decimal: rounded)
-        let totalCents = Int64((number.doubleValue * 100).rounded())
-        let integerPart = totalCents / 100
-        let jiao = Int((totalCents % 100) / 10)
-        let fen = Int(totalCents % 10)
-
-        var result = ""
-
-        if integerPart > 0 {
-            var tempInt = integerPart
-            var sectionIndex = 0
-            var intStr = ""
-
-            while tempInt > 0 {
-                let section = Int(tempInt % 10_000)
-                if section > 0 {
-                    var secStr = ""
-                    var secTemp = section
-                    var unitIndex = 0
-                    var zeroFlag = false
-
-                    while secTemp > 0 {
-                        let digit = secTemp % 10
-                        if digit == 0 {
-                            if !zeroFlag && !secStr.isEmpty {
-                                secStr = digits[0] + secStr
-                                zeroFlag = true
-                            }
-                        } else {
-                            secStr = digits[digit] + integerUnits[unitIndex] + secStr
-                            zeroFlag = false
-                        }
-                        secTemp /= 10
-                        unitIndex += 1
-                    }
-                    intStr = secStr + sectionUnits[sectionIndex] + intStr
-                } else if !intStr.isEmpty && !intStr.hasPrefix(digits[0]) {
-                    intStr = digits[0] + intStr
-                }
-                tempInt /= 10_000
-                sectionIndex += 1
-            }
-            result += intStr + "元"
-        }
-
-        if jiao == 0 && fen == 0 {
-            result += "整"
-        } else {
-            if jiao > 0 {
-                result += digits[jiao] + "角"
-            } else if integerPart > 0 && fen > 0 {
-                result += "零"
-            }
-            if fen > 0 {
-                result += digits[fen] + "分"
-            } else if jiao > 0 {
-                result += "整"
-            }
-        }
-        return result
-    }
 
     static func money(decimal value: Decimal) -> String {
         guard !value.isNaN else { return "" }
@@ -211,6 +168,26 @@ enum Formatters {
         return text + String(repeating: "0", count: max(0, 2 - parts[1].count))
     }
 
+    /// 带千分位的两位小数金额（保持 Decimal 精度，仅用于界面与可读报表展示）
+    static func groupedMoney(decimal value: Decimal) -> String {
+        let raw = money(decimal: value)
+        guard !raw.isEmpty else { return "" }
+        let isNegative = raw.hasPrefix("-")
+        let unsigned = isNegative ? raw.dropFirst() : raw[...]
+        let parts = unsigned.split(separator: ".", omittingEmptySubsequences: false)
+        let intChars = Array(parts[0])
+        var grouped = ""
+        grouped.reserveCapacity(intChars.count + intChars.count / 3)
+        for (index, char) in intChars.enumerated() {
+            if index > 0 && (intChars.count - index).isMultiple(of: 3) {
+                grouped.append(",")
+            }
+            grouped.append(char)
+        }
+        let fraction = parts.count > 1 ? ".\(parts[1])" : ""
+        return (isNegative ? "-" : "") + grouped + fraction
+    }
+
     // DateFormatter supports concurrent formatting. The lock protects cache creation;
     // callers treat returned formatters as read-only, as with the previous static formatters.
     private final class BusinessDateFormatterCache: @unchecked Sendable {
@@ -220,24 +197,197 @@ enum Formatters {
         func formatter(_ format: String, timeZone: TimeZone) -> DateFormatter {
             lock.lock()
             defer { lock.unlock() }
-            let key = timeZone.identifier + "|" + format
+            let frozenZone = TimeZone(identifier: timeZone.identifier) ?? timeZone
+            let key = frozenZone.identifier + "|" + format
             if let cached = formatters[key] { return cached }
             let formatter = DateFormatter()
             formatter.locale = posixLocale
             formatter.calendar = Calendar(identifier: .gregorian)
-            formatter.timeZone = timeZone
+            formatter.timeZone = frozenZone
             formatter.dateFormat = format
             formatters[key] = formatter
             return formatter
         }
     }
+}
 
-    private static func makeISO8601Formatter(includeFractionalSeconds: Bool) -> ISO8601DateFormatter {
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.formatOptions = includeFractionalSeconds
-            ? [.withInternetDateTime, .withFractionalSeconds]
-            : [.withInternetDateTime]
-        return formatter
+private extension Formatters {
+    enum FastUTCParseResult {
+        case parsed(Date)
+        case invalidDateTime
+        case unmatched
+    }
+
+    /// Zero-allocation parser for standard UTC timestamps (`YYYY-MM-DDTHH:MM:SS(.f+)?Z`
+    /// and `YYYY-MM-DD HH:MM:SSZ`), avoiding ICU `ISO8601DateFormatter` init during bulk decode.
+    static func parseASCIIUTCTimestamp(_ text: String) -> FastUTCParseResult {
+        let utf8 = text.utf8
+        guard utf8.count >= 20, utf8.last == 0x5A else { return .unmatched }
+        var index = utf8.startIndex
+        guard let year = readFixedDigits(4, in: utf8, index: &index),
+              consumeASCII(0x2D, in: utf8, index: &index),
+              let month = readFixedDigits(2, in: utf8, index: &index),
+              consumeASCII(0x2D, in: utf8, index: &index),
+              let day = readFixedDigits(2, in: utf8, index: &index),
+              index < utf8.endIndex else { return .unmatched }
+        let separator = utf8[index]
+        guard separator == 0x54 || separator == 0x20 else { return .unmatched }
+        index = utf8.index(after: index)
+        guard let hour = readFixedDigits(2, in: utf8, index: &index),
+              consumeASCII(0x3A, in: utf8, index: &index),
+              let minute = readFixedDigits(2, in: utf8, index: &index),
+              consumeASCII(0x3A, in: utf8, index: &index),
+              let second = readFixedDigits(2, in: utf8, index: &index),
+              let fraction = readOptionalFraction(in: utf8, index: &index),
+              consumeASCII(0x5A, in: utf8, index: &index),
+              index == utf8.endIndex else { return .unmatched }
+        guard let days = gregorianDaysSinceEpoch(year: year, month: month, day: day),
+              (0...23).contains(hour), (0...59).contains(minute), (0...59).contains(second) else {
+            return .invalidDateTime
+        }
+        let seconds = Double(days * 86_400 + hour * 3_600 + minute * 60 + second) + fraction
+        return .parsed(Date(timeIntervalSince1970: seconds))
+    }
+
+    static func readFixedDigits(_ count: Int, in utf8: String.UTF8View, index: inout String.UTF8View.Index) -> Int? {
+        var value = 0
+        for _ in 0..<count {
+            guard index < utf8.endIndex else { return nil }
+            let byte = utf8[index]
+            guard byte >= 0x30, byte <= 0x39 else { return nil }
+            index = utf8.index(after: index)
+            value = value * 10 + Int(byte - 0x30)
+        }
+        return value
+    }
+
+    static func consumeASCII(_ ascii: UInt8, in utf8: String.UTF8View, index: inout String.UTF8View.Index) -> Bool {
+        guard index < utf8.endIndex, utf8[index] == ascii else { return false }
+        index = utf8.index(after: index)
+        return true
+    }
+
+    static func readOptionalFraction(in utf8: String.UTF8View, index: inout String.UTF8View.Index) -> Double? {
+        guard index < utf8.endIndex, utf8[index] == 0x2E else { return 0 }
+        index = utf8.index(after: index)
+        var fraction: Double = 0
+        var scale = 0.1
+        var hasDigit = false
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            guard byte >= 0x30, byte <= 0x39 else { break }
+            hasDigit = true
+            fraction += Double(byte - 0x30) * scale
+            scale *= 0.1
+            index = utf8.index(after: index)
+        }
+        return hasDigit ? fraction : nil
+    }
+
+    static func gregorianDaysSinceEpoch(year: Int, month: Int, day: Int) -> Int? {
+        guard (1...12).contains(month) else { return nil }
+        let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+        let maxDay: Int
+        switch month {
+        case 2: maxDay = isLeap ? 29 : 28
+        case 4, 6, 9, 11: maxDay = 30
+        default: maxDay = 31
+        }
+        guard (1...maxDay).contains(day) else { return nil }
+        let adjYear = month <= 2 ? year - 1 : year
+        let era = (adjYear >= 0 ? adjYear : adjYear - 399) / 400
+        let yoe = adjYear - era * 400
+        let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
+    }
+
+    final class ISO8601FormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private let withFractional: ISO8601DateFormatter
+        private let withoutFractional: ISO8601DateFormatter
+
+        init() {
+            let utc = TimeZone(secondsFromGMT: 0)
+            let fractional = ISO8601DateFormatter()
+            fractional.timeZone = utc
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            withFractional = fractional
+
+            let plain = ISO8601DateFormatter()
+            plain.timeZone = utc
+            plain.formatOptions = [.withInternetDateTime]
+            withoutFractional = plain
+        }
+
+        func date(from text: String) -> Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            if let value = withFractional.date(from: text) { return value }
+            return withoutFractional.date(from: text)
+        }
+    }
+
+    final class CachedNumberFormatterStore: @unchecked Sendable {
+        private struct Key: Hashable {
+            let localeIdentifier: String
+            let usesGroupingSeparator: Bool
+            let minFraction: Int
+            let maxFraction: Int
+        }
+
+        private let lock = NSLock()
+        private var formatters: [Key: NumberFormatter] = [:]
+
+        func string(
+            from number: NSNumber,
+            localeIdentifier: String,
+            usesGroupingSeparator: Bool,
+            minFraction: Int,
+            maxFraction: Int
+        ) -> String? {
+            let key = Key(
+                localeIdentifier: localeIdentifier,
+                usesGroupingSeparator: usesGroupingSeparator,
+                minFraction: minFraction,
+                maxFraction: maxFraction
+            )
+            lock.lock()
+            defer { lock.unlock() }
+            let formatter: NumberFormatter
+            if let cached = formatters[key] {
+                formatter = cached
+            } else {
+                let created = NumberFormatter()
+                created.locale = Locale(identifier: localeIdentifier)
+                created.numberStyle = .decimal
+                created.usesGroupingSeparator = usesGroupingSeparator
+                created.minimumFractionDigits = minFraction
+                created.maximumFractionDigits = maxFraction
+                if formatters.count >= 64 {
+                    formatters.removeAll(keepingCapacity: true)
+                }
+                formatters[key] = created
+                formatter = created
+            }
+            return formatter.string(from: number)
+        }
+    }
+
+    final class CachedByteCountFormatterStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private let formatter: ByteCountFormatter
+
+        init() {
+            let instance = ByteCountFormatter()
+            instance.countStyle = .file
+            formatter = instance
+        }
+
+        func string(fromByteCount bytes: Int64) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            return formatter.string(fromByteCount: bytes)
+        }
     }
 }

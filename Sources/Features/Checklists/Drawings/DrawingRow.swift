@@ -12,14 +12,24 @@ struct DrawingRow: View {
     var body: some View {
         Button(action: onOpen) {
             HStack(alignment: .center, spacing: AppSpacing.normal) {
-                Image(systemName: icon)
-                    .font(.title3)
-                    .foregroundStyle(Color.appDoc)
-                    .frame(width: 28)
+                VStack(spacing: 2) {
+                    Image(systemName: icon)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Color.appDoc)
+                    if !drawing.fileType.isEmpty {
+                        Text(drawing.fileType.uppercased())
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Color.appDoc)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                }
+                .frame(width: 40, height: 40)
+                .background(Color.appDocSurfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(title)
-                            .font(.body.weight(.medium))
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         if drawing.isCurrentVersion {
@@ -35,9 +45,12 @@ struct DrawingRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
-                    Text(openStatus.text)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(openStatus.isReady ? Color.appSuccess : Color.appWarning)
+                    Label(
+                        openStatus.text,
+                        systemImage: openStatus.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(openStatus.isReady ? Color.appSuccess : Color.appWarning)
                     if let failureText = ProjectDetailDrawingHelper.externalOpenFailureLine(for: drawing) {
                         Text(failureText)
                             .font(.caption2)
@@ -50,6 +63,7 @@ struct DrawingRow: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -104,9 +118,6 @@ struct DrawingRow: View {
     }
 
     private var accessibilityLabel: String {
-        if ProjectDetailDrawingHelper.requiresExternalViewer(drawing.fileType) {
-            return String(format: AppLocalization.string("用外部专业看图软件打开 %@"), title)
-        }
         return String(format: AppLocalization.string("打开图纸原件 %@"), title)
     }
 }

@@ -23,7 +23,7 @@ struct DataManagementSafetyHeaderSection: View {
                 stroke: Color.appStrokeSecondary.opacity(0.45)
             ) {
                 VStack(alignment: .leading, spacing: AppSpacing.tight) {
-                    Label(AppLocalization.string("数据安全状态"), systemImage: "externaldrive.badge.shield.half.filled")
+                    Label(AppLocalization.string("数据安全状态"), systemImage: AppSymbol.dataSecurity)
                         .font(.headline)
 
                     Text(AppLocalization.string("先看当前风险，再选择备份、修复、清理或导出；普通入口按处理顺序排列。"))

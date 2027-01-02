@@ -10,48 +10,85 @@ struct QuickNoteAttachmentStrip: View {
     let onPreview: (QuickNoteAttachment) -> Void
     let onRemove: (QuickNoteAttachment) -> Void
 
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(attachments) { attachment in
-                    ZStack(alignment: .topTrailing) {
-                        Button { onPreview(attachment) } label: {
-                            attachmentCard(attachment)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(
-                            attachment.attachmentKind == .audio
-                            ? AppLocalization.string("quick_note_attachment_play_audio_accessibility_label")
-                            : AppLocalization.string("quick_note_attachment_preview_accessibility_label")
-                        )
-                        .accessibilityValue("\(attachment.attachmentKind.title) \(label(for: attachment))")
-                        .accessibilityHint(
-                            attachment.attachmentKind == .audio
-                            ? AppLocalization.string("quick_note_attachment_play_audio_accessibility_hint")
-                            : AppLocalization.string("quick_note_attachment_preview_accessibility_hint")
-                        )
+    @ScaledMetric(relativeTo: .caption2) private var fileCardWidth: CGFloat = 130
 
-                        if showsRemoveButton {
-                            Button { onRemove(attachment) } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, .black.opacity(0.55))
-                            }
-                            .offset(x: 5, y: -5)
-                            .accessibilityLabel(AppLocalization.string("quick_note_attachment_remove_accessibility_label"))
-                            .accessibilityValue("\(attachment.attachmentKind.title) \(label(for: attachment))")
-                            .accessibilityHint(AppLocalization.string("quick_note_attachment_remove_accessibility_hint"))
-                        }
-                    }
-                }
+    var body: some View {
+        // A list of documents needs the names to distinguish identical icons.
+        // Keep the horizontal strip for mixed media and removable attachments.
+        if !showsRemoveButton, attachments.allSatisfy({ $0.attachmentKind == .file }) {
+            VStack(alignment: .leading, spacing: 6) {
+                attachmentButtons(asRows: true)
             }
-            .padding(.vertical, 4)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    attachmentButtons(asRows: false)
+                }
+                .padding(.vertical, 4)
+            }
         }
     }
 
+    private func attachmentButtons(asRows: Bool) -> some View {
+        ForEach(attachments) { attachment in
+            ZStack(alignment: .topTrailing) {
+                Button { onPreview(attachment) } label: {
+                    if asRows {
+                        fileRow(attachment)
+                    } else {
+                        attachmentCard(attachment)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    attachment.attachmentKind == .audio
+                    ? AppLocalization.string("quick_note_attachment_play_audio_accessibility_label")
+                    : AppLocalization.string("quick_note_attachment_preview_accessibility_label")
+                )
+                .accessibilityValue("\(attachment.attachmentKind.title) \(label(for: attachment))")
+                .accessibilityHint(
+                    attachment.attachmentKind == .audio
+                    ? AppLocalization.string("quick_note_attachment_play_audio_accessibility_hint")
+                    : AppLocalization.string("quick_note_attachment_preview_accessibility_hint")
+                )
+
+                if showsRemoveButton {
+                    Button { onRemove(attachment) } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .black.opacity(0.55))
+                    }
+                    .offset(x: 5, y: -5)
+                    .accessibilityLabel(AppLocalization.string("quick_note_attachment_remove_accessibility_label"))
+                    .accessibilityValue("\(attachment.attachmentKind.title) \(label(for: attachment))")
+                    .accessibilityHint(AppLocalization.string("quick_note_attachment_remove_accessibility_hint"))
+                }
+            }
+        }
+    }
+
+    private func fileRow(_ attachment: QuickNoteAttachment) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: attachment.attachmentKind.systemImage)
+                .foregroundStyle(.appWarning)
+            Text(label(for: attachment))
+                .lineLimit(3)
+                .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline)
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(Rectangle())
+    }
+
     private func attachmentCard(_ attachment: QuickNoteAttachment) -> some View {
-        VStack(spacing: 4) {
+        let isFile = attachment.attachmentKind == .file
+        return VStack(spacing: 4) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10)
                     .fill(Color(.secondarySystemBackground))
@@ -68,35 +105,14 @@ struct QuickNoteAttachmentStrip: View {
             Text(label(for: attachment))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(isFile ? 2 : 1)
+                .truncationMode(isFile ? .middle : .tail)
         }
-        .frame(width: 82)
+        .frame(width: isFile ? min(260, fileCardWidth) : 82)
     }
 
-    @ViewBuilder
     private func attachmentPreview(_ attachment: QuickNoteAttachment) -> some View {
-        switch attachment.attachmentKind {
-        case .photo, .drawing:
-            AsyncQuickNoteAttachmentImageView(fileName: attachment.fileName) { image in
-                image
-                    .resizable()
-                    .scaledToFill()
-            } placeholder: {
-                Image(systemName: attachment.attachmentKind.systemImage)
-                    .font(.title2)
-                    .foregroundStyle(.appWarning)
-            }
-        case .video:
-            if let image = QuickNoteAttachmentStorage.videoThumbnail(for: attachment.fileName) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: attachment.attachmentKind.systemImage)
-                    .font(.title2)
-                    .foregroundStyle(.appWarning)
-            }
-        case .audio, .file:
+        QuickNoteAttachmentThumbnail(attachment: attachment, maxPointSize: 120) {
             Image(systemName: attachment.attachmentKind.systemImage)
                 .font(.title2)
                 .foregroundStyle(.appWarning)
@@ -107,7 +123,7 @@ struct QuickNoteAttachmentStrip: View {
         if attachment.attachmentKind == .audio, let duration = attachment.displayDurationSeconds {
             return String(
                 format: AppLocalization.string("quick_note_attachment_audio_duration_format"),
-                duration
+                Int64(duration)
             )
         }
         if attachment.attachmentKind == .video,
@@ -129,6 +145,10 @@ struct QuickNoteAttachmentPreview: View {
     let attachment: QuickNoteAttachment
     @State private var previewImage: UIImage?
     @State private var attemptedImageLoad = false
+    @State private var videoPlayer: AVPlayer?
+    @State private var videoPlayerID = UUID()
+    @State private var videoObservation: NSKeyValueObservation?
+    @State private var videoError: String?
 
     var body: some View {
         NavigationStack {
@@ -144,16 +164,16 @@ struct QuickNoteAttachmentPreview: View {
                     filePreview
                 }
             }
-            .navigationTitle(pdfURL == nil ? attachment.attachmentKind.title : attachment.displayName)
+            .navigationTitle(inAppPreviewURL == nil ? attachment.attachmentKind.title : attachment.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(AppLocalization.string("quick_note_attachment_close_button")) { dismiss() }
                         .accessibilityIdentifier("quick-note-attachment-close")
                 }
-                if let pdfURL {
+                if let inAppPreviewURL {
                     ToolbarItem(placement: .primaryAction) {
-                        ShareLink(item: pdfURL) {
+                        ShareLink(item: inAppPreviewURL) {
                             Label(AppLocalization.string("quick_note_attachment_open_or_share"), systemImage: "square.and.arrow.up")
                         }
                         .accessibilityIdentifier("quick-note-pdf-share")
@@ -163,10 +183,11 @@ struct QuickNoteAttachmentPreview: View {
         }
     }
 
-    private var pdfURL: URL? {
+    private var inAppPreviewURL: URL? {
         guard attachment.attachmentKind == .file else { return nil }
         let url = QuickNoteAttachmentStorage.fileURL(for: attachment.fileName)
-        return AppFilePreviewRoute.route(for: url) == .pdf ? url : nil
+        let route = AppFilePreviewRoute.route(for: url)
+        return (route == .pdf || route == .cad) ? url : nil
     }
 
     @ViewBuilder
@@ -200,7 +221,37 @@ struct QuickNoteAttachmentPreview: View {
     @ViewBuilder
     private var videoPreview: some View {
         if QuickNoteAttachmentStorage.exists(fileName: attachment.fileName) {
-            VideoPlayer(player: AVPlayer(url: QuickNoteAttachmentStorage.fileURL(for: attachment.fileName)))
+            VideoPlayer(player: videoPlayer)
+                .onAppear {
+                    if videoPlayer == nil {
+                        let player = AVPlayer(url: QuickNoteAttachmentStorage.fileURL(for: attachment.fileName))
+                        videoPlayer = player
+                        videoObservation = player.observe(\.timeControlStatus, options: [.new]) { player, _ in
+                            Task { @MainActor [weak player] in
+                                guard let player, videoPlayer === player else { return }
+                                let coordinator = QuickNoteAudioPlaybackCoordinator.shared
+                                if player.timeControlStatus == .paused {
+                                    coordinator.endPlayback(id: videoPlayerID)
+                                } else if !coordinator.beginPlayback(id: videoPlayerID, onStop: { [weak player] in player?.pause() }) {
+                                    player.pause()
+                                    videoError = coordinator.playbackError ?? AppLocalization.string("操作失败")
+                                } else {
+                                    videoError = nil
+                                }
+                            }
+                        }
+                    }
+                }
+                .overlay { if let videoError { Text(videoError) } }
+                .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
+                    if QuickNoteAudioPlaybackCoordinator.lostOutput(notification) { videoPlayer?.pause() }
+                }
+                .onDisappear {
+                    videoObservation = nil
+                    QuickNoteAudioPlaybackCoordinator.shared.endPlayback(id: videoPlayerID)
+                    videoPlayer?.pause()
+                    videoPlayer = nil
+                }
         } else {
             ContentUnavailableView(AppLocalization.string("quick_note_attachment_video_missing"), systemImage: "exclamationmark.triangle")
         }
@@ -223,7 +274,7 @@ struct QuickNoteAttachmentPreview: View {
             VStack(spacing: 0) {
                 QuickNoteFilePreviewController(url: url)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if pdfURL == nil {
+                if inAppPreviewURL == nil {
                     fileDetails(url: url)
                 }
             }
@@ -298,7 +349,7 @@ struct QuickNoteInlineAudioAttachmentPlayer: View {
         }
         return String(
             format: AppLocalization.string("quick_note_attachment_audio_duration_format"),
-            duration
+            Int64(duration)
         )
     }
 }

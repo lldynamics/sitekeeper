@@ -10,6 +10,7 @@ extension QuotationView {
             templates: store.templates,
             projects: store.projects,
             formName: $formName,
+            formSectionName: $formSectionName,
             formUnit: $formUnit,
             formPrice: $formPrice,
             formQty: $formQty,
@@ -24,10 +25,7 @@ extension QuotationView {
             showQuoteDeleteConfirm: $showQuoteDeleteConfirm,
             onApplyTemplate: applyQuotationTemplate(_:),
             onCancel: { activeSheet = nil },
-            onSave: {
-                saveItem()
-                activeSheet = nil
-            },
+            onSave: saveItem,
             onDelete: {
                 if let editingId {
                     deleteQuotesWithUndo(ids: [editingId])
@@ -35,6 +33,11 @@ extension QuotationView {
                 }
             }
         )
+        .disabled(isSavingQuote)
+        .interactiveDismissDisabled(isSavingQuote)
+        .alert(quoteEditError, isPresented: Binding(get: { !quoteEditError.isEmpty }, set: { if !$0 { quoteEditError = "" } })) {
+            Button("OK") { quoteEditError = "" }
+        }
     }
 
     var generateQuoteForm: some View {
@@ -57,20 +60,41 @@ extension QuotationView {
     }
 
     var quotationExportForm: some View {
-        QuotationExportSheetView(
+        let rows = filtered
+        let selected = exportScope?.items(in: rows) ?? []
+        let summary = QuotationReferenceSummary(items: selected)
+        let needsCustomer = quoteCustomerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let meta = quotationDocumentMeta()
+        let projects = store.projects
+        return QuotationExportSheetView(
+            dataVersion: store.dataVersion,
+            scope: Binding(get: { exportScope }, set: { selectExportScope($0) }),
+            choices: QuotationExportScope.choices(rows),
+            projects: store.projects,
+            summary: summary,
+            needsCustomer: needsCustomer,
             quoteCustomerName: $quoteCustomerName,
             quoteProjectAddress: $quoteProjectAddress,
             quoteSignerName: $quoteSignerName,
             companyName: $companyName,
             companyPhone: $companyPhone,
             companyAddress: $companyAddress,
+            termsText: $quoteTermsTemplate,
+            bankAccountInfo: $quoteBankAccountInfo,
             quoteValidityDays: quoteValidityDays,
             isCompanyProfileComplete: isCompanyProfileComplete,
-            isPrimaryActionDisabled: filtered.isEmpty || !isCompanyProfileComplete,
+            isPrimaryActionDisabled: summary.amounts == nil || needsCustomer || !isCompanyProfileComplete,
             onCancel: { activeSheet = nil },
-            onExport: {
+            makePDF: { credit, logo in
+                ReportBuilder.makeQuotationPDF(
+                    title: AppLocalization.string("报价单"), items: selected, projects: projects,
+                    meta: meta, includeCredit: credit, logo: logo
+                )
+            },
+            onExport: { data in
+                guard !selected.isEmpty, !data.isEmpty else { return }
+                pendingQuotePDF = data
                 activeSheet = nil
-                exportQuotationPDF()
             }
         )
     }
@@ -87,9 +111,32 @@ extension QuotationView {
             onCancel: { activeSheet = nil },
             onSelectVersion: refreshContractWritePlan(versionName:),
             onConfirm: {
-                if applyContractWritePlan(versionName: contractWriteVersion) {
-                    activeSheet = nil
+                guard !writingContract else { return }
+                writingContract = true
+                Task { @MainActor in
+                    defer { writingContract = false }
+                    if await applyContractWritePlan(versionName: contractWriteVersion) { activeSheet = nil }
                 }
+            }
+        )
+        .disabled(writingContract)
+        .interactiveDismissDisabled(writingContract)
+    }
+
+    var csvImportForm: some View {
+        QuotationCSVImportSheet(
+            projects: store.projects,
+            targetProjectId: projectFilter ?? store.currentEntryProjectID,
+            onCancel: { activeSheet = nil },
+            onImport: { items in
+                guard store.canEditBusinessData else { return }
+                store.mergeQuoteItemsByID(items)
+                store.scheduleSave()
+                activeSheet = nil
+                operationNotice = .info(String(
+                    format: AppLocalization.string("quote.csv.importedNoticeFormat"),
+                    Int64(items.count)
+                ))
             }
         )
     }

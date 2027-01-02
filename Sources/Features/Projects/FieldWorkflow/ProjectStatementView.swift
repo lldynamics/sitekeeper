@@ -10,8 +10,7 @@ struct ProjectStatementView: View {
     @Environment(DataStore.self) private var store
     @State private var startDate = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
     @State private var endDate = Date()
-    @State private var previewURL: URL?
-    @State private var exportFailed = false
+    @State private var preview = ProjectReportPreview()
 
     private var liveProject: Project { store.projects.first { $0.id == project.id } ?? project }
     private var period: ProjectReportPeriod { ProjectReportPeriod(start: startDate, end: endDate) }
@@ -20,7 +19,7 @@ struct ProjectStatementView: View {
     }
 
     private func statementLines(for snapshot: ProjectCustomerStatement) -> [StatementPreviewLine] {
-        ReportBuilder.customerStatementLines(snapshot).enumerated().map {
+        ReportBuilder.customerStatementLines(snapshot, maskedAmount: AppPrivacyMask.isEnabledForDisplay ? AppPrivacyMask.placeholder : nil).enumerated().map {
             StatementPreviewLine(id: $0.offset, text: $0.element)
         }
     }
@@ -33,7 +32,7 @@ struct ProjectStatementView: View {
                 DatePicker(AppLocalization.string("开始日期"), selection: $startDate, displayedComponents: .date)
                 DatePicker(AppLocalization.string("结束日期"), selection: $endDate, displayedComponents: .date)
                 if !period.isValid {
-                    Text(AppLocalization.string("结束日期不能早于开始日期。")).foregroundStyle(.red)
+                    Text(AppLocalization.string("结束日期不能早于开始日期。")).foregroundStyle(Color.appRisk)
                 }
             }
             Section(AppLocalization.string("客户对账预览")) {
@@ -45,11 +44,9 @@ struct ProjectStatementView: View {
             }
             Section {
                 Button {
-                    do {
-                        previewURL = try ProjectReportPreviewFile.write(
-                            ReportBuilder.makeCustomerStatementPDF(snapshot), name: "customer-statement"
-                        )
-                    } catch { exportFailed = true }
+                    preview.prepare(name: "customer-statement", recordMilestone: true) {
+                        ReportBuilder.makeCustomerStatementPDF(snapshot)
+                    }
                 } label: {
                     Label(AppLocalization.string("预览客户对账 PDF"), systemImage: "doc.text.magnifyingglass")
                 }
@@ -60,9 +57,6 @@ struct ProjectStatementView: View {
         }
         .navigationTitle(AppLocalization.string("客户精简对账单"))
         .navigationBarTitleDisplayMode(.inline)
-        .appFilePreview($previewURL)
-        .alert(AppLocalization.string("无法生成报表"), isPresented: $exportFailed) {
-            Button(AppLocalization.string("关闭"), role: .cancel) { }
-        } message: { Text(AppLocalization.string("报表文件写入失败，请重试。")) }
+        .modifier(ProjectReportPreviewModifier(preview: preview))
     }
 }

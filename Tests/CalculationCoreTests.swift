@@ -1,9 +1,37 @@
+import SitekeeperCalc
 import Testing
 import Foundation
 @testable import sitekeeper
 
 @MainActor
 struct CalculationCoreTests {
+    private final class VectorBundle {}
+
+    @Test func sharedEarthworkAndSteelExamples() throws {
+        let file = try #require(Bundle(for: VectorBundle.self).url(forResource: "engineering-calculations-vectors", withExtension: "json"))
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        let group = try #require(json?["engineeringCalculations"] as? [String: Any])
+        for key in ["earthwork", "structuralSteel"] {
+            let cases = try #require(group[key] as? [[String: Double]])
+            #expect(cases.count >= 2)
+            for row in cases {
+                func field(_ name: String) throws -> Double { try #require(row[name]) }
+                if key == "earthwork" {
+                    let metric = try EngineeringCalculations.earthworkVolumeValidated(
+                        bottomLength: field("length"), bottomWidth: field("width"), depth: field("depth"),
+                        slopeRatio: field("slope"), workingMargin: field("margin"), swellFactor: field("swell")
+                    ).get()
+                    #expect(abs(metric.naturalVolumeM3 - (try field("natural"))) < 1e-8)
+                    #expect(abs(metric.looseVolumeM3 - (try field("loose"))) < 1e-8)
+                } else {
+                    let metric = try EngineeringCalculations.structuralSteelWeightValidated(
+                        unitWeightKgPerM: field("unitWeight"), lengthMeters: field("length"), quantity: field("quantity")
+                    ).get()
+                    #expect(abs(metric.totalWeightKg - (try field("totalKg"))) < 1e-8)
+                }
+            }
+        }
+    }
 
     @Test func calculatorProjectWorkflowRequiresAnExplicitExistingProject() {
         let first = UUID()
@@ -136,6 +164,16 @@ struct CalculationCoreTests {
         let d1 = EngineeringCalculations.voltageDrop(current: 20, length: 50, section: 4, voltage: 220, isLoopLength: false, resistivity: 0.0175)
         let d2 = EngineeringCalculations.voltageDrop(current: 20, length: 50, section: 4, voltage: 220, isLoopLength: true, resistivity: 0.0175)
         #expect(d2.resistance < d1.resistance)
+    }
+
+    @Test func voltageDropThreePhaseUsesSqrtThreeInsteadOfTwoWayLoop() {
+        let singlePhase = EngineeringCalculations.voltageDrop(
+            current: 50, length: 100, section: 16, voltage: 380, isLoopLength: false, resistivity: 0.0175, isThreePhase: false
+        )
+        let threePhase = EngineeringCalculations.voltageDrop(
+            current: 50, length: 100, section: 16, voltage: 380, isLoopLength: false, resistivity: 0.0175, isThreePhase: true
+        )
+        #expect(abs(threePhase.dropV / singlePhase.dropV - sqrt(3) / 2) < 0.000_1)
     }
 
     @Test func voltageDropValidatedRejectsNaN() {
@@ -280,6 +318,25 @@ struct CalculatorDraftCommitTests {
     }
 
     @Test(arguments: [CalculatorProjectDraftRequest.Kind.materialSheet, .quoteItem])
+    func restoreBlocksAlreadyPresentedDraft(kind: CalculatorProjectDraftRequest.Kind) async throws {
+        let store = try await newStore()
+        let target = Project(name: "Target", location: "")
+        store.replaceProjects([target])
+        let request = CalculatorProjectDraftRequest(kind: kind, projectId: target.id)
+        var pending: CalculatorProjectDraftRequest? = request
+        store.isApplyingBackup = true
+        defer { store.isApplyingBackup = false }
+        let result = CalculatorProjectDraftCommitter.commit(request, pending: &pending, title: "R", copyText: "N", store: store)
+        guard case .ignored = result else {
+            Issue.record("Write during restore")
+            return
+        }
+        #expect(pending?.id == request.id)
+        #expect(store.materialSheetDrafts.isEmpty)
+        #expect(store.quoteItems.isEmpty)
+    }
+
+    @Test(arguments: [CalculatorProjectDraftRequest.Kind.materialSheet, .quoteItem])
     func cancellationDoesNotWrite(kind: CalculatorProjectDraftRequest.Kind) async throws {
         let store = try await newStore()
         let target = Project(name: "Target", location: "")
@@ -332,7 +389,7 @@ struct CalculatorDraftCommitTests {
         store.replaceProjects([other, target])
         let request = CalculatorProjectDraftRequest(kind: kind, projectId: target.id)
         var pending: CalculatorProjectDraftRequest? = request
-        store.deleteProject(target.id)
+        try await store.deleteProject(target.id)
         let outcome = CalculatorProjectDraftCommitter.commit(request, pending: &pending, title: "Result", copyText: "Note", store: store)
         guard case .missingProject = outcome else {
             Issue.record("Deleted target must reject confirmation")
@@ -341,5 +398,45 @@ struct CalculatorDraftCommitTests {
         #expect(pending == nil)
         #expect(store.projects.map(\.id) == [other.id])
         #expect(store.materialSheetDrafts.isEmpty && store.quoteItems.isEmpty)
+    }
+
+    @Test(arguments: [CalculatorProjectDraftRequest.Kind.materialSheet, .quoteItem])
+    func commitsStructuredMaterialItemsIndividually(kind: CalculatorProjectDraftRequest.Kind) async throws {
+        let store = try await newStore()
+        let project = Project(name: "Concrete", location: "")
+        store.replaceProjects([project])
+        let items = [
+            CalculatorMaterialDraft(name: "水泥", quantity: NumericInputSupport.quantity("12"), unit: "袋"),
+            CalculatorMaterialDraft(name: "中砂", quantity: NumericInputSupport.quantity("0.85"), unit: "m³")
+        ]
+        let request = CalculatorProjectDraftRequest(
+            kind: kind,
+            projectId: project.id,
+            structuredMaterialItems: items
+        )
+        var pending: CalculatorProjectDraftRequest? = request
+        let outcome = CalculatorProjectDraftCommitter.commit(
+            request, pending: &pending, title: "混凝土算量", copyText: "Summary", store: store
+        )
+        guard case .saved = outcome else {
+            Issue.record("Structured draft should save")
+            return
+        }
+        if kind == .materialSheet {
+            let draft = try #require(store.materialSheetDrafts.first)
+            #expect(draft.items.count == 2)
+            #expect(draft.items.map(\.name) == ["水泥", "中砂"])
+            #expect(draft.items.map(\.unit) == ["袋", "m³"])
+        } else {
+            #expect(store.quoteItems.count == 2)
+            #expect(store.quoteItems.map(\.name) == ["水泥", "中砂"])
+        }
+    }
+}
+
+extension CalculationCoreTests {
+    @Test func breakerLoadMatchesBothSharedSixteenAmpVectors() {
+        #expect(EngineeringCalculations.recommendedBreaker(current: 16, safetyFactor: LoadType.socket.factor) == 20)
+        #expect(EngineeringCalculations.recommendedBreaker(current: 16, safetyFactor: LoadType.power.factor) == 25)
     }
 }

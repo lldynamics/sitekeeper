@@ -1,12 +1,14 @@
 import SwiftUI
 
 struct QuickToolCategoryListView: View {
+    @State private var query = ""
+    @State private var selectedSection: String?
     private let sectionOrder = ["电气", "土建", "通用"]
     @AppStorage(UserPreferenceKeys.favoriteCalculators) private var favoriteRaw = ""
     @AppStorage(UserPreferenceKeys.recentQuickTools) private var recentRaw = ""
 
     private var allTools: [QuickToolItem] {
-        CalculatorDestination.allCases.map(QuickToolItem.init) + [watermarkCameraTool]
+        CalculatorDestination.allCases.map(QuickToolItem.init)
     }
 
     private var favoriteTitles: [String] {
@@ -33,86 +35,105 @@ struct QuickToolCategoryListView: View {
         }
     }
 
+    private var displayedSections: [String] {
+        if let selectedSection, availableSections.contains(selectedSection) {
+            return [selectedSection]
+        }
+        return availableSections
+    }
+
     var body: some View {
         List {
-            if !favoriteTools.isEmpty {
-                Section(AppLocalization.string("常用工具")) {
-                    ForEach(favoriteTools) { tool in
-                        QuickToolNavigationRow(tool: tool, color: quickToolColor(for: tool.section))
+            if !ToolSearch.normalized(query).isEmpty {
+                let matches = ToolSearch.calculators(query)
+                if matches.isEmpty {
+                    ContentUnavailableView(AppLocalization.string("没有匹配工具"), systemImage: "magnifyingglass")
+                }
+                ForEach(matches) { tool in
+                    QuickToolNavigationRow(tool: tool, color: quickToolColor(for: tool.section))
+                }
+            } else {
+                defaultSections
+            }
+        }
+        .navigationTitle(AppLocalization.string("toolbox.catalog.calculators.title"))
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: AppLocalization.string("搜索计算工具、关键词或拼音"))
+    }
+
+    @ViewBuilder
+    private var defaultSections: some View {
+        Section {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: AppSpacing.tight) {
+                    sectionFilterChip(title: AppLocalization.string("全部"), section: nil)
+                    ForEach(availableSections, id: \.self) { section in
+                        sectionFilterChip(title: localizedQuickToolSectionName(section), section: section)
                     }
                 }
+                .padding(.vertical, 2)
             }
+        } header: {
+            Text(AppLocalization.string("选择专业"))
+        }
 
-            if !recentTools.isEmpty {
-                Section(AppLocalization.string("最近使用")) {
-                    ForEach(recentTools.prefix(5)) { tool in
-                        QuickToolNavigationRow(tool: tool, color: quickToolColor(for: tool.section))
-                    }
-                }
-            }
-
-            Section(AppLocalization.string("选择专业")) {
-                ForEach(availableSections, id: \.self) { section in
-                    NavigationLink { QuickToolSectionView(section: section) } label: {
-                        ToolRow(
-                            icon: quickToolIcon(for: section),
-                            title: localizedQuickToolSectionName(section),
-                            desc: String(
-                                format: AppLocalization.string("%lld 个常用工具"),
-                                Int64(allTools.filter { $0.section == section }.count)
-                            ),
-                            color: quickToolColor(for: section)
-                        )
-                    }
+        if selectedSection == nil && !favoriteTools.isEmpty {
+            Section(AppLocalization.string("常用工具")) {
+                ForEach(favoriteTools) { tool in
+                    QuickToolNavigationRow(tool: tool, color: quickToolColor(for: tool.section))
                 }
             }
         }
-        .navigationTitle(AppLocalization.string("快捷工具"))
+
+        if selectedSection == nil && !recentTools.isEmpty {
+            Section(AppLocalization.string("最近使用")) {
+                ForEach(recentTools.prefix(5)) { tool in
+                    QuickToolNavigationRow(tool: tool, color: quickToolColor(for: tool.section))
+                }
+            }
+        }
+
+        ForEach(displayedSections, id: \.self) { section in
+            let tools = allTools.filter { $0.section == section }
+            Section(localizedQuickToolSectionName(section)) {
+                ForEach(tools) { tool in
+                    QuickToolNavigationRow(tool: tool, color: quickToolColor(for: section))
+                }
+            }
+        }
+    }
+
+    private func sectionFilterChip(title: String, section: String?) -> some View {
+        let isSelected = selectedSection == section
+        return Button {
+            selectedSection = section
+        } label: {
+            HStack(spacing: 4) {
+                if let section {
+                    Image(systemName: quickToolIcon(for: section))
+                        .font(.caption.weight(.semibold))
+                }
+                Text(title)
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
+            .background(isSelected ? Color.appPrimaryAction : Color.appSubCardBackground, in: Capsule())
+            .foregroundStyle(isSelected ? Color.appOnPrimaryAction : Color.primary)
+            .overlay(
+                Capsule()
+                    .stroke(isSelected ? Color.appPrimaryAction : Color.appEngineeringStroke, lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func orderedTools(matching titles: [String]) -> [QuickToolItem] {
         titles.compactMap { title in
             allTools.first { $0.title == title }
         }
-    }
-
-    private var watermarkCameraTool: QuickToolItem {
-        QuickToolItem(
-            icon: "camera.aperture",
-            title: AppLocalization.string("水印相机"),
-            desc: AppLocalization.string("独立拍照并导出带工程水印的现场图片"),
-            section: "通用",
-            destination: .watermarkCamera
-        )
-    }
-}
-
-struct QuickToolSectionView: View {
-    let section: String
-    @State private var searchText = ""
-
-    private var tools: [QuickToolItem] {
-        let items = CalculatorDestination.allCases.map(QuickToolItem.init).filter { $0.section == section }
-        return SearchMatcher.filter(items, keyword: searchText)
-    }
-
-    var body: some View {
-        List {
-            if tools.isEmpty {
-                ContentUnavailableView(AppLocalization.string("没有匹配工具"), systemImage: "magnifyingglass")
-            } else {
-                Section(localizedQuickToolSectionName(section)) {
-                    ForEach(tools) { tool in
-                        QuickToolNavigationRow(tool: tool, color: quickToolColor(for: section))
-                    }
-                }
-            }
-        }
-        .searchable(
-            text: $searchText,
-            prompt: String(format: AppLocalization.string("搜索%@工具"), localizedQuickToolSectionName(section))
-        )
-        .navigationTitle(localizedQuickToolSectionName(section))
     }
 }
 
@@ -132,7 +153,7 @@ private struct QuickToolNavigationRow: View {
 
     var body: some View {
         NavigationLink {
-            tool.destination.view
+            tool.destination.destination
                 .onAppear { rememberRecentTool() }
         } label: {
             ToolRow(
@@ -166,9 +187,7 @@ private struct QuickToolNavigationRow: View {
     }
 
     private func rememberRecentTool() {
-        var titles = recentRaw.split(separator: "\n").map(String.init).filter { $0 != tool.title }
-        titles.insert(tool.title, at: 0)
-        recentRaw = titles.prefix(8).joined(separator: "\n")
+        recentRaw = ToolSearch.recent(recentRaw, adding: tool.title)
     }
 }
 
@@ -177,7 +196,7 @@ struct QuickToolItem: Identifiable {
     let title: String
     let desc: String
     let section: String
-    let destination: QuickToolDestination
+    let destination: CalculatorDestination
 
     var id: String { title }
 
@@ -190,36 +209,13 @@ struct QuickToolItem: Identifiable {
         title = def.title
         desc = def.desc
         section = def.section
-        destination = .calculator(def)
-    }
-
-    init(icon: String, title: String, desc: String, section: String, destination: QuickToolDestination) {
-        self.icon = icon
-        self.title = title
-        self.desc = desc
-        self.section = section
-        self.destination = destination
+        destination = def
     }
 }
 
 extension QuickToolItem: Searchable {
     var searchableFields: [String] {
         [title, desc, localizedTitle, localizedDescription]
-    }
-}
-
-enum QuickToolDestination {
-    case calculator(CalculatorDestination)
-    case watermarkCamera
-
-    @MainActor @ViewBuilder
-    var view: some View {
-        switch self {
-        case .calculator(let destination):
-            destination.destination
-        case .watermarkCamera:
-            WatermarkCameraToolView()
-        }
     }
 }
 

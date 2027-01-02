@@ -5,6 +5,18 @@ import Testing
 
 @MainActor
 struct DashboardSummaryTests {
+    @Test func todayReportRequiresOneProjectOrAnExplicitLiveSelection() {
+        let first = Project(name: "同名工程", location: "东区")
+        let second = Project(name: "同名工程", location: "西区")
+        let projects = [first, second]
+        #expect(TodayFieldReportEntry.target(in: [], selectedID: nil) == nil)
+        #expect(TodayFieldReportEntry.target(in: [first], selectedID: nil)?.id == first.id)
+        #expect(TodayFieldReportEntry.target(in: projects, selectedID: nil) == nil)
+        #expect(TodayFieldReportEntry.target(in: projects, selectedID: first.id)?.id == first.id)
+        #expect(TodayFieldReportEntry.target(in: projects, selectedID: second.id)?.id == second.id)
+        #expect(TodayFieldReportEntry.target(in: [first], selectedID: second.id) == nil)
+    }
+
     @Test func decimalMoneyManualFallbackAndDraftRulesMatchExistingBusinessMetrics() {
         let projects = ProjectStore()
         let finance = FinanceStore()
@@ -64,8 +76,9 @@ struct DashboardSummaryTests {
         let summary = DashboardSummaryBuilder.build(fixedDayInput(copying: DashboardSummaryInput(projectStore: projects, financeStore: finance), at: "2026-10-28T04:00:00Z"))
         #expect(summary.activeProjects.map(\.id) == [active.id, paused.id])
         #expect(summary.todayLogs.map(\.id) == [logs[0].id, logs[1].id, logs[3].id])
-        #expect(summary.todayTodos.map(\.id) == [todos[0].id, todos[3].id])
-        #expect(summary.openTodos.count == 2)
+        #expect(summary.todayTodos.map(\.id) == [todos[0].id, todos[1].id, todos[3].id])
+        #expect(summary.todayTodoCountsByProject == [active.id: 1, paused.id: 1])
+        #expect(summary.openTodos.count == 3)
         #expect(summary.overdueTasks.count == 1)
         #expect(summary.overdueTodos.isEmpty)
         #expect(summary.projectsWithoutTodayLogCount == 0)
@@ -105,11 +118,15 @@ struct DashboardSummaryTests {
 
         let input = fixedDayInput(copying: DashboardSummaryInput(projectStore: projects, financeStore: finance), at: "2026-10-28T04:00:00Z")
         let summary = DashboardSummaryBuilder.build(input)
-        #expect(summary.overdueItems.count == 8)
+        #expect(summary.overdueItems.count == 9)
         #expect(summary.overdueItems.count == summary.overdueTodos.count + summary.overdueTasks.count)
-        #expect(summary.overdueItems.map(\.title) == ["待办 20", "任务 21", "任务 23", "待办 23", "任务 24", "待办 25", "任务 26", "待办 27"])
-        #expect(Set(summary.overdueItems.map(\.id)).count == 8)
-        #expect(Array(summary.overdueItems.prefix(6)).map(\.title).last == "待办 25")
+        #expect(summary.overdueItems.map(\.title) == ["无项目", "待办 20", "任务 21", "任务 23", "待办 23", "任务 24", "待办 25", "任务 26", "待办 27"])
+        #expect(Set(summary.overdueItems.map(\.id)).count == 9)
+        #expect(Array(summary.overdueItems.prefix(6)).map(\.title).last == "任务 24")
+        #expect(summary.prioritiesByProject[active.id]?.count == 4)
+        #expect(summary.prioritiesByProject[active.id]?.first?.id == todos[0].id)
+        #expect(summary.prioritiesByProject[paused.id]?.count == 1)
+        #expect(summary.prioritiesByProject[completed.id] == nil)
     }
 
     @Test func overdueSortingUsesTheProjectTimezoneForMixedDateTypes() {
@@ -123,16 +140,23 @@ struct DashboardSummaryTests {
         #expect(items.map(\.title) == ["date only", "local morning"])
     }
 
-    @Test func warehouseAndReceiptsKeepExistingLinkAndDraftSemantics() {
+    @Test func warehouseAndReceiptCountsUseValidLinksAndExcludeDrafts() {
         let projects = ProjectStore()
         let finance = FinanceStore()
         let project = Project(name: "在建", location: "")
         let completed = Project(name: "完工", location: "", status: .completed)
         projects.setProjects([project, completed])
         let expense = ProjectFinancialRecord(projectId: project.id, amount: 2, dueDate: BusinessDateValue(legacyText: "2026-10-28"))
-        let linked = ProjectFinancialRecord(projectId: project.id, amount: 3, linkedDocumentIds: [UUID()])
+        let receipt = ProjectDocument(projectId: project.id, title: "票据", fileName: "receipt.pdf")
+        let linked = ProjectFinancialRecord(projectId: project.id, amount: 3, linkedDocumentIds: [receipt.id])
+        let settled = ProjectFinancialRecord(
+            projectId: project.id, amount: 6, linkedDocumentIds: [UUID()],
+            dueDate: BusinessDateValue(legacyText: "2026-10-28"), reminderStatus: .done
+        )
         let draft = ProjectFinancialRecord(projectId: project.id, amount: 4, status: .draft, dueDate: BusinessDateValue(legacyText: "2026-10-28"))
-        projects.setProjectFinancialRecords([expense, linked, draft, ProjectFinancialRecord(projectId: completed.id, amount: 5)])
+        let archived = ProjectFinancialRecord(projectId: project.id, amount: 7, status: .archived, dueDate: BusinessDateValue(legacyText: "2026-10-28"))
+        projects.setProjectDocuments([receipt])
+        projects.setProjectFinancialRecords([expense, linked, settled, draft, archived, ProjectFinancialRecord(projectId: completed.id, amount: 5)])
         let movements = [
             ProjectWarehouseMovement(projectId: project.id, date: BusinessDateValue(legacyText: "2026-10-28"), materialName: "电线", unit: "m", quantity: 2, createdAt: BusinessDateValue(legacyText: "2026-10-28 08:00")),
             ProjectWarehouseMovement(projectId: project.id, date: BusinessDateValue(legacyText: "2026-10-27"), movementType: .outbound, materialName: "电线", unit: "m", quantity: 3, createdAt: BusinessDateValue(legacyText: "2026-10-28 09:00")),
@@ -140,124 +164,79 @@ struct DashboardSummaryTests {
         ]
         projects.setProjectWarehouseMovements(movements)
         let summary = DashboardSummaryBuilder.build(fixedDayInput(copying: DashboardSummaryInput(projectStore: projects, financeStore: finance), at: "2026-10-28T04:00:00Z"))
-        #expect(summary.unattachedReceiptCount == [expense, linked, draft].filter { $0.requiresAttachment && $0.linkedDocumentIds.isEmpty }.count)
+        #expect(summary.unattachedReceiptCount == 2)
         #expect(summary.unsettledFinancialCount == 1)
         #expect(summary.warehouseTodayMovementCount == 1)
         #expect(summary.warehouseNegativeCount == 1)
         #expect(summary.warehouseStockLines[0].quantity == -1)
         #expect(summary.recentWarehouseMovements.map(\.id) == [movements[1].id, movements[0].id])
     }
+}
 
-    @Test func cacheHitsDoNotCaptureOrBuildAndUnrelatedMutationsDoNotInvalidate() {
-        let projects = ProjectStore()
-        let finance = FinanceStore()
-        let cache = DashboardSummaryCache()
-        var captures = 0
-        for _ in 0..<1_000 {
-            _ = cache.value(revision: DashboardSummaryRevision(projectStore: projects, financeStore: finance)) {
-                captures += 1
-                return DashboardSummaryInput(projectStore: projects, financeStore: finance)
-            }
-        }
-        #expect(captures == 1)
-        #expect(cache.buildCount == 1)
-        projects.setHistoryRecords([])
-        projects.setProjectContacts([])
-        projects.setQuickNotes([])
-        projects.setProjectDrawings([])
-        _ = cache.value(revision: DashboardSummaryRevision(projectStore: projects, financeStore: finance)) {
-            captures += 1
-            return DashboardSummaryInput(projectStore: projects, financeStore: finance)
-        }
-        #expect(captures == 1)
-        #expect(cache.buildCount == 1)
-    }
+// MARK: - Contracts and business scope
 
-    @Test func cacheHitStillRegistersVersionObservation() async {
-        let projects = ProjectStore()
-        let finance = FinanceStore()
-        let cache = DashboardSummaryCache()
-        func get() {
-            _ = cache.value(revision: DashboardSummaryRevision(projectStore: projects, financeStore: finance)) {
-                DashboardSummaryInput(projectStore: projects, financeStore: finance)
-            }
-        }
-        get()
-        await confirmation(expectedCount: 1) { changed in
-            withObservationTracking {
-                get()
-            } onChange: {
-                changed()
-            }
-            projects.setDailyLogs([])
-        }
-        get()
-        #expect(cache.buildCount == 2)
-    }
-
-    @Test func everyRelevantCollectionAndSameCountEditsInvalidate() {
-        let projects = ProjectStore()
-        let finance = FinanceStore()
-        let project = Project(name: "原项目", location: "", contractAmount: 100)
-        projects.setProjects([project])
-        let mutations: [() -> Void] = [
-            { projects.setProjects([Project(id: project.id, name: "更名", location: "", status: .paused, contractAmount: 200)]) },
-            { projects.setDailyLogs([]) }, { projects.setSiteTodos([]) }, { projects.setProgressTasks([]) },
-            { projects.setProjectFinancialRecords([]) }, { projects.setProjectDocuments([]) },
-            { projects.setProjectWarehouseMovements([]) }, { finance.setMaterialItems([]) },
-            { finance.setQuoteItems([]) }, { finance.setLaborRecords([]) }
+extension DashboardSummaryTests {
+    @Test func contractDrilldownReconcilesManualAndOlderCollectionsWithDashboardTotals() {
+        let manual = Project(name: "手填", location: "", status: .paused, contractAmount: 3000, paidAmount: 2000)
+        let older = Project(name: "旧流水", location: "", contractAmount: 12000, paidAmount: 700)
+        let overpaid = Project(name: "超收", location: "", contractAmount: 100)
+        let unpaid = Project(name: "未收", location: "", contractAmount: 500)
+        let completed = Project(name: "已完成", location: "", status: .completed, contractAmount: 900, paidAmount: 400)
+        let archived = Project(name: "已归档", location: "", status: .archived, contractAmount: 900, paidAmount: 400)
+        let projects = [manual, older, overpaid, unpaid, completed, archived]
+        let records = [
+            ProjectFinancialRecord(projectId: manual.id, direction: .income, category: .collection, amount: 100, status: .draft),
+            ProjectFinancialRecord(projectId: manual.id, direction: .income, category: .collection, amount: 200, status: .archived),
+            ProjectFinancialRecord(projectId: older.id, date: BusinessDateValue(legacyText: "2026-08-01"),
+                                   direction: .income, category: .receipt, amount: 600),
+            ProjectFinancialRecord(projectId: overpaid.id, direction: .income, category: .collection, amount: 110),
+            ProjectFinancialRecord(projectId: unpaid.id, direction: .income, category: .paymentRequest, amount: 300)
         ]
-        let cache = DashboardSummaryCache()
-        func get() -> DashboardSummaryModel {
-            cache.value(revision: DashboardSummaryRevision(projectStore: projects, financeStore: finance)) {
-                DashboardSummaryInput(projectStore: projects, financeStore: finance)
-            }
-        }
-        _ = get()
-        for (index, mutate) in mutations.enumerated() {
-            mutate()
-            _ = get()
-            #expect(cache.buildCount == index + 2)
-        }
-        #expect(get().businessSummary.contractAmount == 200)
-        projects.setProjects([Project(id: project.id, name: "完工", location: "", status: .completed, contractAmount: 200)])
-        #expect(get().activeProjects.isEmpty)
-        #expect(get().businessSummary.contractAmount == 0)
+        let store = ProjectStore()
+        store.setProjects(projects)
+        store.setProjectFinancialRecords(records)
+        let input = fixedDayInput(copying: DashboardSummaryInput(projectStore: store, financeStore: FinanceStore()), at: "2026-10-28T04:00:00Z")
+        let summary = DashboardSummaryBuilder.build(input).businessSummary
+        let balances = projects.map { ProjectContractBalance(project: $0, records: store.projectFinancialRecords(for: $0.id)) }
+        let collected = balances.compactMap { $0.matchingAmount(for: .contractPaid) }
+        let outstanding = balances.compactMap { $0.matchingAmount(for: .contractUnpaid) }
+        #expect(collected == [2000, 600, 110])
+        #expect(outstanding == [1000, 11400, 500])
+        #expect(collected.reduce(MoneyValue.zero, +) == summary.paidAmount)
+        #expect(outstanding.reduce(MoneyValue.zero, +) == summary.scope?.contractUnpaid)
     }
 
-    @Test func dayAndTimezoneChangesInvalidateWithoutRecordEdits() {
-        let clock = DashboardSummaryTestClock()
-        let projects = ProjectStore(now: { clock.now }, calendar: { clock.calendar })
-        let finance = FinanceStore()
-        let plan = ProjectPaymentPlan(title: "收款", direction: .income, counterparty: "客户", installments: [
-            ProjectPaymentInstallment(title: "一期", dueDate: BusinessDateValue(legacyText: "2026-10-29"), amount: 100)
-        ])
-        let project = Project(name: "跨日", location: "", expectedEndDate: BusinessDateValue(legacyText: "2026-10-27"), contractAmount: 100, paymentPlans: [plan])
-        projects.setProjects([project])
-        projects.setDailyLogs([log(projectID: project.id)])
-        projects.setSiteTodos([todo(projectID: project.id)])
-        let cache = DashboardSummaryCache()
-        func get() -> DashboardSummaryModel {
-            cache.value(revision: DashboardSummaryRevision(projectStore: projects, financeStore: finance)) {
-                DashboardSummaryInput(projectStore: projects, financeStore: finance)
-            }
-        }
-        #expect(get().todayLogs.count == 1)
-        #expect(get().businessSummary.scope?.duePlanAmount == 0)
-        #expect(get().businessSummary.scope?.futurePlanAmount == 100)
-        clock.now = ISO8601DateFormatter().date(from: "2026-10-28T16:00:00Z")!
-        #expect(projects.refreshDateSensitiveStateIfNeeded())
-        #expect(get().todayLogs.isEmpty)
-        #expect(get().overdueTodos.count == 1)
-        #expect(get().businessSummary.scope?.duePlanAmount == 100)
-        #expect(get().businessSummary.scope?.futurePlanAmount == 0)
-        #expect(cache.buildCount == 2)
-        clock.calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
-        #expect(projects.refreshDateSensitiveStateIfNeeded())
-        #expect(get().todayLogs.count == 1)
-        #expect(get().businessSummary.scope?.duePlanAmount == 0)
-        #expect(get().businessSummary.scope?.futurePlanAmount == 100)
-        #expect(cache.buildCount == 3)
+    @Test func contractDrilldownIsIndependentOfInstallmentBalances() {
+        let installment = ProjectPaymentInstallment(title: "首期", dueDate: .today(), amount: 2000)
+        let plan = ProjectPaymentPlan(title: "收款", direction: .income, counterparty: "客户", installments: [installment])
+        let project = Project(name: "仅计划首期", location: "", contractAmount: 10000, paymentPlans: [plan])
+        let allocation = ProjectPaymentAllocation(planID: plan.id, installmentID: installment.id)
+        var receipt = ProjectFinancialRecord(projectId: project.id, direction: .income, category: .collection,
+                                             amount: 2000, paymentAllocation: allocation)
+        let paidPlan = ProjectContractBalance(project: project, records: [receipt])
+        #expect(ProjectPaymentMetrics.summaries(project: project, records: [receipt]).first?.remaining == 0)
+        #expect(paidPlan.matchingAmount(for: .contractUnpaid) == 8000)
+        #expect(paidPlan.matchingAmount(for: .receivableAging) == nil)
+        #expect(paidPlan.matchingAmount(for: .recentCollection) == nil)
+
+        var smallerContract = project
+        smallerContract.contractAmount = 1000
+        receipt.amount = 1000
+        let paidContract = ProjectContractBalance(project: smallerContract, records: [receipt])
+        #expect(ProjectPaymentMetrics.summaries(project: smallerContract, records: [receipt]).first?.remaining == 1000)
+        #expect(paidContract.matchingAmount(for: .contractUnpaid) == nil)
+        #expect(paidContract.matchingAmount(for: .contractPaid) == 1000)
+    }
+
+    @Test func contractDrilldownKeepsUnresolvedAmountsAvailableForReview() {
+        let project = Project(name: "待核对", location: "", contractAmount: 1000, paidAmount: 500)
+        let invalid = ProjectFinancialRecord(projectId: project.id, direction: .income, category: .collection, amount: .empty)
+        let balance = ProjectContractBalance(project: project, records: [invalid])
+        #expect(balance.matchingAmount(for: .contractPaid)?.isValid == false)
+        #expect(balance.matchingAmount(for: .contractUnpaid)?.isValid == false)
+        let missingContract = ProjectContractBalance(project: Project(name: "无合同", location: ""), records: [])
+        #expect(missingContract.matchingAmount(for: .contractPaid) == nil)
+        #expect(missingContract.matchingAmount(for: .contractUnpaid)?.isValid == false)
     }
 
     @Test func businessScopeUsesSelectedVersionAndKeepsPlansSeparateFromContract() {
@@ -360,11 +339,11 @@ struct DashboardSummaryTests {
         #expect(cache.buildCount == 2)
     }
 
-    private func log(projectID: UUID?) -> DailyLog {
+    func log(projectID: UUID?) -> DailyLog {
         DailyLog(date: BusinessDateValue(legacyText: "2026-10-28"), weather: "", content: "日志", workers: 1, projectId: projectID)
     }
 
-    private func todo(projectID: UUID?, done: Bool = false) -> SiteTodo {
+    func todo(projectID: UUID?, done: Bool = false) -> SiteTodo {
         SiteTodo(title: "待办", dueDate: BusinessDateValue(legacyText: "2026-10-28"), isDone: done, projectId: projectID)
     }
 
@@ -388,7 +367,7 @@ struct DashboardSummaryTests {
 }
 
 @MainActor
-private final class DashboardSummaryTestClock {
+final class DashboardSummaryTestClock {
     var now = ISO8601DateFormatter().date(from: "2026-10-28T04:00:00Z")!
     var calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)

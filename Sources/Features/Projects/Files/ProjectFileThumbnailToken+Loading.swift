@@ -10,14 +10,7 @@ extension ProjectFileThumbnailToken {
             case .photo, .drawing:
                 return await QuickNoteAttachmentStorage.thumbnailAsync(for: fileName, maxPixelSize: 256)
             case .video:
-                let key = ThumbnailCacheKey(resourceURL: QuickNoteAttachmentStorage.fileURL(for: fileName),
-                                            maxPixelSize: 512, variant: "video")
-                return await StorageThumbnailCache.image(for: key) {
-                    guard !Task.isCancelled,
-                          let image = QuickNoteAttachmentStorage.videoThumbnail(for: fileName)?.cgImage,
-                          !Task.isCancelled else { return nil }
-                    return DecodedThumbnail(image: image)
-                }
+                return await QuickNoteAttachmentStorage.videoThumbnail(for: fileName)
             case .audio, .file:
                 return nil
             }

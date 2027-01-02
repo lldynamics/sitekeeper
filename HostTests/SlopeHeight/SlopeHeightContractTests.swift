@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import sitekeeper
+import SitekeeperCalc
 
 struct SlopeHeightContractTests {
     @Test func percentPerMilleAndRatioDescribeTheSameSlope() throws {
@@ -162,6 +162,69 @@ struct SlopeHeightContractTests {
                 ).get()
                 #expect(abs(fromSlope.heightMeters - height) <= max(1, height) * 1e-12)
             }
+        }
+    }
+}
+
+struct EarthworkAndSteelContractTests {
+    @Test func earthworkPrismoidVolumeMatchesExactGeometryAndRejectsInvalidInputs() throws {
+        // Rectangular vertical pit (k = 0, c = 0.5): effective bottom 11 x 7, h = 2 => V = 154 m³
+        let vertical = try EngineeringCalculations.earthworkVolumeValidated(
+            bottomLength: 10, bottomWidth: 6, depth: 2,
+            slopeRatio: 0, workingMargin: 0.5, swellFactor: 1.25
+        ).get()
+        #expect(abs(vertical.effectiveBottomLength - 11.0) < 1e-9)
+        #expect(abs(vertical.effectiveBottomWidth - 7.0) < 1e-9)
+        #expect(abs(vertical.naturalVolumeM3 - 154.0) < 1e-9)
+        #expect(abs(vertical.looseVolumeM3 - 192.5) < 1e-9)
+
+        // Sloped pit (k = 0.5, c = 0): bottom 10 x 6 (A1=60), top 12 x 8 (A2=96), mid 11 x 7 (Am=77)
+        // V = (2/6) * (60 + 96 + 4*77) = (1/3) * 464 = 154.6666666667
+        let sloped = try EngineeringCalculations.earthworkVolumeValidated(
+            bottomLength: 10, bottomWidth: 6, depth: 2,
+            slopeRatio: 0.5, workingMargin: 0, swellFactor: 1.2
+        ).get()
+        let expected = (2.0 / 6.0) * (60.0 + 96.0 + 4.0 * 77.0)
+        #expect(abs(sloped.naturalVolumeM3 - expected) < 1e-9)
+        #expect(abs(sloped.looseVolumeM3 - expected * 1.2) < 1e-9)
+
+        if case .success = EngineeringCalculations.earthworkVolumeValidated(
+            bottomLength: 0, bottomWidth: 6, depth: 2, slopeRatio: 0.5, workingMargin: 0.3, swellFactor: 1.2
+        ) { Issue.record("Zero bottom length must fail") }
+        if case .success = EngineeringCalculations.earthworkVolumeValidated(
+            bottomLength: 10, bottomWidth: 6, depth: 2, slopeRatio: -0.1, workingMargin: 0.3, swellFactor: 1.2
+        ) { Issue.record("Negative slope ratio must fail") }
+        if case .success = EngineeringCalculations.earthworkVolumeValidated(
+            bottomLength: 10, bottomWidth: 6, depth: 2, slopeRatio: 0.5, workingMargin: 0.3, swellFactor: 0.8
+        ) { Issue.record("Swell factor below 1.0 must fail") }
+    }
+
+    @Test func structuralSteelPresetsPipeFormulasAndTonnageValidation() throws {
+        for category in EngineeringCalculations.StructuralSteelCategory.allCases {
+            let presets = EngineeringCalculations.structuralSteelPresets(for: category)
+            #expect(!presets.isEmpty)
+            #expect(presets.allSatisfy { $0.unitWeightKgPerM > 0 && !$0.label.isEmpty })
+        }
+
+        // Rectangular tube 100x50x3: area = 2*(150)*3 - 4*9 = 864 mm² => 864 * 0.00785 = 6.7824 kg/m
+        let rectWeight = try #require(EngineeringCalculations.rectangularTubeUnitWeightKgPerM(widthMM: 100, heightMM: 50, thicknessMM: 3))
+        #expect(abs(rectWeight - 6.7824) < 1e-6)
+        #expect(EngineeringCalculations.rectangularTubeUnitWeightKgPerM(widthMM: 20, heightMM: 20, thicknessMM: 10) == nil)
+
+        // Round pipe DN100 (OD=114, t=4): 0.0246615 * 110 * 4 = 10.85106 kg/m
+        let pipeWeight = try #require(EngineeringCalculations.roundPipeUnitWeightKgPerM(outerDiameterMM: 114, thicknessMM: 4))
+        #expect(abs(pipeWeight - 10.85106) < 1e-5)
+        #expect(EngineeringCalculations.roundPipeUnitWeightKgPerM(outerDiameterMM: 10, thicknessMM: 5) == nil)
+
+        let metrics = try EngineeringCalculations.structuralSteelWeightValidated(
+            unitWeightKgPerM: 21.3, lengthMeters: 6.0, quantity: 10
+        ).get()
+        #expect(abs(metrics.singlePieceKg - 127.8) < 1e-9)
+        #expect(abs(metrics.totalWeightKg - 1278.0) < 1e-9)
+        #expect(abs(metrics.tonnage - 1.278) < 1e-9)
+
+        if case .success = EngineeringCalculations.structuralSteelWeightValidated(unitWeightKgPerM: 0, lengthMeters: 6, quantity: 1) {
+            Issue.record("Zero unit weight must fail")
         }
     }
 }

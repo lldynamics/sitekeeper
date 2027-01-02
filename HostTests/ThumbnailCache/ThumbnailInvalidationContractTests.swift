@@ -39,5 +39,25 @@ struct ThumbnailInvalidationContractTests {
         #expect(!directory.affects(URL(fileURLWithPath: "/tmp/photos-old/image.jpg")))
         #expect(ThumbnailCacheInvalidation.directory(URL(fileURLWithPath: "/")).affects(file))
         #expect(ThumbnailCacheInvalidation.all.affects(file))
+
+        let privateTmpFile = URL(fileURLWithPath: "/private/tmp/photos/image.jpg")
+        #expect(ThumbnailCacheInvalidation.resource(file).affects(privateTmpFile))
+        #expect(
+            ThumbnailCacheKey(resourceURL: file, maxPixelSize: 120)
+                == ThumbnailCacheKey(resourceURL: privateTmpFile, maxPixelSize: 120)
+        )
+    }
+
+    @Test func nonFileSentinelURLDoesNotLoopOrCollideWithFilePaths() {
+        let sentinel = URL(string: "sitekeeper-invalid-attachment:")!
+        let file = URL(fileURLWithPath: "/tmp/photos/image.jpg")
+        #expect(ThumbnailCachePath.canonicalPath(for: sentinel) == sentinel.absoluteString)
+        #expect(ThumbnailCacheInvalidation.resource(sentinel).affects(sentinel))
+        #expect(!ThumbnailCacheInvalidation.resource(sentinel).affects(file))
+        #expect(!ThumbnailCacheInvalidation.directory(sentinel).affects(file))
+        #expect(
+            ThumbnailCacheKey(resourceURL: sentinel, maxPixelSize: 120)
+                != ThumbnailCacheKey(resourceURL: file, maxPixelSize: 120)
+        )
     }
 }

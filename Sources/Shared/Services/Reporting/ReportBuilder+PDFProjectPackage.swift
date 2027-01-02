@@ -32,7 +32,7 @@ extension ReportBuilder {
             drawings: drawings,
             todos: todos,
             logs: logs,
-            quickNotes: quickNotes
+            quickNotes: quickNotes, acceptanceRecords: project.acceptanceRecords
         )
         let documentChecklist = DocumentArchiveChecklistSnapshot(
             documents: documents,
@@ -58,8 +58,33 @@ extension ReportBuilder {
         }
 
         return renderer.pdfData { context in
+            func beginBrandedPage() {
+                context.beginPage()
+                drawPDFBrandingFooterIfEnabled(in: page, margin: margin, context: context)
+            }
+
+            // The quotation layout paginates by measured lines and always consumes
+            // at least one line, even when a single cell spans multiple pages.
+            func drawPackageTable(
+                _ title: String,
+                columns: [(title: String, width: CGFloat)],
+                rows: [[String]],
+                summary: String? = nil
+            ) {
+                context.beginPage()
+                let tableTop: CGFloat = 80
+                let content = CGRect(x: margin, y: tableTop, width: maxWidth, height: page.height - 54 - tableTop)
+                var layout = QuotationPDFLayout(context: context, content: content, y: tableTop) {
+                    _ = drawPDFText(title, at: CGPoint(x: margin, y: 40), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
+                    drawPDFBrandingFooterIfEnabled(in: page, margin: margin, context: context)
+                }
+                let totals = summary.map { [QuotationPDFLayout.Text($0, width: maxWidth, font: UIFont.boldSystemFont(ofSize: 12))] }
+                layout.drawTable(rows, columns: columns, summary: totals ?? [])
+                layout.drawFooter()
+            }
+
             // 1. 封面
-            context.beginPage()
+            beginBrandedPage()
             var y: CGFloat = 90
             y = drawPDFText(locFormat("%@ 项目交付包", project.name), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 24), alignment: .center) + 12
             _ = drawPDFText(locFormat("生成时间: %@", Formatters.displayNow()), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 12), alignment: .center)
@@ -85,7 +110,7 @@ extension ReportBuilder {
             _ = drawPDFText(loc("cost_basis_explanation"), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 11))
 
             // 2. 目录
-            context.beginPage()
+            beginBrandedPage()
             var tocY: CGFloat = 90
             tocY = drawPDFText(loc("目录"), at: CGPoint(x: margin, y: tocY), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 20))
             let tocItems = [
@@ -125,31 +150,20 @@ extension ReportBuilder {
             if quoteRows.isEmpty {
                 quoteRows = [[loc("暂无报价"), "-", "-", "-", "-", "-", "-", "-"]]
             }
-            var quoteIndex = 0
-            while quoteIndex < quoteRows.count {
-                context.beginPage()
-                var tableY: CGFloat = 48
-                tableY = drawPDFText(loc("报价表"), at: CGPoint(x: margin, y: tableY), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
-                tableY = drawPDFTableHeader(columns: quoteColumns, startX: margin, y: tableY + 6, height: 24)
-                while quoteIndex < quoteRows.count {
-                    if tableY > page.height - 64 { break }
-                    tableY = drawPDFTableRow(values: quoteRows[quoteIndex], columns: quoteColumns, startX: margin, y: tableY, height: 24)
-                    quoteIndex += 1
-                }
-                if quoteIndex == quoteRows.count {
-                    _ = drawPDFText(locFormat("report_scope_all_quote_format", scopedBusinessMoney(quoteScope.allVersionsAmount)), at: CGPoint(x: margin, y: tableY + 12), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 12))
-                }
-            }
+            drawPackageTable(
+                loc("报价表"), columns: quoteColumns, rows: quoteRows,
+                summary: locFormat("report_scope_all_quote_format", scopedBusinessMoney(quoteScope.allVersionsAmount))
+            )
 
             // 4. 日志表
             let logColumns: [(title: String, width: CGFloat)] = [
-                (loc("日期"), 72), (loc("天气"), 44), (loc("人数"), 44), (loc("施工内容"), 248), (loc("照片数"), 44), (loc("确认人"), 74)
+                (loc("日期"), 72), (loc("天气"), 44), (loc("人数"), 44), (loc("施工内容"), 245), (loc("照片数"), 44), (loc("确认人"), 74)
             ]
-            var logRows: [[any CustomStringConvertible]] = logs.sorted(by: { $0.date > $1.date }).map { log in
+            var logRows = logs.sorted(by: { $0.date > $1.date }).map { log in
                 [
-                    log.date,
+                    log.date.description,
                     log.weather,
-                    log.workers,
+                    log.workers.description,
                     log.content,
                     "\(log.photoAttachments.count)",
                     log.confirmer.isEmpty ? "-" : log.confirmer
@@ -158,18 +172,7 @@ extension ReportBuilder {
             if logRows.isEmpty {
                 logRows = [[loc("暂无日志"), "-", "-", "-", "-", "-"]]
             }
-            var logIndex = 0
-            while logIndex < logRows.count {
-                context.beginPage()
-                var tableY: CGFloat = 48
-                tableY = drawPDFText(loc("日志表"), at: CGPoint(x: margin, y: tableY), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
-                tableY = drawPDFTableHeader(columns: logColumns, startX: margin, y: tableY + 6, height: 24)
-                while logIndex < logRows.count {
-                    if tableY > page.height - 64 { break }
-                    tableY = drawPDFTableRow(values: logRows[logIndex], columns: logColumns, startX: margin, y: tableY, height: 24)
-                    logIndex += 1
-                }
-            }
+            drawPackageTable(loc("日志表"), columns: logColumns, rows: logRows)
 
             // 5. 项目财务流水
             let financeColumns: [(title: String, width: CGFloat)] = [
@@ -191,21 +194,10 @@ extension ReportBuilder {
             if financeRows.isEmpty {
                 financeRows = [[loc("暂无财务记录"), "-", "-", "-", "-", "-", "-", "-", "-"]]
             }
-            var financeIndex = 0
-            while financeIndex < financeRows.count {
-                context.beginPage()
-                var tableY: CGFloat = 48
-                tableY = drawPDFText(loc("项目财务流水"), at: CGPoint(x: margin, y: tableY), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
-                tableY = drawPDFTableHeader(columns: financeColumns, startX: margin, y: tableY + 6, height: 24)
-                while financeIndex < financeRows.count {
-                    if tableY > page.height - 64 { break }
-                    tableY = drawPDFTableRow(values: financeRows[financeIndex], columns: financeColumns, startX: margin, y: tableY, height: 24)
-                    financeIndex += 1
-                }
-            }
+            drawPackageTable(loc("项目财务流水"), columns: financeColumns, rows: financeRows)
 
             // 6. 施工资料清单
-            context.beginPage()
+            beginBrandedPage()
             var checklistY: CGFloat = 48
             checklistY = drawPDFText(loc("施工资料清单"), at: CGPoint(x: margin, y: checklistY), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
             checklistY = drawPDFText(
@@ -225,21 +217,29 @@ extension ReportBuilder {
                 (loc("类别"), 92), (loc("状态"), 58), (loc("资料数"), 48), (loc("待处理"), 52), (loc("退回"), 44), (loc("已归档"), 52), (loc("说明"), 168)
             ]
             checklistY = drawPDFTableHeader(columns: checklistColumns, startX: margin, y: checklistY + 8, height: 24)
-            for item in documentChecklist.items {
+            for (checklistIndex, item) in documentChecklist.items.enumerated() {
+                let rowValues: [any CustomStringConvertible] = [
+                    item.category.displayName,
+                    item.statusText,
+                    "\(item.documentCount)",
+                    "\(item.actionCount)",
+                    "\(item.returnedCount)",
+                    "\(item.archivedCount)",
+                    item.detailText
+                ]
+                let rowHeight = measurePDFTableRowHeight(values: rowValues, columns: checklistColumns, minHeight: 24)
+                if checklistY > 72 && checklistY + rowHeight > page.height - 54 {
+                    beginBrandedPage()
+                    checklistY = 48
+                    checklistY = drawPDFTableHeader(columns: checklistColumns, startX: margin, y: checklistY, height: 24)
+                }
                 checklistY = drawPDFTableRow(
-                    values: [
-                        item.category.displayName,
-                        item.statusText,
-                        "\(item.documentCount)",
-                        "\(item.actionCount)",
-                        "\(item.returnedCount)",
-                        "\(item.archivedCount)",
-                        item.detailText
-                    ],
+                    values: rowValues,
                     columns: checklistColumns,
                     startX: margin,
                     y: checklistY,
-                    height: 24
+                    height: 24,
+                    isAlternate: checklistIndex.isMultiple(of: 2)
                 )
             }
 
@@ -260,46 +260,43 @@ extension ReportBuilder {
             if docRows.isEmpty {
                 docRows = [[loc("暂无票据资料"), "-", "-", "-", "-", "-"]]
             }
-            var docIndex = 0
-            while docIndex < docRows.count {
-                context.beginPage()
-                var tableY: CGFloat = 48
-                tableY = drawPDFText(loc("票据索引"), at: CGPoint(x: margin, y: tableY), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
-                tableY = drawPDFTableHeader(columns: docColumns, startX: margin, y: tableY + 6, height: 24)
-                while docIndex < docRows.count {
-                    if tableY > page.height - 64 { break }
-                    tableY = drawPDFTableRow(values: docRows[docIndex], columns: docColumns, startX: margin, y: tableY, height: 24)
-                    docIndex += 1
-                }
-            }
+            drawPackageTable(loc("票据索引"), columns: docColumns, rows: docRows)
 
             if !documents.isEmpty {
-                context.beginPage()
+                beginBrandedPage()
                 var y: CGFloat = 48
                 y = drawPDFText(loc("票据附件页"), at: CGPoint(x: margin, y: y), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
                 _ = drawPDFText(locFormat("本交付包包含 %lld 份票据/资料索引，原始文件已随 ZIP 打包，可在“%@”目录查看。", Int64(documents.count), ProjectPackageSchema.documentDirectory), at: CGPoint(x: margin, y: y + 8), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 12))
             }
 
             // 7. 联系人与随手记
-            context.beginPage()
+            beginBrandedPage()
             var contactY: CGFloat = 48
             contactY = drawPDFText(loc("联系人"), at: CGPoint(x: margin, y: contactY), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
             if contacts.isEmpty {
                 contactY = drawPDFText(loc("暂无联系人"), at: CGPoint(x: margin, y: contactY + 8), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 12))
             } else {
-                for contact in contacts.prefix(18) {
+                for contact in contacts {
+                    if contactY > page.height - 54 {
+                        beginBrandedPage()
+                        contactY = 48
+                    }
                     let line = "\(contact.name)  \(contact.roleDisplayName)  \(contact.company)  \(contact.phone)"
                     contactY = drawPDFText(line, at: CGPoint(x: margin, y: contactY + 6), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 11))
                 }
+            }
+            if contactY > page.height - 96 {
+                beginBrandedPage()
+                contactY = 48
             }
             contactY = drawPDFText(loc("随手记"), at: CGPoint(x: margin, y: contactY + 20), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 17))
             if quickNotes.isEmpty {
                 _ = drawPDFText(loc("暂无随手记"), at: CGPoint(x: margin, y: contactY + 8), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 12))
             } else {
                 var noteY = contactY
-                for note in quickNotes.sorted(by: { $0.createdAt > $1.createdAt }).prefix(14) {
+                for note in quickNotes.sorted(by: { $0.createdAt > $1.createdAt }) {
                     if noteY > page.height - 88 {
-                        context.beginPage()
+                        beginBrandedPage()
                         noteY = 48
                     }
                     let content = QuickNoteText.displayContent(for: note)
@@ -319,7 +316,7 @@ extension ReportBuilder {
             )
 
             // 9. 签字页
-            context.beginPage()
+            beginBrandedPage()
             var signY: CGFloat = 120
             signY = drawPDFText(loc("签字确认页"), at: CGPoint(x: margin, y: signY), maxWidth: maxWidth, font: UIFont.boldSystemFont(ofSize: 20), alignment: .center) + 28
             signY = drawPDFText(locFormat("项目名称: %@", project.name), at: CGPoint(x: margin, y: signY), maxWidth: maxWidth, font: UIFont.systemFont(ofSize: 13))

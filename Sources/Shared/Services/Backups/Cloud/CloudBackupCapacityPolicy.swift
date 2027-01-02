@@ -2,7 +2,8 @@ import Foundation
 
 enum CloudBackupCapacityPolicy {
     private static let capacityReserveBytes: Int64 = 256 * 1024 * 1024
-    private static let estimationSafetyFactorNumerator: Int64 = 12
+    // Account for both the temporary archive in tmp/ and the destination copy in iCloud Drive.
+    private static let estimationSafetyFactorNumerator: Int64 = 22
     private static let estimationSafetyFactorDenominator: Int64 = 10
 
     static func evaluate(snapshot: BackupSnapshot) -> CloudBackupExecutionGateDecision {
@@ -20,7 +21,11 @@ enum CloudBackupCapacityPolicy {
         }
 
         return .skip(
-            statusMessage: "自动备份已跳过：本机可用空间不足（预计需 \(formattedBytes(requiredBytes))，可用 \(formattedBytes(availableBytes))）。"
+            statusMessage: String(
+                format: AppLocalization.string("自动备份已跳过：本机可用空间不足（预计需 %@，可用 %@）。"),
+                formattedBytes(requiredBytes),
+                formattedBytes(availableBytes)
+            )
         )
     }
 

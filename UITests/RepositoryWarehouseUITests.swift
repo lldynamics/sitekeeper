@@ -96,8 +96,9 @@ final class RepositoryWarehouseUITests: RepositoryUITestCase {
 
     private func clearSearch(_ app: XCUIApplication) {
         let closeSearch = app.buttons["关闭"]
-        if closeSearch.exists { closeSearch.tap() }
-        else {
+        if closeSearch.exists {
+            closeSearch.tap()
+        } else {
             let clearSearch = app.searchFields.firstMatch.buttons["清除文本"]
             XCTAssertTrue(clearSearch.waitForExistence(timeout: 5))
             clearSearch.tap()
@@ -116,7 +117,7 @@ final class RepositoryWarehouseUITests: RepositoryUITestCase {
 
     private func launch(reset: Bool, app: XCUIApplication = XCUIApplication()) -> XCUIApplication {
         app.launchArguments = ["-uitest-skip-onboarding", "-languageCode", "zh-Hans", "-AppleLanguages", "(zh-Hans)"]
-        app.launchEnvironment = ["UITEST_SKIP_ONBOARDING": "1"]
+        configureRepositoryLaunch(app)
         if reset { app.launchEnvironment.merge(["UITEST_RESET_STATE": "1", "UITEST_REPOSITORY_FIXTURE": "1", "UITEST_REPOSITORY_WAREHOUSE_FIXTURE": "1"]) { _, new in new } }
         app.launch()
         return app

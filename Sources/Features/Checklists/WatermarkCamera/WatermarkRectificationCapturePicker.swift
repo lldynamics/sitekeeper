@@ -53,8 +53,11 @@ struct WatermarkRectificationCapturePicker: View {
                                     Text(AppLocalization.string("使用整改前照片辅助对齐")).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                if loadingTodoID == todo.id { ProgressView() }
-                                else { Image(systemName: "camera.fill") }
+                                if loadingTodoID == todo.id {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "camera.fill")
+                                }
                             }
                         }
                         .disabled(loadingTodoID != nil)

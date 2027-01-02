@@ -16,6 +16,12 @@ actor WatermarkCameraImageLoader {
     private let maximumCost = 24 * 1_024 * 1_024
     private let maximumCount = 48
 
+    func clear() {
+        entries.removeAll()
+        decodedCost = 0
+        clock = 0
+    }
+
     func thumbnail(for photo: WatermarkCapturedPhoto, maxPixelSize: Int = 720) -> UIImage? {
         guard !Task.isCancelled else { return nil }
         let pixels = max(64, min(maxPixelSize, 2_400))

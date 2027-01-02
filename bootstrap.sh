@@ -20,34 +20,15 @@ if [[ "$XPATH" == *"CommandLineTools"* ]] || [[ -z "$XPATH" ]]; then
   echo ""
 fi
 
-if ! command -v xcodegen >/dev/null 2>&1; then
-  echo "xcodegen not found. Installing via Homebrew..."
-  if command -v brew >/dev/null 2>&1; then
-    brew install xcodegen
-  else
-    echo "Homebrew not found. Install Homebrew first: https://brew.sh"
-    exit 1
-  fi
-fi
-
-if ! command -v swiftformat >/dev/null 2>&1; then
-  echo "swiftformat not found. Installing via Homebrew..."
-  if command -v brew >/dev/null 2>&1; then
-    brew install swiftformat
-  else
-    echo "Homebrew not found. Install Homebrew first: https://brew.sh"
-    exit 1
-  fi
-fi
-
-if ! command -v swiftlint >/dev/null 2>&1; then
-  echo "swiftlint not found. Installing via Homebrew..."
-  if command -v brew >/dev/null 2>&1; then
-    brew install swiftlint
-  else
-    echo "Homebrew not found. Install Homebrew first: https://brew.sh"
-    exit 1
-  fi
+# Use the reviewed release toolchain without changing the user's global tools.
+scripts/release/check_xcode_version.sh
+tool_dir="$ROOT_DIR/build/bootstrap-tools"
+export PATH="$tool_dir:$PATH"
+if [[ "$(xcodegen --version 2>/dev/null || true)" != "Version: 2.46.0" ||
+      "$(swiftformat --version 2>/dev/null || true)" != "0.61.1" ||
+      "$(swiftlint version 2>/dev/null || true)" != "0.63.2" ]]; then
+  bash scripts/release/install_ci_tools.sh "$tool_dir"
+  hash -r
 fi
 
 echo "Generating Xcode project..."

@@ -8,6 +8,8 @@ struct ProjectDetailExportHost: ViewModifier {
     @Binding var packageSizeWarningMessage: String
     @Binding var showPackageSizeWarning: Bool
 
+    @State private var exportError = ""
+
     let onContinuePackageExport: (Project) -> Void
 
     func body(content: Content) -> some View {
@@ -21,41 +23,27 @@ struct ProjectDetailExportHost: ViewModifier {
         )
 
         content
+            .alert(AppLocalization.string("导出失败"), isPresented: Binding(
+                get: { !exportError.isEmpty }, set: { if !$0 { exportError = "" } }
+            )) {
+                Button(AppLocalization.string("确定")) {}
+            } message: { Text(exportError) }
             .fileExporter(
                 isPresented: showDataExporter,
                 document: ExportDocument(data: exportPayload?.data ?? Data()),
                 contentType: exportPayload?.contentType ?? .pdf,
                 defaultFilename: exportPayload?.defaultFilename ?? AppLocalization.string("项目资料包.pdf")
             ) { result in
-                switch result {
-                case .success:
-                    AppHaptics.success()
-                case .failure(let error):
-                    if (error as NSError).code != NSUserCancelledError {
-                        AppHaptics.error()
-                    }
-                }
+                reportExport(result)
                 exportPayload = nil
             }
-            .sheet(isPresented: showFileURLExporter) {
+            .sheet(isPresented: showFileURLExporter, onDismiss: {
                 if let sourceFileURL = exportPayload?.sourceFileURL {
-                    FileURLDocumentExporter(fileURL: sourceFileURL) { result in
-                        switch result {
-                        case .success:
-                            AppHaptics.success()
-                        case .failure(let error):
-                            if (error as NSError).code != NSUserCancelledError {
-                                AppHaptics.error()
-                            }
-                        }
-                        showExporter = false
-                        ExportFileURLPreparer.cleanup(fileURL: sourceFileURL)
-                        exportPayload = nil
-                    }
-                } else {
-                    ProgressView(AppLocalization.string("正在准备导出文件..."))
-                        .padding()
+                    ExportFileURLPreparer.cleanup(fileURL: sourceFileURL)
                 }
+                exportPayload = nil
+            }) {
+                fileExportSheet
             }
             .onChange(of: showExporter) { _, isShowing in
                 if isShowing {
@@ -76,6 +64,34 @@ struct ProjectDetailExportHost: ViewModifier {
             } message: {
                 Text(packageSizeWarningMessage)
             }
+    }
+
+    private func reportExport(_ result: Result<URL, Error>) {
+        switch result {
+        case .success:
+            AppHaptics.success()
+            AppReviewPrompter.shared.recordCompletedMilestone(.documentExport)
+        case .failure(let error):
+            if !ExportCompletionHandler.isCancellation(error) {
+                exportError = error.localizedDescription
+                AppHaptics.error()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var fileExportSheet: some View {
+        if let sourceFileURL = exportPayload?.sourceFileURL {
+            FileURLDocumentExporter(fileURL: sourceFileURL) { result in
+                reportExport(result)
+                showExporter = false
+                ExportFileURLPreparer.cleanup(fileURL: sourceFileURL)
+                exportPayload = nil
+            }
+        } else {
+            ProgressView(AppLocalization.string("正在准备导出文件..."))
+                .padding()
+        }
     }
 }
 

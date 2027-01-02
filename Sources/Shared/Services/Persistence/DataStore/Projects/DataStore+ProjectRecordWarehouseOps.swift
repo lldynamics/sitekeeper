@@ -25,7 +25,7 @@ extension DataStore {
     }
 
     func mergeProjectWarehouseMovementsByID(_ movements: [ProjectWarehouseMovement]) {
-        replaceProjectWarehouseMovements(mergedProjectRecordElementsByID(projectWarehouseMovements, with: movements))
+        replaceProjectWarehouseMovements(mergedUniqueByID(projectWarehouseMovements, with: movements))
     }
 
     @discardableResult
@@ -35,7 +35,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<ProjectWarehouseMovement> {
-        removeProjectRecordElements(
+        removeElements(
             from: projectWarehouseMovements,
             ids: ids,
             id: \.id,

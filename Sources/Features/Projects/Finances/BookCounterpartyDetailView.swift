@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct BookCounterpartyDetailView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let summary: BookCounterpartySummary
     let records: [ProjectFinancialRecord]
     let projectsByID: [UUID: String]
@@ -8,6 +9,7 @@ struct BookCounterpartyDetailView: View {
     let contacts: [ProjectContact]
     let hasLinkedDocument: (ProjectFinancialRecord) -> Bool
     let onEdit: (ProjectFinancialRecord) -> Void
+    @State private var showStatementExport = false
 
     private var unsettledRecords: [ProjectFinancialRecord] {
         records.filter(isUnsettled)
@@ -100,23 +102,24 @@ struct BookCounterpartyDetailView: View {
             }
 
             Section(AppLocalization.string("核心指标")) {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: AppSpacing.normal) {
+                let columns = Array(repeating: GridItem(.flexible()), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+                LazyVGrid(columns: columns, spacing: AppSpacing.normal) {
                     BookCounterpartyMetricCard(
                         title: AppLocalization.string("应收"),
-                        value: ReportBuilder.money(receivableAmount),
+                        value: AppPrivacyMask.displayMoney(receivableAmount),
                         subtitle: String(format: AppLocalization.string("%lld 笔"), Int64(unsettledRecords.filter(\.isIncomeDirection).count)),
                         tint: .appSuccess
                     )
                     BookCounterpartyMetricCard(
                         title: AppLocalization.string("应付"),
-                        value: ReportBuilder.money(payableAmount),
+                        value: AppPrivacyMask.displayMoney(payableAmount),
                         subtitle: String(format: AppLocalization.string("%lld 笔"), Int64(unsettledRecords.filter(\.isExpenseDirection).count)),
                         tint: .appRisk
                     )
                     BookCounterpartyMetricCard(
                         title: AppLocalization.string("未结清"),
                         value: String(format: AppLocalization.string("%lld 笔"), Int64(unsettledRecords.count)),
-                        subtitle: String(format: AppLocalization.string("合计 %@"), ReportBuilder.money(receivableAmount + payableAmount)),
+                        subtitle: String(format: AppLocalization.string("合计 %@"), AppPrivacyMask.displayMoney(receivableAmount + payableAmount)),
                         tint: .appWarning
                     )
                     BookCounterpartyMetricCard(
@@ -126,8 +129,8 @@ struct BookCounterpartyDetailView: View {
                         tint: .appFinance
                     )
                 }
-                LabeledContent(AppLocalization.string("累计收入"), value: ReportBuilder.money(summary.incomeAmount))
-                LabeledContent(AppLocalization.string("累计支出"), value: ReportBuilder.money(summary.expenseAmount))
+                LabeledContent(AppLocalization.string("累计收入")) { Text(AppPrivacyMask.displayMoney(summary.incomeAmount)).monospacedDigit() }
+                LabeledContent(AppLocalization.string("累计支出")) { Text(AppPrivacyMask.displayMoney(summary.expenseAmount)).monospacedDigit() }
             }
 
             Section(AppLocalization.string("关联项目")) {
@@ -139,33 +142,7 @@ struct BookCounterpartyDetailView: View {
                         NavigationLink {
                             ProjectDetailView(projectId: rollup.projectId, initialMode: .finance)
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(rollup.projectName)
-                                        .font(.callout.weight(.medium))
-                                    Spacer()
-                                    if !rollup.latestDate.isEmpty {
-                                        Text(rollup.latestDate)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                HStack(spacing: AppSpacing.tight) {
-                                    Text(String(format: AppLocalization.string("应收 %@"), ReportBuilder.money(rollup.receivableAmount)))
-                                        .foregroundStyle(Color.appSuccess)
-                                    Text(String(format: AppLocalization.string("应付 %@"), ReportBuilder.money(rollup.payableAmount)))
-                                        .foregroundStyle(Color.appRisk)
-                                    if rollup.unsettledCount > 0 {
-                                        Text(String(format: AppLocalization.string("未结清 %lld"), Int64(rollup.unsettledCount)))
-                                            .foregroundStyle(Color.appWarning)
-                                    }
-                                    if rollup.missingReceiptCount > 0 {
-                                        Text(String(format: AppLocalization.string("缺票 %lld"), Int64(rollup.missingReceiptCount)))
-                                            .foregroundStyle(Color.appFinance)
-                                    }
-                                }
-                                .font(.caption2)
-                            }
+                            projectRollupRow(rollup)
                         }
                     }
                 }
@@ -232,11 +209,29 @@ struct BookCounterpartyDetailView: View {
         }
         .navigationTitle(summary.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showStatementExport = true
+                } label: {
+                    Label(AppLocalization.string("counterparty.statement.toolbarAction"), systemImage: "doc.richtext")
+                }
+                .disabled(ProjectFinancialMetrics.businessRecords(records).isEmpty)
+                .accessibilityIdentifier("counterparty.export-statement")
+            }
+        }
+        .sheet(isPresented: $showStatementExport) {
+            BookCounterpartyStatementSheet(
+                summary: summary,
+                records: records,
+                projectsByID: projectsByID,
+                hasLinkedDocument: hasLinkedDocument
+            )
+        }
     }
 
     private func isUnsettled(_ record: ProjectFinancialRecord) -> Bool {
-        record.normalizedStatus == .active
-            && !record.dueDate.isEmpty
+        record.isUnsettledFinancial
     }
 
     private func isMissingReceipt(_ record: ProjectFinancialRecord) -> Bool {
@@ -245,6 +240,60 @@ struct BookCounterpartyDetailView: View {
 
     private func dateSortKey(_ raw: BusinessDateValue) -> Date {
         Formatters.parseDateOrDateTime(raw) ?? Date.distantPast
+    }
+}
+
+private extension BookCounterpartyDetailView {
+    func projectRollupRow(_ rollup: BookCounterpartyProjectRollup) -> some View {
+        let balances = HStack(spacing: AppSpacing.tight) {
+            Text(String(format: AppLocalization.string("应收 %@"), AppPrivacyMask.displayMoney(rollup.receivableAmount)))
+                .monospacedDigit()
+                .foregroundStyle(Color.appSuccess)
+            Text(String(format: AppLocalization.string("应付 %@"), AppPrivacyMask.displayMoney(rollup.payableAmount)))
+                .monospacedDigit()
+                .foregroundStyle(Color.appRisk)
+        }
+        let alerts = HStack(spacing: 6) {
+            if rollup.unsettledCount > 0 {
+                Text(String(format: AppLocalization.string("未结清 %lld"), Int64(rollup.unsettledCount)))
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(Color.appWarning)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.appWarning.opacity(0.12), in: Capsule())
+            }
+            if rollup.missingReceiptCount > 0 {
+                Text(String(format: AppLocalization.string("缺票 %lld"), Int64(rollup.missingReceiptCount)))
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(Color.appFinance)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.appFinance.opacity(0.12), in: Capsule())
+            }
+        }
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(rollup.projectName).font(.callout.weight(.semibold))
+                Spacer()
+                if !rollup.latestDate.isEmpty {
+                    Text(rollup.latestDate).font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: AppSpacing.tight) {
+                    balances
+                    if rollup.unsettledCount > 0 || rollup.missingReceiptCount > 0 { alerts }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    balances
+                    if rollup.unsettledCount > 0 || rollup.missingReceiptCount > 0 { alerts }
+                }
+            }
+            .font(.caption2)
+        }
+        .padding(.vertical, 2)
     }
 }
 

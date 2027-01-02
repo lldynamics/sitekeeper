@@ -1,4 +1,5 @@
 import SwiftUI
+import PDFKit
 
 /// Decisions use the space inside the current scene/column, including the keyboard.
 enum AppWorkspaceRules {
@@ -135,5 +136,48 @@ private struct AppReviewPaneLayout: Layout {
                 view.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
             }
         }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func padReview<Reference: View>(_ title: String, referenceTitle: String, hasReference: Bool = true,
+                                    @ViewBuilder reference: @escaping () -> Reference) -> some View {
+        // Keep an ordinary native form while no original is attached. The
+        // editing state belongs to the sheet, including during OCR imports.
+        if UIDevice.current.userInterfaceIdiom == .pad && hasReference {
+            AppReviewWorkspace(primaryTitle: title, secondaryTitle: referenceTitle) { self } secondary: {
+                reference()
+            }
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func reviewSheetSizing() -> some View {
+        if #available(iOS 18, *), UIDevice.current.userInterfaceIdiom == .pad {
+            presentationSizing(.page)
+        } else { self }
+    }
+}
+
+struct ReviewPDFDataView: UIViewRepresentable {
+    let data: Data
+
+    final class Coordinator {
+        var last: Data?
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        return view
+    }
+    func updateUIView(_ view: PDFView, context: Context) {
+        guard context.coordinator.last != data else { return }
+        context.coordinator.last = data
+        view.document = PDFDocument(data: data)
     }
 }

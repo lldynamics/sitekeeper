@@ -5,21 +5,22 @@ struct RepositoryWorkspaceEntry: Identifiable, Sendable {
     let directory: URL
     let createdAt: Date
     var byteCount: Int64 = 0
+    var phase: SQLiteCandidateManifest.Phase = .ready
 }
 
 /// Disk discovery and opening (including schema upgrades) stay off MainActor.
 actor RepositoryWorkspaceCatalog {
-    func entries(beside source: URL) throws -> [RepositoryWorkspaceEntry] {
-        let root = source.deletingLastPathComponent().appendingPathComponent(".sqlite-candidates", isDirectory: true)
+    func entries(beside source: URL, includingUnavailable: Bool = false) throws -> [RepositoryWorkspaceEntry] {
+        let root = RepositoryWorkspaceMaintenance.root(beside: source)
+        let lease = try RepositoryWorkspaceLease(root: root)
+        defer { withExtendedLifetime(lease) {} }
         guard FileManager.default.fileExists(atPath: root.path) else { return [] }
-        guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw RepositoryError.invalidCandidate }
+        guard try CandidateFiles.freshValues(root, keys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw RepositoryError.invalidCandidate }
         return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey]).compactMap { directory in
-            guard try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
-                  let id = UUID(uuidString: directory.lastPathComponent) else { return nil }
-            let data = try? CandidateFiles.readRegularFile(directory.appendingPathComponent("candidate.json"))
-            guard let data, let manifest = try? JSONDecoder().decode(SQLiteCandidateManifest.self, from: data),
-                  manifest.id == id, manifest.version == 1, manifest.phase == .ready else { return nil }
-            return RepositoryWorkspaceEntry(id: id, directory: directory, createdAt: manifest.createdAt, byteCount: try RepositoryWorkspaceMaintenance.byteCount(in: directory))
+            guard let manifest = try? CandidateFiles.manifest(in: directory),
+                  manifest.phase == .ready || (includingUnavailable && [.failed, .rolledBack].contains(manifest.phase)) else { return nil }
+            return RepositoryWorkspaceEntry(id: manifest.id, directory: directory, createdAt: manifest.createdAt,
+                byteCount: try RepositoryWorkspaceMaintenance.byteCount(in: directory), phase: manifest.phase)
         }.sorted { $0.createdAt > $1.createdAt }
     }
 

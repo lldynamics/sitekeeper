@@ -33,7 +33,7 @@ extension DataStore {
     }
 
     func mergeProjectDocumentsByID(_ documents: [ProjectDocument]) {
-        replaceProjectDocuments(mergedProjectRecordElementsByID(projectDocuments, with: documents))
+        replaceProjectDocuments(mergedUniqueByID(projectDocuments, with: documents))
     }
 
     @discardableResult
@@ -43,7 +43,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<ProjectDocument> {
-        removeProjectRecordElements(
+        let result = removeElements(
             from: projectDocuments,
             ids: ids,
             id: \.id,
@@ -52,5 +52,9 @@ extension DataStore {
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
         )
+        if !result.isEmpty {
+            unlinkProjectDocumentReferences(ids: Set(result.removed.map(\.id)))
+        }
+        return result
     }
 }

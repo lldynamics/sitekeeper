@@ -1,17 +1,22 @@
 {
   "policyId": "sitekeeper.privacy",
-  "version": "2026-05-24",
+  "version": "2026-12-22",
   "defaultLocale": "zh-Hans",
   "locales": {
     "zh-Hans": {
-      "resource": "privacy-policy.v2026-05-24.zh-Hans",
+      "resource": "privacy-policy.v2026-12-22.zh-Hans",
       "fileExtension": "txt",
-      "lastUpdatedDisplay": "2026年5月24日"
+      "lastUpdatedDisplay": "2026年12月22日"
+    },
+    "zh-Hant": {
+      "resource": "privacy-policy.v2026-12-22.zh-Hant",
+      "fileExtension": "txt",
+      "lastUpdatedDisplay": "2026年12月22日"
     },
     "en": {
-      "resource": "privacy-policy.v2026-05-24.en",
+      "resource": "privacy-policy.v2026-12-22.en",
       "fileExtension": "txt",
-      "lastUpdatedDisplay": "May 24, 2026"
+      "lastUpdatedDisplay": "December 22, 2026"
     }
   }
 }

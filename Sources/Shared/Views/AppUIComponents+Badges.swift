@@ -14,7 +14,7 @@ enum StatusChipTone: Equatable {
         case .neutral:
             .secondary
         case .primary:
-            .appPrimaryAction
+            .appPrimaryText
         case .success:
             .appSuccess
         case .warning:
@@ -37,21 +37,50 @@ enum StatusChipTone: Equatable {
         }
     }
 
+    var onProminentForeground: Color {
+        switch self {
+        case .neutral:
+            Color(light: .white, dark: .black)
+        case .primary:
+            .appOnPrimaryAction
+        case .success:
+            .appOnSuccess
+        case .warning:
+            .appOnWarning
+        case .risk:
+            .appOnRisk
+        case .doc:
+            .appOnDoc
+        case .finance:
+            .appOnFinance
+        }
+    }
+
     var background: Color {
         switch self {
         case .neutral:
-            Color(uiColor: .tertiarySystemGroupedBackground)
-        default:
-            tint.opacity(0.12)
+            Color.appSubCardBackground
+        case .primary:
+            .appPrimarySurface
+        case .success:
+            .appSuccessSurfaceSubtle
+        case .warning:
+            .appWarningSurface
+        case .risk:
+            .appRiskSurface
+        case .doc:
+            .appDocSurfaceSubtle
+        case .finance:
+            .appFinanceSurface
         }
     }
 
     var strokeColor: Color {
         switch self {
         case .neutral:
-            Color(uiColor: .separator).opacity(0.25)
+            Color.appEngineeringStroke
         default:
-            tint.opacity(0.24)
+            tint.opacity(0.35)
         }
     }
 }
@@ -64,17 +93,18 @@ struct StatusChip: View {
 
     var body: some View {
         Text(text)
-            .font((compact ? Font.caption2 : .caption).weight(.semibold))
-            .foregroundStyle(isProminent ? .white : tone.foreground)
-            .padding(.horizontal, compact ? 8 : AppSpacing.tight)
+            .font((compact ? Font.caption : .footnote).weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(isProminent ? tone.onProminentForeground : tone.foreground)
+            .padding(.horizontal, compact ? 8 : 10)
             .padding(.vertical, compact ? 4 : 5)
             .background(
-                RoundedRectangle(cornerRadius: compact ? 6 : 8, style: .continuous)
+                RoundedRectangle(cornerRadius: compact ? AppCornerRadius.small : AppCornerRadius.small + 2, style: .continuous)
                     .fill(isProminent ? tone.tint : tone.background)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: compact ? 6 : 8, style: .continuous)
-                    .stroke(isProminent ? tone.tint : tone.strokeColor, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: compact ? AppCornerRadius.small : AppCornerRadius.small + 2, style: .continuous)
+                    .stroke(isProminent ? tone.tint : tone.strokeColor, lineWidth: 1)
             )
     }
 }

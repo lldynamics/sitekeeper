@@ -2,8 +2,21 @@ import SwiftUI
 
 struct CircuitPhaseRecordView: View {
     @State private var circuits = [CircuitPhaseRecordInput()]
+    @State private var suggestedPhase = CircuitPhaseRecordPhase.a
     @State private var resultModel: CalculationResult?
     @State private var errorMessage: String?
+    @State private var didAttemptSubmit = false
+
+    private var initialPhase: Binding<String> {
+        Binding(get: { suggestedPhase.symbol }) { symbol in
+            guard let phase = CircuitPhaseRecordPhase.allCases.first(where: { $0.symbol == symbol }) else { return }
+            suggestedPhase = phase
+            // Restoring the preferred phase must never reassign an entered circuit.
+            if circuits.count == 1, circuits[0].name.isEmpty, circuits[0].currentText.isEmpty {
+                circuits[0].phase = phase
+            }
+        }
+    }
     @FocusState private var isInputFocused: Bool
 
     private var scopeNotice: String {
@@ -26,7 +39,7 @@ struct CircuitPhaseRecordView: View {
             Section {
                 Button {
                     guard circuits.count < CircuitPhaseRecordModel.maximumCircuitCount else { return }
-                    circuits.append(CircuitPhaseRecordInput())
+                    circuits.append(CircuitPhaseRecordInput(phase: suggestedPhase))
                 } label: {
                     Label(calculatorLoc("添加回路"), systemImage: "plus")
                 }
@@ -35,7 +48,7 @@ struct CircuitPhaseRecordView: View {
                     calculatorLoc("回路数量"),
                     value: calculatorLocFormat("%lld / 50 条", Int64(circuits.count))
                 )
-                if let errorMessage {
+                if didAttemptSubmit, let errorMessage {
                     Text(errorMessage)
                         .font(.callout)
                         .foregroundStyle(.appRisk)
@@ -43,6 +56,7 @@ struct CircuitPhaseRecordView: View {
                 }
                 CalculatorPrimaryActionButton(title: calculatorLoc("生成分相记录")) {
                     isInputFocused = false
+                    didAttemptSubmit = true
                     summarize()
                 }
             }
@@ -56,10 +70,9 @@ struct CircuitPhaseRecordView: View {
                 }
             }
         }
-        .onChange(of: circuits) { _, _ in
-            resultModel = nil
-            errorMessage = nil
-        }
+        .liveCalculator(circuits, result: resultModel, focus: $isInputFocused, parameters: [
+            .choice(.circuitPhase, initialPhase, "A", choices: CircuitPhaseRecordPhase.allCases.map(\.symbol))
+        ], calculate: summarize)
     }
 
     private func circuitSection(_ circuit: Binding<CircuitPhaseRecordInput>) -> some View {
@@ -73,7 +86,13 @@ struct CircuitPhaseRecordView: View {
                     .multilineTextAlignment(.trailing)
                     .focused($isInputFocused)
             }
-            Picker(calculatorLoc("相别"), selection: circuit.phase) {
+            Picker(calculatorLoc("相别"), selection: Binding(
+                get: { circuit.wrappedValue.phase },
+                set: { phase in
+                    circuit.wrappedValue.phase = phase
+                    suggestedPhase = phase
+                }
+            )) {
                 ForEach(CircuitPhaseRecordPhase.allCases) { phase in
                     Text(phase.symbol).tag(phase)
                 }

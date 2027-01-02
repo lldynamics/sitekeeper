@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum FileStorageError: LocalizedError, Equatable {
@@ -114,30 +115,81 @@ enum FileOps {
         }
     }
 
+    static func availableImportBytes(in directory: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfFileSystem(forPath: directory.path)
+        guard let freeBytes = attributes[.systemFreeSize] as? NSNumber else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return max(0, freeBytes.intValue - 256 * 1024 * 1024)
+    }
+
+    static func requireImportSpace(for bytes: Int, in directory: URL) throws {
+        let available = try availableImportBytes(in: directory)
+        let allocationOverhead = 16 * 1024
+        guard available >= allocationOverhead, bytes >= 0, bytes <= available - allocationOverhead else {
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+    }
+
+    /// Count actual bytes from the provider and publish only a complete copy.
+    @discardableResult
+    static func copyImportedFile(from source: URL, to destination: URL, maximumBytes: Int) throws -> Int {
+        let manager = FileManager.default
+        let directory = destination.deletingLastPathComponent()
+        let maximumBytes = min(maximumBytes, try availableImportBytes(in: directory))
+        let temporary = directory.appendingPathComponent(".import-\(UUID().uuidString)")
+        guard !manager.fileExists(atPath: destination.path),
+              manager.createFile(
+                  atPath: temporary.path,
+                  contents: nil,
+                  attributes: BackupArchiveSecurity.protectedFileAttributes
+              ) else {
+            throw FileStorageError.copyFailed(source.lastPathComponent)
+        }
+        defer { try? manager.removeItem(at: temporary) }
+        let input = try openImportedFile(source)
+        defer { try? input.close() }
+        guard maximumBytes >= 0 else { throw CocoaError(.fileWriteOutOfSpace) }
+        let output = try FileHandle(forWritingTo: temporary)
+        defer { try? output.close() }
+        var copied = 0
+        while let chunk = try input.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            guard chunk.count <= maximumBytes - copied else {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try output.write(contentsOf: chunk)
+            copied += chunk.count
+        }
+        try output.close()
+        BackupArchiveSecurity.applyDataProtection(to: temporary)
+        try manager.moveItem(at: temporary, to: destination)
+        return copied
+    }
+}
+
+extension FileOps {
+    private static func openImportedFile(_ source: URL) throws -> FileHandle {
+        guard source.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+        // Validate the opened object, not a cached URL snapshot. A FIFO must
+        // never block the import worker while its type is being checked.
+        let descriptor = Darwin.open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+            Darwin.close(descriptor)
+            throw FileStorageError.unsafeAttachmentPath(source.lastPathComponent)
+        }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
     static func replaceByCopyWithRollback(
         from sourceURL: URL,
         to targetURL: URL,
         context: Context
     ) throws {
         let manager = FileManager.default
-        guard manager.fileExists(atPath: sourceURL.path) else {
-            let error = FileStorageError.copyFailed(sourceURL.lastPathComponent)
-            StorageIssueLog.recordEvent(
-                "\(context.event).source_missing",
-                category: context.category,
-                details: [
-                    "source": context.source,
-                    "file": sourceURL.lastPathComponent
-                ],
-                error: error
-            )
-            recordAudit(
-                context.audit,
-                outcome: .failed,
-                fileName: targetURL.lastPathComponent
-            )
-            throw error
-        }
+        try requireCopySource(sourceURL, targetURL: targetURL, context: context)
 
         let hasExistingTarget = manager.fileExists(atPath: targetURL.path)
         let rollbackURL = targetURL.deletingLastPathComponent()
@@ -148,21 +200,8 @@ enum FileOps {
                 try manager.moveItem(at: targetURL, to: rollbackURL)
             }
             try manager.copyItem(at: sourceURL, to: targetURL)
-            if manager.fileExists(atPath: rollbackURL.path) {
-                do {
-                    try manager.removeItem(at: rollbackURL)
-                } catch {
-                    StorageIssueLog.recordEvent(
-                        "\(context.event).rollback_cleanup_failed",
-                        category: context.category,
-                        details: [
-                            "source": context.source,
-                            "file": rollbackURL.lastPathComponent
-                        ],
-                        error: error
-                    )
-                }
-            }
+            BackupArchiveSecurity.applyDataProtection(to: targetURL)
+            removeRollbackCopy(rollbackURL, context: context)
             recordAudit(
                 context.audit,
                 outcome: .succeeded,
@@ -192,6 +231,47 @@ enum FileOps {
                 fileName: targetURL.lastPathComponent
             )
             throw error
+        }
+    }
+
+    private static func requireCopySource(_ sourceURL: URL, targetURL: URL, context: Context) throws {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: sourceURL.path) else {
+            let error = FileStorageError.copyFailed(sourceURL.lastPathComponent)
+            StorageIssueLog.recordEvent(
+                "\(context.event).source_missing",
+                category: context.category,
+                details: [
+                    "source": context.source,
+                    "file": sourceURL.lastPathComponent
+                ],
+                error: error
+            )
+            recordAudit(
+                context.audit,
+                outcome: .failed,
+                fileName: targetURL.lastPathComponent
+            )
+            throw error
+        }
+    }
+
+    private static func removeRollbackCopy(_ rollbackURL: URL, context: Context) {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: rollbackURL.path) {
+            do {
+                try manager.removeItem(at: rollbackURL)
+            } catch {
+                StorageIssueLog.recordEvent(
+                    "\(context.event).rollback_cleanup_failed",
+                    category: context.category,
+                    details: [
+                        "source": context.source,
+                        "file": rollbackURL.lastPathComponent
+                    ],
+                    error: error
+                )
+            }
         }
     }
 

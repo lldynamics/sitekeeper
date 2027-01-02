@@ -2,35 +2,6 @@ import Foundation
 import Combine
 import UIKit
 import AVFoundation
-import ImageIO
-
-struct WatermarkCameraCaptureGenerationGate {
-    private(set) var activeGeneration: UUID?
-
-    mutating func begin() -> UUID {
-        let generation = UUID()
-        activeGeneration = generation
-        return generation
-    }
-
-    func accepts(_ generation: UUID) -> Bool {
-        activeGeneration == generation
-    }
-
-    mutating func invalidate() {
-        activeGeneration = nil
-    }
-}
-
-struct WatermarkCameraControls: Sendable {
-    var zoom: CGFloat = 1
-    var maximumZoom: CGFloat = 1
-    var supportsFlash = false
-    var supportsTorch = false
-    var torchEnabled = false
-    var isReady = false
-    var message: String?
-}
 
 /// `AVCaptureSession` and all mutable capture state are confined to `sessionQueue`.
 /// AVFoundation's delegate only extracts immutable `Data` and error text before re-entering
@@ -41,11 +12,10 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
 
     private struct ActiveCapture {
         let generation: UUID
-        let targetCount: Int
+        var burst: WatermarkCaptureBurst
         let capturedAt: Date
         let flashMode: AVCaptureDevice.FlashMode
         let completion: Completion
-        var photoData: [Data] = []
     }
 
     @Published private(set) var controls = WatermarkCameraControls()
@@ -59,6 +29,8 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
     private var didAttemptConfiguration = false
     private var isConfigured = false
     private var cameraDevice: AVCaptureDevice?
+    private var limits = WatermarkCaptureLimits()
+    private var pendingRecovery: UUID?
     private var wantsRunning = false
     private var rotationAngle: CGFloat = 90
     private var queueControls = WatermarkCameraControls()
@@ -75,8 +47,7 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
         })
         notificationTokens.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] _ in
             self?.sessionQueue.async { [weak self] in
-                self?.handleInterruption(message: AppLocalization.string("相机发生中断，正在尝试恢复"))
-                self?.resumeIfNeeded()
+                self?.scheduleRecovery()
             }
         })
     }
@@ -101,13 +72,50 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
         }
     }
 
+    private func scheduleRecovery() {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        guard wantsRunning, pendingRecovery == nil else { return }
+        guard let delay = limits.nextDelay() else {
+            wantsRunning = false
+            handleInterruption(message: AppLocalization.string("相机未能恢复，请点重试"))
+            return
+        }
+        handleInterruption(message: AppLocalization.string("相机发生中断，正在尝试恢复"))
+        let token = UUID()
+        pendingRecovery = token
+        sessionQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.pendingRecovery == token else { return }
+            self.pendingRecovery = nil
+            self.resumeIfNeeded()
+        }
+    }
+
     private func resumeIfNeeded() {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
-        guard wantsRunning, isConfigured, !session.isInterrupted else { return }
+        guard wantsRunning, pendingRecovery == nil, isConfigured, !session.isInterrupted else { return }
         if !session.isRunning { session.startRunning() }
         queueControls.isReady = session.isRunning
         queueControls.message = session.isRunning ? nil : AppLocalization.string("相机未能恢复，请点重试")
         publishControls()
+    }
+
+    private func addInput(for camera: AVCaptureDevice) -> Bool {
+        do {
+            let input = try AVCaptureDeviceInput(device: camera)
+            if session.canAddInput(input) {
+                session.addInput(input)
+                return true
+            } else {
+                configurationErrorMessage = AppLocalization.string("wm_camera_add_input_failed_error")
+                return false
+            }
+        } catch {
+            configurationErrorMessage = String(
+                format: AppLocalization.string("wm_camera_input_failed_format"),
+                error.localizedDescription
+            )
+            return false
+        }
     }
 
     func setRotationAngle(_ angle: CGFloat) {
@@ -169,6 +177,8 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
     func start(completion: @escaping @MainActor @Sendable (String?) -> Void) {
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            self.pendingRecovery = nil
+            self.limits = WatermarkCaptureLimits()
             self.wantsRunning = true
             if !self.isConfigured, self.didAttemptConfiguration {
                 self.session.beginConfiguration()
@@ -193,25 +203,28 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
 
     func stop() {
         sessionQueue.async { [self] in
+            self.pendingRecovery = nil
             self.wantsRunning = false
-            if let device = self.cameraDevice, device.hasTorch {
-                if (try? device.lockForConfiguration()) != nil {
-                    device.torchMode = .off
-                    device.unlockForConfiguration()
-                }
+            if let device = self.cameraDevice, device.hasTorch, (try? device.lockForConfiguration()) != nil {
+                device.torchMode = .off
+                device.unlockForConfiguration()
             }
             self.queueControls.torchEnabled = false
             self.queueControls.isReady = false
             self.publishControls()
-            self.generationGate.invalidate()
+            if let capture = self.activeCapture {
+                self.finish(generation: capture.generation, capture: capture, error: AppLocalization.string("拍摄已中断"))
+            } else {
+                self.generationGate.invalidate()
+            }
             self.activeCapture = nil
             self.generationByPhotoSettingsID.removeAll()
-            if self.session.isRunning {
-                self.session.stopRunning()
-            }
+            if self.session.isRunning { self.session.stopRunning() }
         }
     }
+}
 
+extension WatermarkCameraSession {
     func capture(
         count: Int,
         flashMode: AVCaptureDevice.FlashMode,
@@ -241,7 +254,7 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
             let generation = self.generationGate.begin()
             self.activeCapture = ActiveCapture(
                 generation: generation,
-                targetCount: min(5, max(1, count)),
+                burst: WatermarkCaptureBurst(count: count),
                 capturedAt: Date(),
                 flashMode: flashMode,
                 completion: completion
@@ -272,20 +285,7 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
             session.commitConfiguration()
             return
         }
-        do {
-            let input = try AVCaptureDeviceInput(device: camera)
-            if session.canAddInput(input) {
-                session.addInput(input)
-            } else {
-                configurationErrorMessage = AppLocalization.string("wm_camera_add_input_failed_error")
-                session.commitConfiguration()
-                return
-            }
-        } catch {
-            configurationErrorMessage = String(
-                format: AppLocalization.string("wm_camera_input_failed_format"),
-                error.localizedDescription
-            )
+        guard addInput(for: camera) else {
             session.commitConfiguration()
             return
         }
@@ -315,7 +315,12 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
         guard generationGate.accepts(generation),
               let activeCapture,
               activeCapture.generation == generation else { return }
-        if let connection = photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(rotationAngle) {
+        guard session.isRunning, !session.isInterrupted, AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+              let connection = photoOutput.connection(with: .video), connection.isEnabled, connection.isActive else {
+            finish(generation: generation, capture: activeCapture, error: AppLocalization.string("拍摄已中断"))
+            return
+        }
+        if connection.isVideoRotationAngleSupported(rotationAngle) {
             connection.videoRotationAngle = rotationAngle
         }
         let settings = AVCapturePhotoSettings()
@@ -367,26 +372,17 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
               var capture = activeCapture,
               capture.generation == generation else { return }
 
-        if let errorMessage {
-            finish(generation: generation, capture: capture, error: errorMessage)
-            return
-        }
-        guard let photoData else {
-            finish(
-                generation: generation,
-                capture: capture,
-                error: AppLocalization.string("wm_camera_corrupted_photo_data_error")
-            )
-            return
-        }
-
-        capture.photoData.append(photoData)
-        activeCapture = capture
-        if capture.photoData.count < capture.targetCount {
+        switch capture.burst.receive(photoData, error: errorMessage) {
+        case let .failed(message):
+            finish(generation: generation, capture: capture, error: message)
+        case .captureNext:
+            limits = WatermarkCaptureLimits()
+            activeCapture = capture
             sessionQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                 self?.captureOne(generation: generation)
             }
-        } else {
+        case .complete:
+            limits = WatermarkCaptureLimits()
             finish(generation: generation, capture: capture, error: nil)
         }
     }
@@ -398,7 +394,7 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
         activeCapture = nil
         generationByPhotoSettingsID = generationByPhotoSettingsID.filter { $0.value != generation }
         deliver(
-            photoData: capture.photoData,
+            photoData: capture.burst.photoData,
             capturedAt: capture.capturedAt,
             error: error,
             completion: capture.completion
@@ -413,17 +409,7 @@ final class WatermarkCameraSession: NSObject, ObservableObject, AVCapturePhotoCa
     ) {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         // Decode away from the main thread and bound peak pixel memory for repeated batches.
-        let images = photoData.compactMap { data -> UIImage? in
-            autoreleasepool {
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 4096
-                      ] as CFDictionary) else { return nil }
-                return UIImage(cgImage: image)
-            }
-        }
+        let images = WatermarkCaptureLimits.decodePhotos(photoData)
         let resultError = images.count == photoData.count ? error : (error ?? AppLocalization.string("wm_camera_corrupted_photo_data_error"))
         Task { @MainActor in completion(images, capturedAt, resultError) }
     }

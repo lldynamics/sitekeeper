@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct BookCounterpartySummary: Identifiable {
-    var id: String { name }
+    let id: String
     let name: String
     let incomeAmount: MoneyValue
     let expenseAmount: MoneyValue
@@ -148,15 +148,15 @@ enum BookAttachmentFilter: CaseIterable {
 
     func matches(
         _ record: ProjectFinancialRecord,
-        linkedDocuments: (ProjectFinancialRecord) -> [ProjectDocument]
+        hasLinkedDocument: (ProjectFinancialRecord) -> Bool
     ) -> Bool {
         switch self {
         case .all:
             return true
         case .attached:
-            return !linkedDocuments(record).isEmpty
+            return hasLinkedDocument(record)
         case .unattached:
-            return record.countsInBusinessMetrics && record.requiresAttachment && linkedDocuments(record).isEmpty
+            return record.countsInBusinessMetrics && record.requiresAttachment && !hasLinkedDocument(record)
         }
     }
 }
@@ -179,7 +179,7 @@ enum BookOutstandingFilter: CaseIterable {
         case .all:
             return true
         case .activeWithDueDate:
-            return record.normalizedStatus == .active && !record.dueDate.isEmpty
+            return record.isUnsettledFinancial
         }
     }
 }

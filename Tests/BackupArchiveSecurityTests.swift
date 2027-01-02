@@ -3,6 +3,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct BackupArchiveSecurityTests {
     @Test func longVideoFilenameDoesNotRequireAnUnusedLegacyThumbnailPath() throws {
         let name = String(repeating: "v", count: 205) + "-\(UUID().uuidString).mov"
@@ -188,7 +189,11 @@ struct BackupArchiveSecurityTests {
         #expect(throws: FileStorageError.self) { try family.writeDataOrThrow(Data([1]), fileName: "blocked.txt") }
         #expect(try FileManager.default.contentsOfDirectory(atPath: external.path).isEmpty)
     }
+}
 
+// MARK: - Attachment fixtures and archive verification
+
+extension BackupArchiveSecurityTests {
     private func attachmentSnapshot(family: Int, name: String) -> BackupSnapshot {
         var snapshot = BackupSnapshot(materialItems: [], quoteItems: [], laborRecords: [], projects: [], dailyLogs: [], historyRecords: [], templates: [])
         let log = DailyLog(date: .empty, weather: "", content: "", workers: .empty)
@@ -209,12 +214,18 @@ struct BackupArchiveSecurityTests {
         case 6: snapshot.quickNotes = [QuickNote(attachments: [attachment])]
         case 7: snapshot.constructionMethods = [ConstructionMethod(attachments: [attachment])]
         case 8: snapshot.constructionMethods = [ConstructionMethod(tutorialAttachments: [attachment])]
+        default: populateEmbeddedFile(in: &snapshot, family: family, name: name)
+        }
+        return snapshot
+    }
+
+    private func populateEmbeddedFile(in snapshot: inout BackupSnapshot, family: Int, name: String) {
+        switch family {
         case 9: snapshot.photoFiles = [PhotoBackupFile(fileName: name, data: Data([1]))]
         case 10: snapshot.drawingFiles = [DrawingBackupFile(fileName: name, data: Data([1]))]
         case 11: snapshot.documentFiles = [ProjectDocumentBackupFile(fileName: name, data: Data([1]))]
         default: snapshot.quickNoteAttachmentFiles = [QuickNoteAttachmentBackupFile(fileName: name, data: Data([1]))]
         }
-        return snapshot
     }
 
     @Test func streamingSHA256MatchesKnownVector() throws {
@@ -290,5 +301,27 @@ struct BackupArchiveSecurityTests {
         #expect(throws: FileStorageError.self) {
             try AttachmentStoragePath.validateDirectory(symlinkInsideContainer, boundaryPaths: boundaryPaths)
         }
+    }
+}
+
+extension BackupArchiveSecurityTests {
+    @Test func colonAndUnderscoreAttachmentsRoundTripWithDistinctPortableLeaves() throws {
+        let prefix = UUID().uuidString
+        let names = [prefix + ":12.mov", prefix + "_12.mov"]
+        var snapshot = BackupSnapshot(materialItems: [], quoteItems: [], laborRecords: [], projects: [], dailyLogs: [], historyRecords: [], templates: [])
+        defer { for name in names { QuickNoteAttachmentStorage.delete(fileName: name) } }
+        for name in names { _ = try QuickNoteAttachmentStorage.saveDataOrThrow(Data(name.utf8), fileName: name) }
+        snapshot.quickNotes = [QuickNote(attachments: names.map { QuickNoteAttachment(kind: .video, fileName: $0) })]
+        let archive = try BackupArchiveService.makeArchive(from: snapshot)
+        defer { try? FileManager.default.removeItem(at: archive.fileURL) }
+        #expect(archive.missingFiles.isEmpty)
+        let preview = try BackupArchiveService.previewBackup(from: archive.fileURL)
+        let leaves = try #require(preview.snapshot.quickNotes.first).attachments.map(\.fileName)
+        #expect(Set(leaves).count == 2)
+        #expect(!leaves.contains { $0.contains(":") })
+        #expect(leaves.last == names.last)
+        let staged = try BackupArchiveService.prepareEmbeddedFileRestore(from: archive.fileURL)
+        staged.cancel()
+        for name in names { #expect(QuickNoteAttachmentStorage.data(for: name) == Data(name.utf8)) }
     }
 }

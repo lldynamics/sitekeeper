@@ -1,0 +1,21 @@
+[package]
+name = "acadrust_bridge"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+
+[lib]
+name = "acadrust_bridge"
+crate-type = ["staticlib"]
+
+[dependencies]
+acadrust = { version = "0.6.8", default-features = false, features = ["parallel"] }
+rayon = "1"
+encoding_rs = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "debuginfo"

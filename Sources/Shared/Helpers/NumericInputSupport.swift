@@ -59,6 +59,7 @@ enum NumericInputRequirement {
 struct NumericInputValidation {
     enum ErrorKind: Equatable {
         case emptyRequired
+        case discountTooHigh
         case invalidFormat
         case negativeNotAllowed
         case notPositive
@@ -84,6 +85,8 @@ struct NumericInputValidation {
         switch error {
         case .emptyRequired:
             return String(format: AppLocalization.string("请输入%@"), kind.fieldName)
+        case .discountTooHigh:
+            return AppLocalization.string("折扣率需在 0 到 100 之间")
         case .invalidFormat:
             return String(format: AppLocalization.string("%@格式不正确"), kind.fieldName)
         case .negativeNotAllowed:
@@ -101,6 +104,24 @@ enum NumericInputSupport {
     static func money(_ text: String) -> MoneyValue { MoneyValue(storage: DecimalFieldStorage(text: text)) }
     static func quantity(_ text: String) -> QuantityValue { QuantityValue(storage: DecimalFieldStorage(text: text)) }
 
+    /// Entry forms must reject fractional cents instead of silently rounding the saved amount.
+    static func validateCurrency(
+        _ text: String, requirement: NumericInputRequirement = .requiredPositive
+    ) -> NumericInputValidation {
+        let validation = validate(text, kind: .amount, requirement: requirement)
+        guard validation.isValid, let decimal = validation.decimalValue,
+              roundedCurrency(decimal) != decimal else { return validation }
+        return NumericInputValidation(kind: .amount, requirement: requirement, rawText: text,
+            sanitizedText: validation.sanitizedText, decimalValue: nil, error: .invalidFormat)
+    }
+
+    static func roundedCurrency(_ value: Decimal) -> Decimal {
+        var source = value
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &source, NumericInputKind.amount.maximumFractionDigits, .plain)
+        return rounded
+    }
+
     static func validate<Value: DecimalDomainValue>(
         _ value: Value, kind: NumericInputKind,
         requirement: NumericInputRequirement = .requiredNonNegative
@@ -109,7 +130,7 @@ enum NumericInputSupport {
         if value.isEmpty {
             error = requirement.allowsEmpty ? nil : .emptyRequired
         } else if let number = value.optionalDecimal {
-            error = number < .zero ? .negativeNotAllowed : (requirement.requiresPositive && number <= .zero ? .notPositive : nil)
+            error = kind == .discountRate && number > 100 ? .discountTooHigh : number < .zero ? .negativeNotAllowed : (requirement.requiresPositive && number <= .zero ? .notPositive : nil)
         } else {
             error = .invalidFormat
         }
@@ -151,71 +172,32 @@ enum NumericInputSupport {
         let sanitized = normalizeSeparators(in: text).filter { !$0.isWhitespace }
         let trimmed = sanitized.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard !trimmed.isEmpty else {
-            if requirement.allowsEmpty {
-                return NumericInputValidation(
-                    kind: kind,
-                    requirement: requirement,
-                    rawText: text,
-                    sanitizedText: sanitized,
-                    decimalValue: nil,
-                    error: nil
-                )
-            }
-            return NumericInputValidation(
+        func result(_ decimal: Decimal?, error: NumericInputValidation.ErrorKind?) -> NumericInputValidation {
+            NumericInputValidation(
                 kind: kind,
                 requirement: requirement,
                 rawText: text,
                 sanitizedText: sanitized,
-                decimalValue: nil,
-                error: .emptyRequired
+                decimalValue: decimal,
+                error: error
             )
         }
 
+        guard !trimmed.isEmpty else {
+            return result(nil, error: requirement.allowsEmpty ? nil : .emptyRequired)
+        }
         guard let decimal = DataValueParser.decimalValueIfPresent(
             from: trimmed,
             requiresEntireString: true
         ) else {
-            return NumericInputValidation(
-                kind: kind,
-                requirement: requirement,
-                rawText: text,
-                sanitizedText: sanitized,
-                decimalValue: nil,
-                error: .invalidFormat
-            )
+            return result(nil, error: .invalidFormat)
         }
-
-        if decimal < .zero {
-            return NumericInputValidation(
-                kind: kind,
-                requirement: requirement,
-                rawText: text,
-                sanitizedText: sanitized,
-                decimalValue: decimal,
-                error: .negativeNotAllowed
-            )
+        if kind == .discountRate && decimal > 100 {
+            return result(decimal, error: .discountTooHigh)
         }
-
-        if requirement.requiresPositive, decimal <= .zero {
-            return NumericInputValidation(
-                kind: kind,
-                requirement: requirement,
-                rawText: text,
-                sanitizedText: sanitized,
-                decimalValue: decimal,
-                error: .notPositive
-            )
-        }
-
-        return NumericInputValidation(
-            kind: kind,
-            requirement: requirement,
-            rawText: text,
-            sanitizedText: sanitized,
-            decimalValue: decimal,
-            error: nil
-        )
+        if decimal < .zero { return result(decimal, error: .negativeNotAllowed) }
+        if requirement.requiresPositive, decimal <= .zero { return result(decimal, error: .notPositive) }
+        return result(decimal, error: nil)
     }
 
     static func normalizedStorageText(
@@ -224,13 +206,15 @@ enum NumericInputSupport {
         preservingInvalid: Bool = true
     ) -> String {
         let validation = validate(text, kind: kind, requirement: .optionalNonNegative)
-        if let decimal = validation.decimalValue {
+        if validation.isValid, let decimal = validation.decimalValue {
             return format(decimal, kind: kind)
         }
         let trimmed = validation.sanitizedText.trimmingCharacters(in: .whitespacesAndNewlines)
         return preservingInvalid ? trimmed : ""
     }
+}
 
+extension NumericInputSupport {
     static func firstNumberString(in text: String, kind: NumericInputKind, defaultValue: String = "") -> String {
         let normalizedSeparators = normalizeSeparators(in: text)
         guard let decimal = DataValueParser.decimalValueIfPresent(
@@ -249,10 +233,7 @@ enum NumericInputSupport {
         defaultUnit: String = "个"
     ) -> (number: String, unit: String) {
         let normalized = normalizeSeparators(in: text).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let numberRange = normalized.range(
-            of: #"[-+]?[0-9][0-9,.]*"#,
-            options: .regularExpression
-        ) else {
+        guard let numberRange = DataValueParser.firstDecimalTokenRange(in: normalized) else {
             let compactUnit = normalized.replacingOccurrences(of: " ", with: "")
             return (defaultNumber, compactUnit.isEmpty ? defaultUnit : compactUnit)
         }
@@ -295,7 +276,7 @@ enum NumericInputSupport {
             )
         }
 
-        guard let numberRange = normalized.range(of: #"[-+]?[0-9][0-9,.]*"#, options: .regularExpression) else {
+        guard let numberRange = DataValueParser.firstDecimalTokenRange(in: normalized) else {
             return (normalizeTemplateName(normalized), defaultNumber, defaultUnit)
         }
 
@@ -330,13 +311,17 @@ enum NumericInputSupport {
     }
 
     static func format(_ decimal: Decimal, kind: NumericInputKind) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = posixLocale
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = false
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = kind.maximumFractionDigits
-        return formatter.string(from: NSDecimalNumber(decimal: decimal)) ?? NSDecimalNumber(decimal: decimal).stringValue
+        var source = decimal
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &source, kind.maximumFractionDigits, .plain)
+        let number = NSDecimalNumber(decimal: rounded)
+        return Formatters.decimalString(
+            number,
+            locale: posixLocale,
+            usesGroupingSeparator: false,
+            minFraction: 0,
+            maxFraction: kind.maximumFractionDigits
+        ) ?? number.stringValue
     }
 
     static func normalizeSeparators(in text: String) -> String {
@@ -399,7 +384,7 @@ enum NumericInputSupport {
             }
         }
 
-        if let firstNumberRange = line.range(of: #"[-+]?[0-9][0-9,.]*"#, options: .regularExpression) {
+        if let firstNumberRange = DataValueParser.firstDecimalTokenRange(in: line) {
             return (
                 String(line[..<firstNumberRange.lowerBound]),
                 String(line[firstNumberRange.lowerBound...])
@@ -411,7 +396,7 @@ enum NumericInputSupport {
 
     private static func extractQuotationUnit(from amountChunk: String) -> String? {
         let normalized = normalizeTemplateText(amountChunk)
-        guard let numberRange = normalized.range(of: #"[-+]?[0-9][0-9,.]*"#, options: .regularExpression) else {
+        guard let numberRange = DataValueParser.firstDecimalTokenRange(in: normalized) else {
             return nil
         }
 

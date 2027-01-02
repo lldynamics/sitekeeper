@@ -49,7 +49,7 @@ struct ProjectContactAddSheet: View {
                     Button(AppLocalization.string("保存")) {
                         onSave(ProjectContact(
                             projectId: projectId,
-                            relatedProjectIds: Array(relatedProjectIDs),
+                            relatedProjectIds: store.projects.map(\.id).filter { relatedProjectIDs.contains($0) },
                             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                             role: role,
                             company: company,
@@ -104,6 +104,11 @@ struct ProjectContactEditSheet: View {
     @State private var phone: String
     @State private var note: String
     @State private var relatedProjectIDs: Set<UUID>
+    private var isShared: Bool { contact.allProjectIDs.count > 1 }
+    private var deleteTitle: String {
+        isShared ? AppLocalization.string("project.contact.unlinkAction") : AppLocalization.string("删除联系人")
+    }
+
     @State private var showDeleteConfirm = false
     @State private var showSystemContactPicker = false
 
@@ -148,7 +153,7 @@ struct ProjectContactEditSheet: View {
                     )
                 }
                 Section {
-                    Button(AppLocalization.string("删除联系人"), role: .destructive) {
+                    Button(deleteTitle, role: .destructive) {
                         showDeleteConfirm = true
                     }
                 }
@@ -167,16 +172,16 @@ struct ProjectContactEditSheet: View {
                         updated.company = company.trimmingCharacters(in: .whitespacesAndNewlines)
                         updated.phone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
                         updated.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.relatedProjectIds = Array(relatedProjectIDs.filter { $0 != contact.projectId })
+                        updated.relatedProjectIds = contact.orderedRelatedProjectIDs(selecting: relatedProjectIDs)
                         onSave(updated)
                         dismiss()
                     }
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .alert(AppLocalization.string("删除这个联系人？"), isPresented: $showDeleteConfirm) {
+            .alert(isShared ? AppLocalization.string("project.contact.unlinkConfirm") : AppLocalization.string("删除这个联系人？"), isPresented: $showDeleteConfirm) {
                 Button(AppLocalization.string("取消"), role: .cancel) {}
-                Button(AppLocalization.string("删除"), role: .destructive) {
+                Button(isShared ? deleteTitle : AppLocalization.string("删除"), role: .destructive) {
                     onDelete(contact)
                     dismiss()
                 }
@@ -243,7 +248,7 @@ struct ProjectTagMultiSelectView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .frame(maxWidth: .infinity)
-                            .foregroundStyle(isSelected ? .white : .primary)
+                            .foregroundStyle(isSelected ? Color.appOnPrimaryAction : .primary)
                             .background(isSelected ? Color.appPrimaryAction : Color(uiColor: .secondarySystemBackground))
                             .clipShape(Capsule())
                     }
@@ -259,5 +264,13 @@ struct ProjectTagMultiSelectView: View {
         } else {
             selectedProjectIDs.insert(projectID)
         }
+    }
+}
+
+extension ProjectContact {
+    func orderedRelatedProjectIDs(selecting ids: Set<UUID>) -> [UUID] {
+        var remaining = ids.subtracting([projectId])
+        let kept = relatedProjectIds.filter { remaining.remove($0) != nil }
+        return kept + remaining.sorted { $0.uuidString < $1.uuidString }
     }
 }

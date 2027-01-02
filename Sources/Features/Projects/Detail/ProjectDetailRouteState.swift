@@ -1,13 +1,28 @@
 import Foundation
 
+enum ProjectFieldAction: String, CaseIterable {
+    case log, finance, camera
+}
+
 struct ProjectDetailRouteState {
     var mode: ProjectDetailMode
     var financeJumpFilter: ProjectFinanceJumpFilter = .none
     var drawingFilter: DrawingListFilter = .all
     var presentation: ProjectDetailPresentation?
     var editingRoute: ProjectDetailEditingRoute?
+    var fieldCameraProjectID: UUID?
     var anchorRequest: ProjectDetailAnchorRequest?
     var documentScanCategory: ProjectDocumentCategory?
+
+    mutating func openFieldAction(_ action: ProjectFieldAction, projectID: UUID, liveProjectID: UUID?, canEdit: Bool) {
+        guard canEdit, liveProjectID == projectID,
+              presentation == nil, editingRoute == nil, fieldCameraProjectID == nil else { return }
+        switch action {
+        case .log: presentation = .quickAdd(.log)
+        case .finance: presentation = .addFinancial
+        case .camera: fieldCameraProjectID = projectID
+        }
+    }
 
     mutating func selectMode(
         _ mode: ProjectDetailMode,
@@ -91,12 +106,13 @@ struct ProjectDetailAnchorRequest: Identifiable {
     let anchor: ProjectDetailAnchor
 }
 
-enum ProjectDetailPresentation: Identifiable, Equatable {
+enum ProjectDetailPresentation: Identifiable {
     case quickAdd(DetailSheet)
-    case editProject
+    case editProject(ProjectEditDraft)
     case deliveryGuide
     case addContact
     case addFinancial
+    case batchReceiptOCR
     case documentScanSetup
     case imagePicker
 
@@ -112,6 +128,8 @@ enum ProjectDetailPresentation: Identifiable, Equatable {
             return "addContact"
         case .addFinancial:
             return "addFinancial"
+        case .batchReceiptOCR:
+            return "batchReceiptOCR"
         case .documentScanSetup:
             return "documentScanSetup"
         case .imagePicker:

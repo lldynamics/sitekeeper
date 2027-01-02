@@ -32,17 +32,22 @@ struct DocumentStorageFileFamily {
         do {
             try AttachmentStoragePath.validateFile(target)
             try data.write(to: target, options: .atomic)
+            BackupArchiveSecurity.applyDataProtection(to: target)
         } catch {
             throw FileStorageError.writeFailed(failureFileName ?? fileName)
         }
     }
 
-    func copyFileOrThrow(from sourceURL: URL, fileName: String, failureFileName: String? = nil) throws {
+    @discardableResult
+    func copyFileOrThrow(
+        from sourceURL: URL, fileName: String, failureFileName: String? = nil,
+        maximumBytes: Int = TransferLimitPolicy.maxImportBytes
+    ) throws -> Int {
         let target = try validatedFileURL(for: fileName)
         try ensureDirectoryExists()
         do {
             try AttachmentStoragePath.validateFile(target)
-            try FileManager.default.copyItem(at: sourceURL, to: target)
+            return try FileOps.copyImportedFile(from: sourceURL, to: target, maximumBytes: maximumBytes)
         } catch {
             throw FileStorageError.copyFailed(failureFileName ?? sourceURL.lastPathComponent)
         }
@@ -102,6 +107,51 @@ struct DocumentStorageFileFamily {
         guard removed else { throw FileStorageError.deleteFailed(fileName) }
     }
 
+    func deleteBatch(
+        fileNames: [String],
+        quarantineCategory: FileQuarantineCategory,
+        failureEvent: String
+    ) {
+        guard !fileNames.isEmpty else { return }
+        var requests: [FileQuarantineStore.QuarantineRequest] = []
+        requests.reserveCapacity(fileNames.count)
+        for fileName in fileNames {
+            do {
+                requests.append(.init(
+                    sourceURL: try validatedFileURL(for: fileName),
+                    category: quarantineCategory,
+                    originalFileName: fileName
+                ))
+            } catch {
+                DocumentStorageIssueLogger.record(failureEvent, fileName: fileName, error: error)
+            }
+        }
+        let outcome = FileQuarantineStore.quarantineBatch(requests)
+        for failure in outcome.failures {
+            DocumentStorageIssueLogger.record(
+                failureEvent,
+                fileName: failure.request.originalFileName ?? failure.request.sourceURL.lastPathComponent,
+                error: failure.error
+            )
+        }
+    }
+
+    func deletePermanentlyOrThrow(
+        fileName: String,
+        event: String,
+        source: String
+    ) throws {
+        _ = try FileOps.removeIfExists(
+            at: validatedFileURL(for: fileName),
+            strategy: .permanent,
+            context: .init(
+                event: event,
+                category: .fileStorage,
+                source: source
+            )
+        )
+    }
+
     func exists(fileName: String) -> Bool {
         guard let url = try? validatedFileURL(for: fileName) else { return false }
         return FileManager.default.fileExists(atPath: url.path)
@@ -143,6 +193,7 @@ struct DocumentStorageFileFamily {
             do {
                 try AttachmentStoragePath.validateFile(target)
                 try file.data.write(to: target, options: .atomic)
+                BackupArchiveSecurity.applyDataProtection(to: target)
             } catch {
                 throw FileStorageError.writeFailed(file.fileName)
             }
@@ -185,7 +236,6 @@ enum AttachmentStoragePath {
 
     static func fileURL(for name: String, in directory: URL) throws -> URL {
         try validateLeaf(name)
-        try validateDirectory(directory)
         let target = directory.appendingPathComponent(name)
         try validateFile(target)
         return target
@@ -219,6 +269,10 @@ enum AttachmentStoragePath {
     /// Stop ancestor traversal at OS-managed sandbox container roots so real iOS devices never call
     /// `lstat` on Seatbelt-restricted parent paths (`/private/var/mobile/Containers/Data/Application`).
     static func sandboxRootBoundaries() -> Set<String> {
+        processRootBoundaries
+    }
+
+    private static let processRootBoundaries: Set<String> = {
         var roots: Set<String> = []
         let candidates: [URL] = [
             URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
@@ -231,7 +285,7 @@ enum AttachmentStoragePath {
             if resolved != "/" { roots.insert(resolved) }
         }
         return roots
-    }
+    }()
 
     private static func existingType(at url: URL) throws -> FileAttributeType? {
         do {

@@ -5,6 +5,25 @@ import UIKit
 
 @MainActor
 struct ProjectPreDeliveryInspectionExportTests {
+    @Test func inspectionAndDeliveryHealthReportTheSameMissingOriginals() {
+        let project = Project(name: "Missing originals", location: "")
+        let token = UUID().uuidString
+        let document = ProjectDocument(projectId: project.id, title: "Document", fileName: "\(token).pdf")
+        let log = DailyLog(date: .empty, weather: "", content: "", workers: .empty,
+                           photos: [LogPhoto(fileName: "\(token).jpg")], projectId: project.id)
+        let note = QuickNote(title: "Note", attachments: [QuickNoteAttachment(kind: .file, fileName: "\(token).bin")])
+        let rows = ReportBuilder.projectPreDeliveryInspectionRows(
+            project: project, financialRecords: [], documents: [document], drawings: [], todos: [], logs: [log], quickNotes: [note]
+        ).filter { $0.severity == "blocker" }
+        let health = ReportBuilder.projectDeliveryHealthReport(
+            financialRecords: [], documents: [document], drawings: [], todos: [], logs: [log], quickNotes: [note]
+        )
+        #expect(rows.map(\.detail) == health.missingOriginalEntries)
+        #expect(rows.map(\.objectId) == [document.id.uuidString, log.id.uuidString, note.id.uuidString])
+        #expect(rows.map(\.fileName) == ["\(token).pdf", "\(token).jpg", "\(token).bin"])
+        #expect(rows.allSatisfy { $0.statusRaw == "failed" })
+    }
+
     @Test func standaloneInspectionTSVProtectsUntrustedObjectAndOwnerFields() {
         let project = Project(name: "=1+1", location: "")
         let todo = SiteTodo(
@@ -38,8 +57,9 @@ struct ProjectPreDeliveryInspectionExportTests {
         #expect(rows.map(\.fileName) == [try #require(todo.rectificationBeforePhotoFileName), try #require(todo.rectificationAfterPhotoFileName)])
     }
 
-    @Test func preDeliveryInspectionTSVListsActionableIssues() throws {
-        let project = Project(name: "交付体检", location: "工地", status: .active)
+    private func makeInspectionIssues(for project: Project) -> (
+        ProjectDrawing, SiteTodo, ProjectFinancialRecord, ReportBuilder.ProjectDeliveryPackageBackupState
+    ) {
         let missingDrawing = ProjectDrawing(
             projectId: project.id,
             name: "一层平面",
@@ -69,6 +89,12 @@ struct ProjectPreDeliveryInspectionExportTests {
             reminderDays: 7,
             referenceDate: Date()
         )
+        return (missingDrawing, todo, financialRecord, backupState)
+    }
+
+    @Test func preDeliveryInspectionTSVListsActionableIssues() throws {
+        let project = Project(name: "交付体检", location: "工地", status: .active)
+        let (missingDrawing, todo, financialRecord, backupState) = makeInspectionIssues(for: project)
 
         let text = ReportBuilder.projectPreDeliveryInspectionTSVText(
             project: project,
@@ -91,35 +117,7 @@ struct ProjectPreDeliveryInspectionExportTests {
 
     @Test func preDeliveryInspectionStandaloneExportUsesReadableChecklistColumns() throws {
         let project = Project(name: "交付体检/甲方核对", location: "工地", status: .active)
-        let missingDrawing = ProjectDrawing(
-            projectId: project.id,
-            name: "一层平面",
-            fileName: "missing-current-\(UUID().uuidString).pdf",
-            fileType: "pdf",
-            version: "V1",
-            isCurrentVersion: false
-        )
-        let todo = SiteTodo(
-            title: "整改收口",
-            owner: "李工",
-            dueDate: BusinessDateValue(legacyText: "2026-05-20"),
-            priority: .high,
-            issueType: .quality,
-            projectId: project.id
-        )
-        let financialRecord = ProjectFinancialRecord(
-            projectId: project.id,
-            date: BusinessDateValue(legacyText: "2026-05-19"),
-            direction: .expense,
-            category: .material,
-            amount: NumericInputSupport.money("1200"),
-            counterparty: "材料商"
-        )
-        let backupState = ReportBuilder.ProjectDeliveryPackageBackupState(
-            latestBackupDate: nil,
-            reminderDays: 7,
-            referenceDate: Date()
-        )
+        let (missingDrawing, todo, financialRecord, backupState) = makeInspectionIssues(for: project)
 
         let payload = ProjectDetailExportWorkflow.makePreDeliveryInspectionPayload(
             project: project,
@@ -148,6 +146,10 @@ struct ProjectPreDeliveryInspectionExportTests {
         #expect(payload.defaultFilename.contains("交付体检_甲方核对"))
         #expect(payload.defaultFilename.hasSuffix(".tsv"))
         #expect(text.contains(expectedHeader))
+        verifyLocalizedIssueRows(in: text)
+    }
+
+    private func verifyLocalizedIssueRows(in text: String) {
         #expect(text.contains(ReportBuilder.tsv([
             String(localized: "缺图纸原件"),
             String(localized: "未通过"),

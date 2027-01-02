@@ -158,3 +158,148 @@ struct SQLiteFinancialTests {
         try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'candidate-v3-finance'")
     }
 }
+
+extension SQLiteFinancialTests {
+    @Test func fts5SearchMatchesCJKSubstringsSingleCharAlphanumericAndTracksMutations() async throws {
+        var snapshot = RepositoryTestFixture.sample()
+        let p1 = snapshot.projects[0].id
+        let p2 = snapshot.projects[1].id
+        let log1 = DailyLog(
+            date: BusinessDateValue(legacyText: "2026-12-26"),
+            weather: "晴",
+            content: "主楼浇筑HRB400钢筋绑扎验收完成",
+            workers: 12,
+            projectId: p1
+        )
+        let log2 = DailyLog(
+            date: BusinessDateValue(legacyText: "2026-12-26"),
+            weather: "阴",
+            content: "地下室防水卷材施工",
+            workers: 8,
+            projectId: p2
+        )
+        snapshot.dailyLogs = [log1, log2]
+        let fixture = try RepositoryTestFixture(snapshot: snapshot)
+        defer { fixture.cleanup() }
+        let candidate = try await fixture.candidate()
+        let repository = try SQLiteBusinessRepository(candidateDirectory: candidate.directory)
+        defer { Task { try? await repository.close() } }
+
+        // CJK multi-character substring
+        let cjkHits = try await repository.fullTextSearch(keyword: "钢筋绑扎", collections: [.dailyLogs])
+        #expect(cjkHits.map(\.id) == [log1.id])
+
+        // Single CJK character via trailing unigram + prefix
+        let singleHits = try await repository.fullTextSearch(keyword: "筋", collections: [.dailyLogs])
+        #expect(singleHits.map(\.id) == [log1.id])
+
+        // Mixed CJK + alphanumeric spec & numeric suffix
+        let specHits = try await repository.fullTextSearch(keyword: "HRB400", collections: [.dailyLogs])
+        #expect(specHits.map(\.id) == [log1.id])
+        let numHits = try await repository.fullTextSearch(keyword: "400", collections: [.dailyLogs])
+        #expect(numHits.map(\.id) == [log1.id])
+
+        // Project scope filter
+        let scoped = try await repository.fullTextSearch(keyword: "防水", projectID: p1, collections: [.dailyLogs])
+        #expect(scoped.isEmpty)
+        let scopedP2 = try await repository.fullTextSearch(keyword: "防水", projectID: p2, collections: [.dailyLogs])
+        #expect(scopedP2.map(\.id) == [log2.id])
+
+        // Incremental put updates FTS index immediately
+        var updated = log2
+        updated.content = "地下室镀锌桥架安装完毕"
+        let rev1 = try await repository.apply([.putDailyLog(updated)], expectedRevision: 0)
+        #expect(try await repository.fullTextSearch(keyword: "防水", collections: [.dailyLogs]).isEmpty)
+        #expect(try await repository.fullTextSearch(keyword: "镀锌桥架", collections: [.dailyLogs]).map(\.id) == [log2.id])
+
+        // Incremental remove cleans up FTS index immediately
+        _ = try await repository.apply([.removeDailyLog(log2.id)], expectedRevision: rev1)
+        #expect(try await repository.fullTextSearch(keyword: "镀锌桥架", collections: [.dailyLogs]).isEmpty)
+    }
+
+    @Test func financeAndLaborRollupsTrackIncrementalWritesWithoutTableScan() async throws {
+        var snapshot = RepositoryTestFixture.sample()
+        let p1 = snapshot.projects[0].id
+        let p2 = snapshot.projects[1].id
+        snapshot.projectFinancialRecords = [
+            ProjectFinancialRecord(projectId: p1, direction: .income, amount: NumericInputSupport.money("1000.25"), status: .active),
+            ProjectFinancialRecord(projectId: p1, direction: .expense, amount: NumericInputSupport.money("350.10"), status: .active),
+            ProjectFinancialRecord(projectId: p2, direction: .income, amount: NumericInputSupport.money("500.00"), status: .draft)
+        ]
+        let (labor1, labor2) = rollupLabor(p1: p1)
+        snapshot.laborRecords = [labor1, labor2]
+
+        let fixture = try RepositoryTestFixture(snapshot: snapshot)
+        defer { fixture.cleanup() }
+        let candidate = try await fixture.candidate()
+        let statements = OSAllocatedUnfairLock(initialState: [String]())
+        let repository = try SQLiteBusinessRepository(
+            candidateDirectory: candidate.directory,
+            statementObserver: { sql in statements.withLock { $0.append(sql) } }
+        )
+        defer { Task { try? await repository.close() } }
+
+        statements.withLock { $0.removeAll() }
+        let p1Finance = try await repository.financialRollup(project: .project(p1))
+        let allFinance = try await repository.financialRollup(project: .all)
+        let p1Labor = try await repository.laborRollup(project: .project(p1))
+        let reads = statements.withLock { $0 }
+
+        #expect(reads.contains { $0.contains("project_finance_rollups") })
+        #expect(reads.contains { $0.contains("project_labor_rollups") })
+        #expect(!reads.contains { $0.lowercased().contains("from projectfinancialrecords") || $0.lowercased().contains("from laborrecords") || $0.lowercased().contains("sum(") })
+
+        #expect(p1Finance.income == Decimal(string: "1000.25"))
+        #expect(p1Finance.expense == Decimal(string: "350.10"))
+        #expect(p1Finance.balance == Decimal(string: "650.15"))
+        #expect(allFinance.count == 3 && allFinance.activeCount == 2)
+        #expect(p1Labor.recordCount == 2 && p1Labor.settledCount == 1 && p1Labor.unsettledCount == 1)
+        #expect(p1Labor.totalCost == Decimal(string: "2800"))
+        #expect(p1Labor.unsettledCost == Decimal(string: "1000"))
+
+        // Incremental mutation updates both finance and labor rollups in the same transaction
+        var movedFinance = snapshot.projectFinancialRecords[2]
+        movedFinance.status = .active
+        movedFinance.projectId = p1
+        var settledLabor2 = labor2
+        settledLabor2.isSettled = true
+        _ = try await repository.apply([.putFinancialRecord(movedFinance), .putLaborRecord(settledLabor2)], expectedRevision: 0)
+
+        let p1FinanceAfter = try await repository.financialRollup(project: .project(p1))
+        let p2FinanceAfter = try await repository.financialRollup(project: .project(p2))
+        let p1LaborAfter = try await repository.laborRollup(project: .project(p1))
+        #expect(p1FinanceAfter.income == Decimal(string: "1500.25"))
+        #expect(p1FinanceAfter.balance == Decimal(string: "1150.15"))
+        #expect(p2FinanceAfter.count == 0)
+        #expect(p1LaborAfter.settledCount == 2 && p1LaborAfter.unsettledCount == 0)
+        #expect(p1LaborAfter.unsettledCost == Decimal.zero)
+    }
+
+    private func rollupLabor(p1: UUID) -> (LaborRecord, LaborRecord) {
+        let labor1 = LaborRecord(
+            date: BusinessDateValue(legacyText: "2026-12-25"),
+            workers: NumericInputSupport.quantity("2"),
+            hours: NumericInputSupport.quantity("3"),
+            workloadUnit: .workday,
+            unitRate: NumericInputSupport.money("300"),
+            workType: "木工",
+            teamName: "一班",
+            isSettled: true,
+            note: "",
+            projectId: p1
+        )
+        let labor2 = LaborRecord(
+            date: BusinessDateValue(legacyText: "2026-12-26"),
+            workers: NumericInputSupport.quantity("1"),
+            hours: NumericInputSupport.quantity("4"),
+            workloadUnit: .workday,
+            unitRate: NumericInputSupport.money("250"),
+            workType: "电工",
+            teamName: "二班",
+            isSettled: false,
+            note: "",
+            projectId: p1
+        )
+        return (labor1, labor2)
+    }
+}

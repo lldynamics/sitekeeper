@@ -2,6 +2,36 @@ import SwiftUI
 import PhotosUI
 import UIKit
 
+extension PhotoWallItem {
+    static func apply(_ tag: PhotoTag, to selection: [PhotoWallItem], in logs: inout [DailyLog]) -> Bool {
+        guard !selection.isEmpty else { return false }
+        var pending = Dictionary(grouping: selection, by: \.logId)
+        var changed = false
+        for index in logs.indices {
+            guard let targets = pending.removeValue(forKey: logs[index].id) else { continue }
+            let projectID = logs[index].projectId
+            let ids = Set(targets.lazy.filter { $0.projectId == projectID }.map(\.id))
+            for photoIndex in logs[index].photos.indices {
+                let photo = logs[index].photos[photoIndex]
+                if ids.contains(photo.id), photo.tag != tag {
+                    logs[index].photos[photoIndex].tag = tag
+                    changed = true
+                }
+            }
+            // Promote a legacy attachment only when that exact photo was selected.
+            if let legacy = logs[index].photoFileName, !logs[index].photos.contains(where: { $0.fileName == legacy }),
+               var photo = logs[index].photoAttachments.first(where: { $0.fileName == legacy }),
+               ids.contains(photo.id), photo.tag != tag {
+                photo.tag = tag
+                logs[index].photos.append(photo)
+                changed = true
+            }
+            if pending.isEmpty { break }
+        }
+        return changed
+    }
+}
+
 extension DailyLogView {
     func importSelectedPhotos(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
@@ -16,11 +46,7 @@ extension DailyLogView {
                 do {
                     guard let data = try await item.loadTransferable(type: Data.self) else { continue }
                     guard !Task.isCancelled else { return }
-                    if let normalizedData = ImageDownsampleService.downsampledJPEGData(
-                        data,
-                        maxPixelSize: 1600,
-                        compressionQuality: 0.8
-                    ) {
+                    if let normalizedData = await DraftImageProcessor.shared.normalize(data) {
                         drafts.append(PhotoDraft(data: normalizedData))
                     }
                 } catch {
@@ -69,15 +95,13 @@ extension DailyLogView {
             photoId: context.photoId,
             legacyFileName: context.legacyFileName
         ) else { return }
-        let deferredCleanup = DataStoreDeferredFileCleanup.photoFiles(
-            [deletedFileName],
-            summary: "dailyLog.photoFiles.single"
-        )
         undoableDeletion.queue(
             notice: $operationNotice,
             message: AppLocalization.string("已删除日志照片"),
             commit: {
-                deferredCleanup?.perform()
+                DataStoreDeferredFileCleanup.photoFiles(
+                    store.unreferencedPhotos([deletedFileName]), summary: "dailyLog.photoFiles.single"
+                )?.perform()
                 store.scheduleSave()
             },
             undo: {
@@ -97,19 +121,49 @@ extension DailyLogView {
     }
 
     func appendCameraPhoto(_ image: UIImage, capturedAt: Date) {
-        guard composer.photoDrafts.count < 6,
-              let normalizedData = ImageDownsampleService.downsampledJPEGData(
-                image,
-                maxPixelSize: 1600,
-                compressionQuality: 0.8
-              ) else { return }
-        composer.photoDrafts.append(
-            PhotoDraft(
-                data: normalizedData,
-                note: logWatermarkPhotoNote(capturedAt: capturedAt),
-                tag: composer.cameraPhotoTag
-            )
-        )
+        guard composer.photoDrafts.count < 6, !photoImportSession.isImporting else {
+            draftError = AppLocalization.string("照片已满或正在导入，本次拍摄未加入日志。")
+            return
+        }
+        let token = photoImportSession.beginImport(camera: true)
+        let tag = composer.cameraPhotoTag
+        let note = logWatermarkPhotoNote(capturedAt: capturedAt)
+        photoImportTask = Task { @MainActor in
+            let data = await DraftImageProcessor.shared.camera(image)
+            guard !Task.isCancelled, photoImportSession.accepts(token) else { return }
+            if let data, composer.photoDrafts.count < 6 {
+                composer.photoDrafts.append(PhotoDraft(data: data, note: note, tag: tag))
+            }
+            photoImportSession.finishImport(token)
+            photoImportTask = nil
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class DailyLogPhotoSelection {
+    var filter: PhotoTag?
+    var isSelecting = false
+    var keys: Set<String> = []
+    var batchTag: PhotoTag = .general
+
+    func toggle(_ item: PhotoWallItem) {
+        let key = item.selectionKey
+        if !keys.insert(key).inserted { keys.remove(key) }
+    }
+
+    func prune(for request: DailyLogQuery, in model: DailyLogQueryModel) {
+        guard !keys.isEmpty else { return }
+        let visible = model.selectedPhotos(for: request, tag: filter, keys: keys)
+        keys.formIntersection(visible.map(\.selectionKey))
+    }
+
+    func applyBatchTag(for request: DailyLogQuery, in model: DailyLogQueryModel, to logs: inout [DailyLog]) -> Bool {
+        guard !keys.isEmpty else { return false }
+        let selection = model.selectedPhotos(for: request, tag: filter, keys: keys)
+        keys.removeAll()
+        return PhotoWallItem.apply(batchTag, to: selection, in: &logs)
     }
 }
 
@@ -122,63 +176,16 @@ extension DailyLogView {
         }
     }
 
-    func filteredPhotoWallItems() -> [PhotoWallItem] {
-        let allItems = filtered.flatMap { log in
-            log.photoAttachments.map { PhotoWallItem(logId: log.id, logDate: log.date, projectId: log.projectId, photo: $0) }
-        }
-        guard let photoTagFilter else { return allItems }
-        return allItems.filter { $0.photo.tag == photoTagFilter }
-    }
-
-    func photoSelectionKey(_ item: PhotoWallItem) -> String {
-        "\(item.logId.uuidString)-\(item.photo.fileName)"
-    }
-
-    func togglePhotoSelection(_ item: PhotoWallItem) {
-        let key = photoSelectionKey(item)
-        if selectedPhotoKeys.contains(key) {
-            selectedPhotoKeys.remove(key)
-        } else {
-            selectedPhotoKeys.insert(key)
-        }
-    }
-
     func applyBatchTagToSelectedPhotos() {
-        guard !selectedPhotoKeys.isEmpty else { return }
         var dailyLogs = store.dailyLogs
-        for logIndex in dailyLogs.indices {
-            for photoIndex in dailyLogs[logIndex].photos.indices {
-                let photo = dailyLogs[logIndex].photos[photoIndex]
-                let key = "\(dailyLogs[logIndex].id.uuidString)-\(photo.fileName)"
-                if selectedPhotoKeys.contains(key) {
-                    dailyLogs[logIndex].photos[photoIndex].tag = batchPhotoTag
-                }
-            }
-            if let legacy = dailyLogs[logIndex].photoFileName {
-                let key = "\(dailyLogs[logIndex].id.uuidString)-\(legacy)"
-                if selectedPhotoKeys.contains(key) {
-                    if let idx = dailyLogs[logIndex].photos.firstIndex(where: { $0.fileName == legacy }) {
-                        dailyLogs[logIndex].photos[idx].tag = batchPhotoTag
-                    } else {
-                        dailyLogs[logIndex].photos.append(LogPhoto(fileName: legacy, tag: batchPhotoTag))
-                    }
-                }
-            }
-        }
+        guard photoSelection.applyBatchTag(for: queryRequest, in: queryModel, to: &dailyLogs) else { return }
         store.replaceDailyLogs(dailyLogs)
         store.scheduleSave()
-        selectedPhotoKeys.removeAll()
-    }
-
-    func hasRectificationPair(logId: UUID) -> Bool {
-        guard let log = store.dailyLogs.first(where: { $0.id == logId }) else { return false }
-        let tags = Set(log.photoAttachments.map(\.tag))
-        return tags.contains(.rectificationBefore) && tags.contains(.rectificationAfter)
     }
 
     func exportPhotoWallPDF(items: [PhotoWallItem]) {
         let projectName: String
-        if let filterProjectId, let project = store.projects.first(where: { $0.id == filterProjectId }) {
+        if let projectID = queryModel.projectID, let project = store.projects.first(where: { $0.id == projectID }) {
             projectName = project.name
         } else {
             projectName = AppLocalization.string("全部项目")

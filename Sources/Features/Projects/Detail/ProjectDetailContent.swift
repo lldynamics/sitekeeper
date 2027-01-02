@@ -15,7 +15,6 @@ struct ProjectDetailContent: View {
     let constructionMethods: [ConstructionMethod]
     let supplierProfiles: [SupplierProfile]
     let allProjects: [Project]
-    let allFinancialRecords: [ProjectFinancialRecord]
     let allDocuments: [ProjectDocument]
 
     @Binding var drawingFilter: DrawingListFilter
@@ -37,28 +36,34 @@ struct ProjectDetailContent: View {
     let onAddContact: () -> Void
     let onImportDrawing: () -> Void
     let onOpenMode: (ProjectDetailMode) -> Void
-    let onScanDocument: () -> Void
-    let onScanDocumentCategory: (ProjectDocumentCategory) -> Void
-    let onCaptureDocumentPhoto: () -> Void
-    let onEditMaterial: (MaterialItem) -> Void
-    let onEditQuote: (QuoteItem) -> Void
-    let onEditLabor: (LaborRecord) -> Void
-    let onEditProgress: (ProgressTask) -> Void
-    let onOpenPhotoContext: (ProjectPhotoContext) -> Void
-    let onEditDrawing: (ProjectDrawing) -> Void
-    let onShowDrawingTimeline: (String) -> Void
-    let onPreviewDrawing: (ProjectDrawing) -> Void
-    let onDeleteDrawing: (ProjectDrawing) -> Void
-    let onEditContact: (ProjectContact) -> Void
-    let onDeleteContacts: (Set<UUID>) -> Void
-    let onEditFinancialRecord: (ProjectFinancialRecord) -> Void
-    let onDeleteFinancialRecords: (Set<UUID>) -> Void
-    let onOpenDocument: (ProjectDocument) -> Void
-    let onLinkDocumentToFinancialRecord: (UUID, UUID) -> Void
-    let linkedDocuments: (ProjectFinancialRecord) -> [ProjectDocument]
-    let onResetFinanceJumpFilter: () -> Void
+    let editingActions: EditingActions
+
+    struct EditingActions {
+        let onScanDocument: () -> Void
+        let onScanDocumentCategory: (ProjectDocumentCategory) -> Void
+        let onCaptureDocumentPhoto: () -> Void
+        let onEditMaterial: (MaterialItem) -> Void
+        let onEditQuote: (QuoteItem) -> Void
+        let onEditLabor: (LaborRecord) -> Void
+        let onEditProgress: (ProgressTask) -> Void
+        let onOpenPhotoContext: (ProjectPhotoContext) -> Void
+        let onEditDrawing: (ProjectDrawing) -> Void
+        let onShowDrawingTimeline: (String) -> Void
+        let onPreviewDrawing: (ProjectDrawing) -> Void
+        let onDeleteDrawing: (ProjectDrawing) -> Void
+        let onEditContact: (ProjectContact) -> Void
+        let onDeleteContacts: (Set<UUID>) -> Void
+        let onEditFinancialRecord: (ProjectFinancialRecord) -> Void
+        let onDeleteFinancialRecords: (Set<UUID>) -> Void
+        let onOpenDocument: (ProjectDocument) -> Void
+        let onLinkDocumentToFinancialRecord: (UUID, UUID) -> Void
+        let linkedDocuments: (ProjectFinancialRecord) -> [ProjectDocument]
+        let onResetFinanceJumpFilter: () -> Void
+    }
+
     @State private var inlineFocusedMode: ProjectDetailMode?
     @State private var receivingMaterial: MaterialItem?
+    @State private var showsFieldWorkflow = false
 
     var body: some View {
         ProjectDetailContentView(
@@ -66,7 +71,10 @@ struct ProjectDetailContent: View {
             scrollRequest: anchorRequest,
             onVisibleAnchorChange: { anchor in
                 guard prefersInlineSections, showsAllSections else { return }
-                inlineFocusedMode = mode(for: anchor)
+                let nextMode = mode(for: anchor)
+                if inlineFocusedMode != nextMode {
+                    inlineFocusedMode = nextMode
+                }
             },
             header: {
                 projectHeader(showsStatus: prefersInlineSections || mode == .overview)
@@ -78,6 +86,9 @@ struct ProjectDetailContent: View {
                 detailModeSections
             }
         )
+        .navigationDestination(isPresented: $showsFieldWorkflow) {
+            ProjectFieldWorkflowView(project: snapshot.project)
+        }
         .sheet(item: $receivingMaterial) { material in
             MaterialReceiptSheet(material: material)
         }
@@ -140,61 +151,22 @@ struct ProjectDetailContent: View {
     }
 
     private var detailModeSections: some View {
-        let project = snapshot.project
-        let paidAmountValue = ProjectDetailMetrics.paidAmount(
-            project: project,
-            relatedFinancialRecords: snapshot.relatedFinancialRecords
-        )
-        let materialCostValue = ProjectDetailMetrics.currentMaterialCost(
-            project: project,
-            materialCostAuto: snapshot.materialCostAuto,
-            hasMaterialDetails: !snapshot.relatedMaterials.isEmpty
-        )
-        let laborCostValue = ProjectDetailMetrics.currentLaborCost(
-            project: project,
-            laborCostAuto: snapshot.laborCostAuto,
-            hasLaborDetails: !snapshot.relatedLabor.isEmpty
-        )
-        return ProjectDetailModeSectionsView(
+        ProjectDetailModeSectionsView(
             mode: mode,
-            project: project,
+            snapshot: snapshot,
             useMetric: useMetric,
-            paidAmount: paidAmountValue,
-            unpaidAmount: ProjectDetailMetrics.unpaidAmount(project: project, paidAmount: paidAmountValue),
-            materialCost: materialCostValue,
-            laborCost: laborCostValue,
-            estimatedProfit: ProjectDetailMetrics.estimatedProfit(
-                project: project,
-                materialCost: materialCostValue,
-                laborCost: laborCostValue
-            ),
-            laborHours: ProjectDetailMetrics.trim(snapshot.laborHoursTotal),
-            projectBookIncome: snapshot.projectBookIncome,
-            projectBookExpense: snapshot.projectBookExpense,
-            relatedMaterials: snapshot.relatedMaterials,
-            relatedQuotes: snapshot.relatedQuotes,
-            relatedLabor: snapshot.relatedLabor,
-            relatedWarehouseMovements: snapshot.relatedWarehouseMovements,
-            relatedLogs: snapshot.relatedLogs,
-            relatedProgress: snapshot.relatedProgress,
-            relatedDrawings: snapshot.relatedDrawings,
-            relatedContacts: snapshot.relatedContacts,
             allProjectContacts: allProjectContacts,
             constructionMethods: constructionMethods,
             supplierProfiles: supplierProfiles,
             allProjects: allProjects,
-            allFinancialRecords: allFinancialRecords,
-            relatedFinancialRecords: snapshot.relatedFinancialRecords,
             allDocuments: allDocuments,
-            relatedDocuments: snapshot.relatedDocuments,
-            relatedQuickNotes: snapshot.relatedQuickNotes,
-            relatedTodos: snapshot.relatedTodos,
-            filteredDrawings: snapshot.filteredDrawings(for: drawingFilter),
             financeJumpFilter: financeJumpFilter,
             showsAllSections: showsAllSections,
             drawingFilter: $drawingFilter,
             selectedPhotoItem: $selectedPhotoItem,
             showDocumentFileImporter: $showDocumentFileImporter,
+            onOpenFieldWorkflow: { showsFieldWorkflow = true },
+            onOpenDeliveryGuide: onOpenDeliveryGuide,
             onAddLog: onAddLog,
             onAddMaterial: onAddMaterial,
             onAddQuote: onAddQuote,
@@ -208,27 +180,27 @@ struct ProjectDetailContent: View {
             onOpenTimelineItem: { item in
                 onOpenMode(item.targetMode)
             },
-            onScanDocument: onScanDocument,
-            onScanDocumentCategory: onScanDocumentCategory,
-            onCaptureDocumentPhoto: onCaptureDocumentPhoto,
-            onEditMaterial: onEditMaterial,
+            onScanDocument: editingActions.onScanDocument,
+            onScanDocumentCategory: editingActions.onScanDocumentCategory,
+            onCaptureDocumentPhoto: editingActions.onCaptureDocumentPhoto,
+            onEditMaterial: editingActions.onEditMaterial,
             onReceiveMaterial: { receivingMaterial = $0 },
-            onEditQuote: onEditQuote,
-            onEditLabor: onEditLabor,
-            onEditProgress: onEditProgress,
-            onOpenPhotoContext: onOpenPhotoContext,
-            onEditDrawing: onEditDrawing,
-            onShowDrawingTimeline: onShowDrawingTimeline,
-            onPreviewDrawing: onPreviewDrawing,
-            onDeleteDrawing: onDeleteDrawing,
-            onEditContact: onEditContact,
-            onDeleteContacts: onDeleteContacts,
-            onEditFinancialRecord: onEditFinancialRecord,
-            onDeleteFinancialRecords: onDeleteFinancialRecords,
-            onOpenDocument: onOpenDocument,
-            onLinkDocumentToFinancialRecord: onLinkDocumentToFinancialRecord,
-            linkedDocuments: linkedDocuments,
-            onResetFinanceJumpFilter: onResetFinanceJumpFilter
+            onEditQuote: editingActions.onEditQuote,
+            onEditLabor: editingActions.onEditLabor,
+            onEditProgress: editingActions.onEditProgress,
+            onOpenPhotoContext: editingActions.onOpenPhotoContext,
+            onEditDrawing: editingActions.onEditDrawing,
+            onShowDrawingTimeline: editingActions.onShowDrawingTimeline,
+            onPreviewDrawing: editingActions.onPreviewDrawing,
+            onDeleteDrawing: editingActions.onDeleteDrawing,
+            onEditContact: editingActions.onEditContact,
+            onDeleteContacts: editingActions.onDeleteContacts,
+            onEditFinancialRecord: editingActions.onEditFinancialRecord,
+            onDeleteFinancialRecords: editingActions.onDeleteFinancialRecords,
+            onOpenDocument: editingActions.onOpenDocument,
+            onLinkDocumentToFinancialRecord: editingActions.onLinkDocumentToFinancialRecord,
+            linkedDocuments: editingActions.linkedDocuments,
+            onResetFinanceJumpFilter: editingActions.onResetFinanceJumpFilter
         )
     }
 

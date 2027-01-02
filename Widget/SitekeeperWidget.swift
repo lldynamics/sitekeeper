@@ -1,5 +1,6 @@
 import WidgetKit
 import SwiftUI
+import SitekeeperModel
 
 @main
 struct SitekeeperWidgetBundle: WidgetBundle {
@@ -37,7 +38,8 @@ struct SitekeeperProvider: TimelineProvider {
                 priceSpikeCount: 1,
                 backupOverdueCount: 1,
                 lastUpdatedAt: Date().timeIntervalSince1970
-            )
+            ),
+            isPlaceholder: true
         )
     }
 
@@ -51,8 +53,12 @@ struct SitekeeperProvider: TimelineProvider {
         let now = Date()
         let data = WidgetDataStore.shared
         let entry = WidgetEntry(date: now, data: data)
-        let nextUpdate = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-        let timeline = Timeline(entries: [entry], policy: .after(nextUpdate))
+        let schedule = WidgetTimelineSchedule(now: now)
+        var entries = [entry]
+        if schedule.nextMidnight > now {
+            entries.append(WidgetEntry(date: schedule.nextMidnight, data: data))
+        }
+        let timeline = Timeline(entries: entries, policy: .after(schedule.nextUpdate))
         completion(timeline)
     }
 }
@@ -60,14 +66,18 @@ struct SitekeeperProvider: TimelineProvider {
 struct WidgetEntry: TimelineEntry {
     let date: Date
     let data: WidgetExportData
+    let isPlaceholder: Bool
 
-    init(date: Date, data: WidgetExportData) {
+    init(date: Date, data: WidgetExportData, isPlaceholder: Bool = false) {
         self.date = date
         self.data = data.refreshingTimeSensitiveRisks(at: date)
+        self.isPlaceholder = isPlaceholder
     }
 
-    var lastUpdatedDate: Date {
-        data.lastUpdatedDate ?? date
+    var updateLabel: String {
+        guard let stored = data.lastUpdatedDate else { return widgetText("widget_updated_unknown") }
+        guard data.isCurrentDay(at: date) else { return widgetText("widget_refresh_needed") }
+        return widgetLocalizedUpdate("widget_updated_time_format", WidgetDateFormatters.timeOnly.string(from: stored))
     }
 }
 
@@ -76,7 +86,10 @@ struct SitekeeperWidgetEntryView: View {
     var entry: SitekeeperProvider.Entry
 
     var body: some View {
-        switch family {
+        if !entry.isPlaceholder && (WidgetDataStore.requiresUnlock || WidgetDataStore.wasRedacted(entry.data)) {
+            Image(systemName: "lock.fill").font(.title).accessibilityLabel(Text("widget_configuration_display_name"))
+        } else {
+            switch family {
         case .systemSmall:
             SmallWidgetView(entry: entry)
         case .systemMedium:
@@ -85,6 +98,7 @@ struct SitekeeperWidgetEntryView: View {
             LargeWidgetView(entry: entry)
         default:
             MediumWidgetView(entry: entry)
+            }
         }
     }
 }

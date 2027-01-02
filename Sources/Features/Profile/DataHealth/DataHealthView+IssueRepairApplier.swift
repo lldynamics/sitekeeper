@@ -28,14 +28,38 @@ extension DataHealthView {
         case .removeQuickNoteAttachment(let noteId, let attachmentId):
             return removeQuickNoteAttachment(noteId, attachmentId)
 
+        case .removeConstructionMethodAttachment(let methodId, let attachmentId, let isTutorial):
+            return removeConstructionMethodAttachment(methodId, attachmentId, isTutorial: isTutorial)
+
+        default:
+            return applyDocumentLinkRepair(repair)
+        }
+    }
+
+    private func applyDocumentLinkRepair(_ repair: DataHealthIssueRepair) -> Bool? {
+        switch repair {
         case .unlinkFinancialDocument(let recordId, let documentId):
             return unlinkFinancialDocument(recordId, documentId)
 
         case .unlinkWarehouseDocument(let movementId, let documentId):
             return unlinkWarehouseDocument(movementId, documentId)
 
-        case .clearDocumentLinkedFinancialRecord(let documentId):
-            return clearDocumentLinkedFinancialRecord(documentId)
+        case .clearDocumentLinkedFinancialRecord(let documentId, let recordId):
+            return clearDocumentLinkedFinancialRecord(documentId, recordId)
+
+        case .clearInvalidLink(let link):
+            repairAdditionalLinks([link])
+            return true
+
+        case .clearAcceptancePhoto(let projectID, let recordID, let name):
+            var projects = store.projects
+            guard let p = projects.firstIndex(where: { $0.id == projectID }),
+                  let r = projects[p].acceptanceRecords.firstIndex(where: { $0.id == recordID }),
+                  projects[p].acceptanceRecords[r].photoFileNames.contains(name),
+                  !PhotoStorage.exists(fileName: name) else { return false }
+            projects[p].acceptanceRecords[r].photoFileNames.removeAll { $0 == name }
+            store.replaceProjects(projects)
+            return true
 
         default:
             return nil
@@ -105,13 +129,8 @@ extension DataHealthView {
     }
 
     private func removeProjectDocument(_ documentId: UUID) -> Bool {
-        var documents = store.projectDocuments
-        let before = documents.count
-        documents.removeAll { $0.id == documentId }
-        guard documents.count != before else { return false }
-        store.replaceProjectDocuments(documents)
-        removeDocumentLinks(documentId)
-        return true
+        let deletion = store.removeProjectDocuments(ids: [documentId])
+        return !deletion.isEmpty
     }
 
     private func removeQuickNoteAttachment(_ noteId: UUID, _ attachmentId: UUID) -> Bool {
@@ -121,6 +140,26 @@ extension DataHealthView {
         notes[index].attachments.removeAll { $0.id == attachmentId }
         guard notes[index].attachments.count != before else { return false }
         store.replaceQuickNotes(notes)
+        return true
+    }
+
+    private func removeConstructionMethodAttachment(
+        _ methodId: UUID,
+        _ attachmentId: UUID,
+        isTutorial: Bool
+    ) -> Bool {
+        var methods = store.constructionMethods
+        guard let index = methods.firstIndex(where: { $0.id == methodId }) else { return false }
+        if isTutorial {
+            let before = methods[index].tutorialAttachments.count
+            methods[index].tutorialAttachments.removeAll { $0.id == attachmentId }
+            guard methods[index].tutorialAttachments.count != before else { return false }
+        } else {
+            let before = methods[index].attachments.count
+            methods[index].attachments.removeAll { $0.id == attachmentId }
+            guard methods[index].attachments.count != before else { return false }
+        }
+        store.replaceConstructionMethods(methods)
         return true
     }
 
@@ -142,10 +181,10 @@ extension DataHealthView {
         return true
     }
 
-    private func clearDocumentLinkedFinancialRecord(_ documentId: UUID) -> Bool {
+    private func clearDocumentLinkedFinancialRecord(_ documentId: UUID, _ recordId: UUID) -> Bool {
         var documents = store.projectDocuments
         guard let index = documents.firstIndex(where: { $0.id == documentId }),
-              documents[index].linkedFinancialRecordId != nil else { return false }
+              documents[index].linkedFinancialRecordId == recordId else { return false }
         documents[index].linkedFinancialRecordId = nil
         store.replaceProjectDocuments(documents)
         return true
@@ -205,25 +244,73 @@ extension DataHealthView {
         return true
     }
 
-    private func removeDocumentLinks(_ documentId: UUID) {
-        var financialRecords = store.projectFinancialRecords
-        var changedFinancialRecords = false
-        for index in financialRecords.indices where financialRecords[index].linkedDocumentIds.contains(documentId) {
-            financialRecords[index].linkedDocumentIds.removeAll { $0 == documentId }
-            changedFinancialRecords = true
+    func repairAdditionalLinks(_ links: Set<DataHealthInvalidLinks.Link>) {
+        guard !links.isEmpty else { return }
+        let kinds = Set(links.map(\.kind))
+        var input = DataHealthScanInput(store: store)
+        input.removeInvalidLinks(links)
+        store.projectStore.withBatchUpdates {
+            if kinds.contains(.materialDraft) { store.replaceMaterialSheetDrafts(input.materialSheetDrafts) }
+            if kinds.contains(.sharedContact) { store.replaceProjectContacts(input.projectContacts) }
+            if kinds.contains(.changeOrder) || kinds.contains(.acceptance) { store.replaceProjects(input.projects) }
+            if kinds.contains(.predecessor) || kinds.contains(.successor) { store.replaceProjectDocuments(input.projectDocuments) }
+            if kinds.contains(.drawingDocument) || kinds.contains(.drawingReference) { store.replaceProjectDrawings(input.projectDrawings) }
+            if kinds.contains(.todoAnchor) { store.replaceSiteTodos(input.siteTodos) }
         }
-        if changedFinancialRecords {
-            store.replaceProjectFinancialRecords(financialRecords)
-        }
+    }
+}
 
-        var warehouseMovements = store.projectWarehouseMovements
-        var changedWarehouseMovements = false
-        for index in warehouseMovements.indices where warehouseMovements[index].linkedDocumentIds.contains(documentId) {
-            warehouseMovements[index].linkedDocumentIds.removeAll { $0 == documentId }
-            changedWarehouseMovements = true
+extension DataHealthScanInput {
+    mutating func removeInvalidLinks(_ links: Set<DataHealthInvalidLinks.Link>) {
+        for i in materialSheetDrafts.indices {
+            if let id = materialSheetDrafts[i].projectId, links.contains(.init(.materialDraft, nil, materialSheetDrafts[i].id, id)) {
+                materialSheetDrafts[i].projectId = nil
+            }
         }
-        if changedWarehouseMovements {
-            store.replaceProjectWarehouseMovements(warehouseMovements)
+        for i in projectContacts.indices {
+            let project = projectContacts[i].projectId, contact = projectContacts[i].id
+            projectContacts[i].relatedProjectIds.removeAll { links.contains(.init(.sharedContact, project, contact, $0)) }
+        }
+        for i in projects.indices {
+            let project = projects[i].id
+            for o in projects[i].changeOrders.indices {
+                let id = projects[i].changeOrders[o].id
+                projects[i].changeOrders[o].documentIDs.removeAll { links.contains(.init(.changeOrder, project, id, $0)) }
+            }
+            for r in projects[i].acceptanceRecords.indices {
+                let record = projects[i].acceptanceRecords[r]
+                if let id = record.archivedDocumentID, links.contains(.init(.acceptance, project, record.id, id)) {
+                    projects[i].acceptanceRecords[r].archivedDocumentID = nil
+                }
+            }
+        }
+        removeInvalidAssetLinks(links)
+    }
+
+    private mutating func removeInvalidAssetLinks(_ links: Set<DataHealthInvalidLinks.Link>) {
+        for i in projectDocuments.indices {
+            let doc = projectDocuments[i]
+            if let id = doc.replacesDocumentId, links.contains(.init(.predecessor, doc.projectId, doc.id, id)) {
+                projectDocuments[i].replacesDocumentId = nil
+            }
+            if let id = doc.replacedByDocumentId, links.contains(.init(.successor, doc.projectId, doc.id, id)) {
+                projectDocuments[i].repairMissingSuccessor(validDocumentIDs: [])
+            }
+        }
+        for i in projectDrawings.indices {
+            let drawing = projectDrawings[i]
+            projectDrawings[i].linkedDocumentIDs.removeAll { links.contains(.init(.drawingDocument, drawing.projectId, drawing.id, $0)) }
+            if let references = drawing.cadWorkspace?.references {
+                projectDrawings[i].cadWorkspace?.references = references.filter {
+                    !links.contains(.init(.drawingReference, drawing.projectId, drawing.id, $0.value, $0.key))
+                }
+            }
+        }
+        for i in siteTodos.indices {
+            let todo = siteTodos[i]
+            if let anchor = todo.cadAnchor, links.contains(.init(.todoAnchor, todo.projectId, todo.id, anchor.drawingID)) {
+                siteTodos[i].cadAnchor = nil
+            }
         }
     }
 }

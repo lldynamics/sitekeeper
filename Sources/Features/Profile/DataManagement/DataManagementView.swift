@@ -18,7 +18,7 @@ struct DataManagementView: View {
     @State private var lastContentOffset: CGFloat = 0
     @State var pendingHealthRepairRequestID: UUID?
     @AppStorage(UserPreferenceKeys.localBackupLastSuccessAt) var localBackupLastSuccessAt = 0.0
-    @AppStorage(UserPreferenceKeys.cloudBackupLastSuccessAt) var cloudBackupLastSuccessAt = 0.0
+    @AppStorage(UserPreferenceKeys.cloudCompleteBackupAt) var cloudBackupLastSuccessAt = 0.0
     @AppStorage(UserPreferenceKeys.backupHealthReminderDays) var backupHealthReminderDays = 7
 
     init(initialRoute: DataManagementRoute? = nil) {
@@ -76,7 +76,11 @@ struct DataManagementView: View {
         mainContent
             .navigationTitle(AppLocalization.string("数据安全中心"))
             .navigationBarTitleDisplayMode(.inline)
-            .navigationBarItems(trailing: compactNavigationAction)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    compactNavigationAction
+                }
+            }
     }
 
     private var mainContent: some View {

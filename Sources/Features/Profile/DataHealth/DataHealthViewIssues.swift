@@ -1,5 +1,6 @@
 import SwiftUI
 import Foundation
+import SitekeeperModel
 
 extension DataHealthView {
     var latestScan: DataHealthScanSummary? {
@@ -16,6 +17,10 @@ extension DataHealthView {
 
     var missingPhotoFiles: [String] {
         latestSnapshot?.missingPhotoFileNames ?? []
+    }
+
+    var missingDrawingFiles: [String] {
+        latestSnapshot?.missingDrawingFileNames ?? latestScan?.fileSnapshot.missingDrawingFileNames ?? []
     }
 
     var missingDocumentFiles: [String] {

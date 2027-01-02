@@ -7,16 +7,20 @@ struct QuotationView: View {
     @AppStorage(UserPreferenceKeys.companyPhone) var companyPhone = ""
     @AppStorage(UserPreferenceKeys.companyAddress) var companyAddress = ""
     @AppStorage(UserPreferenceKeys.quoteValidityDays) var quoteValidityDays = 15
+    @AppStorage(UserPreferenceKeys.quoteTermsTemplate) var quoteTermsTemplate = ""
+    @AppStorage(UserPreferenceKeys.quoteBankAccountInfo) var quoteBankAccountInfo = ""
     let focusedQuoteId: UUID?
     @State var searchText = ""
     @State var projectFilter: UUID?
     @State var statusFilter: QuoteStatus?
+    @State var pendingQuotePDF: Data?
     @State var activeSheet: QuotationSheetRoute?
     @State var editingId: UUID?
     @State var didOpenFocusedQuote = false
 
     // 表单字段
     @State var formName = ""
+    @State var formSectionName = ""
     @State var formUnit = AppLocalization.string("项")
     @State var formPrice = ""
     @State var formQty = ""
@@ -32,11 +36,15 @@ struct QuotationView: View {
     @State var generateProjectId: UUID?
     @State var materialQuotePriceMode: MaterialQuotePriceMode?
     @State var defaultMaterialPrice = ""
-    @State var defaultLaborRate = "120"
+    @State var defaultLaborRate = ""
+    @State var quoteEditError = ""
+    @State var isSavingQuote = false
+    @State var writingContract = false
     @State var generateTax = "0"
     @State var generateDiscount = "0"
     @State var exportPayload: ExportPayload?
     @State var showExporter = false
+    @State var exportScope: QuotationExportScope?
     @State var quoteCustomerName = ""
     @State var quoteProjectAddress = ""
     @State var quoteSignerName = AppLocalization.string("项目负责人")
@@ -46,6 +54,7 @@ struct QuotationView: View {
     @State var contractWriteRefreshMessage = ""
     @State var isSavingBusinessQuoteVersion = false
     @State var businessVersionFilter: QuotationBusinessVersionFilter?
+    @State var showInternalMarginEstimate = false
     @State var undoableDeletion = UndoableDeletionCoordinator()
 
     init(focusedQuoteId: UUID? = nil, initialProjectId: UUID? = nil) {
@@ -86,18 +95,39 @@ struct QuotationView: View {
                 businessQuoteSelectionSection(project: project)
             }
 
+            let displayedItems = filtered
             QuotationItemsSection(
-                items: filtered,
+                items: displayedItems,
                 projects: store.projects,
                 statusColor: statusColor(_:),
                 onEdit: openEdit(_:),
                 onDelete: { idx in
-                    let ids = idx.map { filtered[$0].id }
+                    let ids = idx.compactMap { displayedItems.indices.contains($0) ? displayedItems[$0].id : nil }
+                        guard !ids.isEmpty else { return }
                     deleteQuotesWithUndo(ids: ids)
                 }
             )
 
             QuotationTotalsSection(summary: filteredReferenceSummary)
+
+            if let projectFilter, let project = store.projects.first(where: { $0.id == projectFilter }),
+               let version = project.businessQuoteVersion,
+               let businessTotal = ProjectBusinessQuoteMetrics(project: project, quotes: store.quoteItems).amount {
+                let costBasis = ProjectCostBasisMetrics.summary(
+                    project: project,
+                    materials: store.materialItems,
+                    labor: store.laborRecords,
+                    records: store.projectFinancialRecords
+                )
+                QuotationMarginSection(
+                    estimate: QuotationMarginEstimate(
+                        quoteTotal: businessTotal,
+                        costBasis: costBasis
+                    ),
+                    versionName: version,
+                    isExpanded: $showInternalMarginEstimate
+                )
+            }
         }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索报价名称"))
         .navigationTitle(AppLocalization.string("预结算信息"))
@@ -112,6 +142,9 @@ struct QuotationView: View {
                     },
                     onOpenExport: {
                         openQuotationExportSheet()
+                    },
+                    onOpenCSVImport: {
+                        activeSheet = .csvImport
                     },
                     onAppendFromMaterial: { material in
                         appendQuote(from: material)
@@ -130,7 +163,11 @@ struct QuotationView: View {
                 }
             }
         }
-        .sheet(item: $activeSheet) { route in
+        .sheet(item: $activeSheet, onDismiss: {
+                guard let data = pendingQuotePDF else { return }
+                pendingQuotePDF = nil
+                exportQuotationPDF(data)
+            }) { route in
             switch route {
             case .edit:
                 quoteForm(isEditing: isEditingQuote, canSave: canSaveQuote, validationMessages: validationMessages)
@@ -140,6 +177,8 @@ struct QuotationView: View {
                 quotationExportForm
             case .contractWrite:
                 contractWriteForm
+            case .csvImport:
+                csvImportForm
             }
         }
         .fileExporter(
@@ -151,6 +190,7 @@ struct QuotationView: View {
             switch result {
             case .success:
                 AppHaptics.success()
+                AppReviewPrompter.shared.recordCompletedMilestone(.documentExport)
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError {
                     AppHaptics.error()
@@ -176,7 +216,7 @@ struct QuotationView: View {
             )
             LabeledContent(
                 AppLocalization.string("quote_business_selection_amount"),
-                value: metrics.amount.map { ReportBuilder.money($0) } ?? AppLocalization.string("quote_business_selection_review")
+                value: metrics.amount.map { AppPrivacyMask.displayMoney($0) } ?? AppLocalization.string("quote_business_selection_review")
             )
             Menu(AppLocalization.string("quote_business_selection_choose")) {
                 ForEach(metrics.confirmedVersions, id: \.self) { version in

@@ -29,7 +29,7 @@ enum SQLiteMaterialQueries {
             guard !rows.isEmpty else { break }
             for row in rows {
                 let record = try RepositoryRecord(collection: .materialItems, payload: row["payload"], position: 0)
-                guard let material = record.material else { throw RepositoryError.integrityFailure }
+                guard record.id == (row["id"] as String), let material = record.material else { throw RepositoryError.integrityFailure }
                 try db.execute(sql: """
                     UPDATE materialItems SET sort_key = ?, title = ?, search_text = ?, quantity = ?, unit_price = ?, unit = ?,
                     specification = ?, brand = ?, supplier = ?, purchase_status = ? WHERE id = ?

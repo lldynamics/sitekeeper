@@ -98,25 +98,24 @@ struct FilterChipBar<Option: Hashable>: View {
                     } label: {
                         Text(title(option))
                             .font(.caption.weight(isSelected ? .bold : .medium))
-                            .foregroundStyle(isSelected ? .white : .primary)
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 7)
-                            .frame(minHeight: 34)
+                            .foregroundStyle(isSelected ? Color.appOnPrimaryAction : Color.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
                             .background(
                                 Capsule()
-                                    .fill(isSelected ? Color.appPrimaryAction : Color(uiColor: .secondarySystemGroupedBackground))
+                                    .fill(isSelected ? Color.appPrimaryAction : Color.appSubCardBackground)
                             )
                             .overlay(
                                 Capsule()
-                                    .stroke(isSelected ? Color.clear : Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5)
+                                    .stroke(isSelected ? Color.appPrimaryAction : Color.appEngineeringStroke, lineWidth: 1)
                             )
+                            .frame(minHeight: 44)
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.appCard)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    .contentShape(Capsule())
                 }
             }
-            .padding(.vertical, 3)
             .padding(.horizontal, 1)
         }
     }
@@ -161,7 +160,7 @@ enum InlineNoticeTone {
         case .success:
             .appSuccessSurfaceSubtle
         case .warning:
-            .appDynamicTint(AppTheme.current.palette.warningUIColor, lightOpacity: 0.12, darkOpacity: 0.24)
+            .appWarningSurface
         case .error:
             .appRiskSurface
         }
@@ -214,27 +213,40 @@ struct DataSafetyStatusStrip: View {
     var body: some View {
         AppPanel(
             tone: .grouped,
-            cornerRadius: 12,
+            cornerRadius: AppCornerRadius.medium,
             padding: AppSpacing.normal,
-            stroke: Color.appStrokeSecondary.opacity(0.45)
+            stroke: Color.appEngineeringStroke
         ) {
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 132), alignment: .topLeading)],
+                columns: [GridItem(.adaptive(minimum: 140), alignment: .topLeading)],
                 alignment: .leading,
-                spacing: AppSpacing.normal
+                spacing: AppSpacing.tight
             ) {
                 ForEach(items) { item in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(item.title)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(item.tone.tint)
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Text(item.title)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
                         Text(item.value)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(item.tone == .neutral ? Color.primary : item.tone.foreground)
                             .fixedSize(horizontal: false, vertical: true)
-                        StatusChip(text: item.title, tone: item.tone, compact: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: AppCornerRadius.small + 2, style: .continuous)
+                            .fill(Color.appSubCardBackground)
+                    )
+                    .accessibilityElement(children: .combine)
                 }
             }
         }

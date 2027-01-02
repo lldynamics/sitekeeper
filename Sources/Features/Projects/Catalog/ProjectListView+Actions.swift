@@ -7,9 +7,9 @@ extension ProjectListView {
     }
 
     func clearAllFilters() {
-        searchText = ""
-        statusFilter = nil
-        overviewFilter = nil
+        filters.searchText = ""
+        filters.status = nil
+        filters.overview = nil
     }
 
     func handleAutoOpenComposer() {
@@ -27,38 +27,8 @@ extension ProjectListView {
             return
         }
 
-        let projectName = projectToDelete?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let normalizedName = projectName.isEmpty ? AppLocalization.string("项目") : projectName
-        let relationCount = relatedCount
-        let deletion = store.removeProjectCascade(pid)
-        guard !deletion.isEmpty else {
-            projectToDelete = nil
-            return
-        }
-
         projectToDelete = nil
-        undoableDeletion.queue(
-            notice: $operationNotice,
-            message: String(format: AppLocalization.string("已删除项目 %@"), normalizedName),
-            commit: {
-                deletion.performDeferredFileCleanup()
-                store.scheduleSave()
-            },
-            undo: {
-                store.restoreProjectCascade(deletion)
-                store.scheduleSave()
-            },
-            audit: UndoableDeletionAuditContext(
-                summary: AppLocalization.string("删除项目及全部关联数据"),
-                detail: [
-                    "\(normalizedName)",
-                    "related=\(relationCount)",
-                    "records=\(deletion.deletedRecordCount)",
-                    "files=\(deletion.deferredFileCleanup?.fileCount ?? 0)"
-                ].joined(separator: " · "),
-                source: "ProjectListView"
-            )
-        )
+        projectDeletion = ProjectDeletionRequest.enqueue(store: store, projectID: pid, notice: $operationNotice)
     }
 
     func archiveProject() {
@@ -75,24 +45,15 @@ extension ProjectListView {
     func addProject() -> Bool {
         guard canCreateProject else { return false }
         do {
-            try store.createProject(Project(
-                name: newName.trimmingCharacters(in: .whitespacesAndNewlines),
-                location: newLocation,
-                status: .active,
-                customerName: newCustomerName,
-                customerPhone: newCustomerPhone,
-                startDate: .day(CalendarDay(date: newStartDate)),
-                expectedEndDate: .day(CalendarDay(date: newExpectedEndDate)),
-                managerName: newManagerName,
-                contractAmount: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newContractAmount, kind: .amount)),
-                paidAmount: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newPaidAmount, kind: .amount)),
-                paymentStatus: newPaymentStatus,
-                materialCost: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newMaterialCost, kind: .amount)),
-                laborCost: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newLaborCost, kind: .amount)),
-                requiredDocumentCategories: ProjectDocumentCategory.normalizedConstructionArchiveRequirements(
-                    Array(newRequiredDocumentCategories)
-                )
-            ))
+            let (created, clonedRecordCount) = try blueprint.create(newProjectFromFields(), in: store)
+            if clonedRecordCount > 0 {
+                operationNotice = .info(String(
+                    format: AppLocalization.string("project.clone.createdNoticeFormat"),
+                    Int64(clonedRecordCount)
+                ))
+            }
+            if hasAnyFilterApplied && !createdProjectIsVisible(created) { clearAllFilters() }
+            createdProjectID = created.id
             clearProject()
             return true
         } catch {
@@ -101,8 +62,27 @@ extension ProjectListView {
         }
     }
 
+    private func newProjectFromFields() -> Project {
+        Project(
+            name: newName.trimmingCharacters(in: .whitespacesAndNewlines),
+            location: newLocation,
+            status: .active,
+            customerName: newCustomerName,
+            customerPhone: newCustomerPhone,
+            managerName: newManagerName,
+            contractAmount: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newContractAmount, kind: .amount)),
+            paidAmount: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newPaidAmount, kind: .amount)),
+            paymentStatus: newPaymentStatus,
+            materialCost: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newMaterialCost, kind: .amount)),
+            laborCost: NumericInputSupport.money(NumericInputSupport.normalizedStorageText(newLaborCost, kind: .amount))
+        )
+    }
+
     func completeProjectCreation() {
-        if addProject() { showAdd = false }
+        guard addProject() else { return }
+        showAdd = false
+        showBackupTip = !didShowBackupTip && (1...2).contains(store.projects.count)
+            && autoBackupRaw == CloudBackupAutoInterval.disabled.rawValue
     }
 
     func clearProject() {
@@ -116,15 +96,14 @@ extension ProjectListView {
         newMaterialCost = ""
         newLaborCost = ""
         newPaymentStatus = .unpaid
-        newRequiredDocumentCategories = Set(ProjectDocumentRecommendationStage.preConstruction.recommendedCategories)
-        newStartDate = Date()
-        newExpectedEndDate = Calendar.current.date(byAdding: .day, value: 30, to: Date()) ?? Date()
+        blueprint = ProjectBlueprintForm()
     }
 
     var canCreateProject: Bool {
         store.canEditBusinessData &&
         !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !newRequiredDocumentCategories.isEmpty &&
+        CalendarDay(date: blueprint.startDate) <= CalendarDay(date: blueprint.expectedEndDate) &&
+        !blueprint.requiredDocumentCategories.isEmpty &&
         InputValidator.validate(newContractAmount, kind: .amount, requirement: .optionalNonNegative).isValid &&
         InputValidator.validate(newPaidAmount, kind: .amount, requirement: .optionalNonNegative).isValid &&
         InputValidator.validate(newMaterialCost, kind: .amount, requirement: .optionalNonNegative).isValid &&
@@ -136,66 +115,68 @@ extension ProjectListView {
         return store.relatedDataCount(for: pid)
     }
 
-    func expectedEndDate(for project: Project) -> Date {
-        Formatters.date.date(from: project.expectedEndDate) ?? .distantFuture
-    }
-
-    func paidAmount(for project: Project) -> MoneyValue {
-        ProjectFinancialMetrics.paidAmount(project: project, records: projectStore.projectFinancialRecords(for: project.id))
+    private func createdProjectIsVisible(_ project: Project) -> Bool {
+        guard !scopedProjects([project]).isEmpty else { return false }
+        guard !normalizedSearchText.isEmpty else { return true }
+        let request = ProjectListSearchResult.Request(keyword: normalizedSearchText, generation: 0, locale: .current)
+        return !ProjectListSearchResult(request: request, source: [project]).projects.isEmpty
     }
 
     func customerPhoneURL(for project: Project) -> URL? {
         let raw = project.customerPhone.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
-        let normalized = raw.replacingOccurrences(of: " ", with: "")
+        let normalized = raw.filter { !" ()-".contains($0) }
+        let digits = normalized.hasPrefix("+") ? normalized.dropFirst() : normalized[...]
+        guard (1...20).contains(digits.count), digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
         return URL(string: "tel:\(normalized)")
     }
 
     func unpaidAmount(for project: Project) -> MoneyValue {
-        ProjectFinancialMetrics.unpaidAmount(contractAmount: project.contractAmount, paidAmount: paidAmount(for: project))
+        ProjectFinancialMetrics.unpaidAmount(project: project, records: projectStore.projectFinancialRecords(for: project.id))
     }
 
-    func projectRiskBadges(for project: Project) -> [ProjectRiskBadge] {
+    func projectRiskBadges(for project: Project, unpaid: MoneyValue) -> [ProjectRiskBadge] {
         var badges: [ProjectRiskBadge] = []
-        if hasOverdueItem(for: project) {
+        let activity = projectStore.projectActivitySummary(for: project.id)
+        if activity.overdueItemCount > 0 {
             badges.append(ProjectRiskBadge(title: AppLocalization.string("延期"), systemImage: "exclamationmark.triangle.fill", color: .appRisk))
         }
-        let todos = openTodoCount(for: project)
+        let todos = activity.openTodoCount
         if todos > 0 {
             badges.append(ProjectRiskBadge(
-                title: String(format: AppLocalization.string("%d待办"), todos),
+                title: String(format: AppLocalization.string("%lld待办"), Int64(todos)),
                 systemImage: "checklist",
                 color: .appWarning
             ))
         }
-        let missingReceipts = unattachedReceiptCount(for: project)
+        let missingReceipts = activity.unattachedReceiptCount
         if missingReceipts > 0 {
             badges.append(ProjectRiskBadge(
-                title: String(format: AppLocalization.string("%d缺票"), missingReceipts),
-                systemImage: "doc.badge.exclamationmark",
+                title: String(format: AppLocalization.string("%lld缺票"), Int64(missingReceipts)),
+                systemImage: AppSymbol.missingDocument,
                 color: .appFinance
             ))
         }
         let priceSpikes = materialPriceSpikeCount(for: project)
         if priceSpikes > 0 {
             badges.append(ProjectRiskBadge(
-                title: String(format: AppLocalization.string("%d价格异动"), priceSpikes),
+                title: String(format: AppLocalization.string("%lld价格异动"), Int64(priceSpikes)),
                 systemImage: "arrow.up.right.circle.fill",
                 color: .appFinance
             ))
         }
-        if unpaidAmount(for: project) > 0 {
+        if unpaid > 0 {
             badges.append(ProjectRiskBadge(title: AppLocalization.string("未收"), systemImage: "yensign.circle.fill", color: .appDoc))
         }
-        return Array(badges.prefix(4))
+        return badges
     }
 
     func applyProjectSuggestion(_ suggestion: RealtimeSearchSuggestion) {
         guard suggestion.category == .project else { return }
-        if let project = projectStore.projects.first(where: { $0.id == suggestion.entityId }) {
-            searchText = project.name
+        if let project = projectStore.projectsByID[suggestion.entityId] {
+            filters.searchText = project.name
         } else {
-            searchText = suggestion.title
+            filters.searchText = suggestion.title
         }
     }
 
@@ -240,38 +221,37 @@ extension ProjectListView {
               let collectionDate = DataValueParser.parseDate(latest.date) else {
             return false
         }
-        let startOfCollectionDay = Calendar.current.startOfDay(for: collectionDate)
-        let today = Calendar.current.startOfDay(for: Date())
-        let dayDiff = Calendar.current.dateComponents([.day], from: startOfCollectionDay, to: today).day ?? .max
+        let context = projectStore.dayContext
+        let startOfCollectionDay = context.calendar.startOfDay(for: collectionDate)
+        let dayDiff = context.calendar.dateComponents([.day], from: startOfCollectionDay, to: context.dayStart).day ?? .max
         return dayDiff >= 0 && dayDiff <= max(withinDays, 1)
     }
 
     func hasCostAnomaly(for project: Project) -> Bool {
         let contract = project.contractAmount
-        let materialItems = financeStore.materialItems.filter { $0.projectId == project.id }
-        let quoteItems = financeStore.quoteItems.filter { $0.projectId == project.id }
-        let laborRecords = financeStore.laborRecords.filter { $0.projectId == project.id }
+        let materialItems = financeStore.materialItems(for: project.id)
+        let quoteItems = financeStore.quoteItems(for: project.id)
+        let laborRecords = financeStore.laborRecords(for: project.id)
 
         let basis = ProjectCostBasisMetrics.summary(project: project, materials: materialItems, labor: laborRecords,
                                                     records: projectStore.projectFinancialRecords(for: project.id))
         guard let materialCost = basis.material.amount, let laborCost = basis.labor.amount else { return true }
-        let pendingCount = materialItems.filter { $0.quantity.isZero }.count
-            + quoteItems.filter { !$0.unitPrice.isPositive }.count
+        let hasPending = materialItems.contains { $0.quantity.isZero } || quoteItems.contains { !$0.unitPrice.isPositive }
 
         let totalCost = materialCost + laborCost
         guard contract > 0 else { return true }
-        guard totalCost > 0 else { return pendingCount > 0 }
+        guard totalCost > 0 else { return hasPending }
 
         let ratio = totalCost / contract
-        return ratio >= 0.85 || pendingCount > 0
+        return ratio >= 0.85 || hasPending
     }
 
     func hasLowMarginRisk(for project: Project) -> Bool {
         let contract = project.contractAmount
         guard contract.isValid, contract > 0 else { return true }
 
-        let materialItems = financeStore.materialItems.filter { $0.projectId == project.id }
-        let laborRecords = financeStore.laborRecords.filter { $0.projectId == project.id }
+        let materialItems = financeStore.materialItems(for: project.id)
+        let laborRecords = financeStore.laborRecords(for: project.id)
         let basis = ProjectCostBasisMetrics.summary(project: project, materials: materialItems, labor: laborRecords,
                                                     records: projectStore.projectFinancialRecords(for: project.id))
         guard let profit = basis.estimatedProfit(contract: contract) else { return true }
@@ -287,18 +267,99 @@ extension ProjectListView {
         guard project.status.isActiveOrPaused else {
             return false
         }
-        return !projectStore.hasTodayLog(for: project.id)
+        return !projectStore.hasTodayLogCached(for: project.id)
+    }
+}
+
+/// A second cascade must not take its undo snapshot until the first has committed or
+/// rolled back. Keep the chain per store so leaving and reopening a list cannot bypass it.
+@MainActor
+final class ProjectDeletionRequest {
+    private static var tails: [ObjectIdentifier: ProjectDeletionRequest] = [:]
+    private let undo = UndoableDeletionCoordinator()
+    private var flushRequested = false
+    private var ownNoticeID: UUID?
+    private(set) var completion: Task<Bool, Never>?
+
+    func flushPendingCommit() {
+        flushRequested = true
+        undo.flushPendingCommit()
     }
 
-    func recentActivityDate(for project: Project) -> Date {
-        let projectId = project.id
-        var latest = projectStore.projectActivitySummary(for: projectId).latestActivityDate ?? .distantPast
-        if let startDate = Formatters.parseDateOrDateTime(project.startDate) {
-            latest = max(latest, startDate)
+    static func enqueue(store: DataStore, projectID: UUID, notice: Binding<OperationToastNotice?>) -> ProjectDeletionRequest {
+        let key = ObjectIdentifier(store)
+        let previous = tails[key]
+        let request = ProjectDeletionRequest()
+        tails[key] = request
+        previous?.flushPendingCommit()
+        let epoch = store.persistenceEpoch
+        let revision = store.mutationRevision
+        request.completion = Task { @MainActor in
+            defer { if tails[key] === request { tails[key] = nil } }
+            do {
+                if let prior = previous?.completion, !(await prior.value) {
+                    throw ProjectDeletionError.outdated
+                }
+                try store.requireMaintenanceAllowed()
+                guard epoch == store.persistenceEpoch, revision == store.mutationRevision else {
+                    throw ProjectDeletionError.outdated
+                }
+                try await request.perform(store: store, projectID: projectID, notice: notice)
+                return true
+            } catch {
+                if notice.wrappedValue == nil || notice.wrappedValue?.id == request.ownNoticeID {
+                    notice.wrappedValue = .info(error.localizedDescription)
+                }
+                return false
+            }
         }
-        if let latestLabor = financeStore.latestLaborDate(for: projectId) {
-            latest = max(latest, latestLabor)
+        return request
+    }
+
+    private func perform(store: DataStore, projectID: UUID, notice: Binding<OperationToastNotice?>) async throws {
+        let count = store.relatedDataCount(for: projectID)
+        let deletion = store.removeProjectCascade(projectID)
+        guard let project = deletion.removedProject else { throw ProjectDeletionError.outdated }
+        let name = project.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = name.isEmpty ? AppLocalization.string("项目") : name
+        let audit = DataStoreDeletionAuditContext(
+            summary: AppLocalization.string("删除项目及全部关联数据"),
+            detail: [
+                title, "related=\(count)", "records=\(deletion.deletedRecordCount)", "files=\(deletion.files.totalFileCount)"
+            ].joined(separator: " · "),
+            source: "ProjectListView"
+        )
+        audit.record(outcome: .started)
+        do {
+            if !flushRequested {
+                let commit: Bool = await withCheckedContinuation { continuation in
+                    let owned = Binding(get: { notice.wrappedValue }, set: { [weak self] value in
+                        if let current = notice.wrappedValue, current.id != self?.ownNoticeID, value?.action == nil { return }
+                        self?.ownNoticeID = value?.id
+                        notice.wrappedValue = value
+                    })
+                    undo.queue(
+                        notice: owned,
+                        message: String(format: AppLocalization.string("已删除项目 %@"), title),
+                        undoMessage: AppLocalization.string("正在保存…"),
+                        commit: { continuation.resume(returning: true) },
+                        undo: { continuation.resume(returning: false) }
+                    )
+                }
+                if !commit {
+                    try await store.undoProjectDeletion(deletion)
+                    audit.record(outcome: .cancelled)
+                    if notice.wrappedValue == nil || notice.wrappedValue?.id == ownNoticeID {
+                        notice.wrappedValue = .info(AppLocalization.string("已撤销删除"))
+                    }
+                    return
+                }
+            }
+            try await store.commitProjectDeletion(deletion)
+            audit.record(outcome: .succeeded)
+        } catch {
+            audit.record(outcome: .failed)
+            throw error
         }
-        return latest
     }
 }

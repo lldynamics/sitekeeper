@@ -58,7 +58,7 @@ struct WatermarkDraftGallery: View {
                 Text(status(photo)).font(.caption).foregroundStyle(photo.isPersisted ? Color.secondary : Color.red)
                     .accessibilityIdentifier("watermark-draft-status")
                 if let logStatus = logStatuses[photo.id] { Text(logStatus).font(.caption).foregroundStyle(.secondary) }
-                if let failure = photo.albumFailure ?? photo.archiveFailure { Text(failure).font(.caption).foregroundStyle(.red) }
+                if let failure = photo.albumFailure ?? photo.archiveFailure { Text(failure).font(.caption).foregroundStyle(Color.appRisk) }
                 if multiSelect {
                     Text(selectedIDs.contains(photo.id) ? AppLocalization.string("当前预览已选中") : AppLocalization.string("当前预览未选中，批量操作仅处理勾选的照片"))
                         .font(.caption.weight(.medium))
@@ -68,11 +68,13 @@ struct WatermarkDraftGallery: View {
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 100)
             }
             Toggle(AppLocalization.string("多选照片"), isOn: $multiSelect)
+                .accessibilityIdentifier("watermark-multi-select")
             if multiSelect {
                 HStack {
                     Text(String(format: AppLocalization.string("已选 %lld / %lld 张"), selectedIDs.count, visible.count)).font(.subheadline)
                     Spacer()
                     Button(AppLocalization.string("全选")) { selectedIDs = Set(visible.map(\.id)) }
+                        .accessibilityIdentifier("watermark-select-all")
                     Button(AppLocalization.string("取消选择")) { selectedIDs = [] }
                 }.buttonStyle(.borderless)
             } else {
@@ -204,8 +206,11 @@ struct WatermarkDraftImageView: View {
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
                 Rectangle().fill(.secondary.opacity(0.12)).overlay {
-                    if finished { Image(systemName: "photo.badge.exclamationmark").accessibilityLabel(AppLocalization.string("照片加载失败")) }
-                    else { ProgressView() }
+                    if finished {
+                        Image(systemName: AppSymbol.missingPhoto).accessibilityLabel(AppLocalization.string("照片加载失败"))
+                    } else {
+                        ProgressView()
+                    }
                 }
             }
         }

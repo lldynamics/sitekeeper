@@ -14,12 +14,20 @@ struct QuickNoteEditSheet: View {
     @State var attachments: [QuickNoteAttachment]
     @State private var temporaryFileNames = Set<String>()
     @State private var showDeleteConfirm = false
+    @State private var hasAttachmentActivity = false
+    @State private var suggestions = QuickNoteSmartParser.parse("")
     @State private var previewAttachment: QuickNoteAttachment?
     @State var alertMessage = ""
     @State var showAlert = false
     @State private var didCommit = false
     @State var showFinancialDraft = false
     @State var showDailyLogDraft = false
+    @State var showTodoDraft = false
+    @State var showMaterialDraft = false
+    @State var smartFinancialPrefill: QuickNoteParsedFinancial?
+    @State var smartTodoPrefill: QuickNoteParsedTodo?
+    @State var smartMaterialPrefill: [QuickNoteParsedMaterial] = []
+    @State var convertedKinds: [QuickNoteConversionKind] = []
     @State var preparedDailyLogSeedPhotos: [DailyLogSeedPhoto] = []
     @State var isPreparingDailyLogDraft = false
     @State var isPreparingProjectDocument = false
@@ -35,6 +43,7 @@ struct QuickNoteEditSheet: View {
         _content = State(initialValue: note.content.isEmpty ? note.title : note.content)
         _projectId = State(initialValue: note.projectId)
         _attachments = State(initialValue: note.attachments)
+        _convertedKinds = State(initialValue: QuickNoteConversionMarkerStore.markers(for: note.id))
     }
 
     var body: some View {
@@ -64,7 +73,11 @@ struct QuickNoteEditSheet: View {
                             onRemove: removeAttachment(_:)
                         )
                     }
-                    QuickNoteAttachmentPickerBar(projectName: projectName(projectId)) { attachment in
+                    QuickNoteAttachmentPickerBar(
+                        projectName: projectName(projectId),
+                        discardRecordingOnExit: true,
+                        onActivityChange: { hasAttachmentActivity = $0 }
+                    ) { attachment in
                         attachments.append(attachment)
                         temporaryFileNames.insert(attachment.fileName)
                     }
@@ -77,25 +90,64 @@ struct QuickNoteEditSheet: View {
                         }
                     }
                 }
+                QuickNoteSmartSuggestionSection(
+                    result: suggestions,
+                    projects: projects,
+                    currentProjectID: projectId,
+                    onBindProject: { projectId = $0 },
+                    onApplyFinancial: { prefill in
+                        smartFinancialPrefill = prefill
+                        showFinancialDraft = true
+                    },
+                    onApplyTodo: { prefill in
+                        smartTodoPrefill = prefill
+                        showTodoDraft = true
+                    },
+                    onApplyMaterials: { items in
+                        smartMaterialPrefill = items
+                        showMaterialDraft = true
+                    }
+                )
+                .disabled(!store.canEditBusinessData || hasAttachmentActivity)
                 conversionSection
+                    .disabled(!store.canEditBusinessData || hasAttachmentActivity)
                 Section {
                     Button(AppLocalization.string("删除这条记录"), role: .destructive) {
                         showDeleteConfirm = true
                     }
                 }
             }
+            .disabled(isPreparingProjectDocument || isPreparingDailyLogDraft)
+            .interactiveDismissDisabled(isPreparingProjectDocument)
+            .task(id: content) {
+                suggestions = QuickNoteSmartParser.parse("")
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard !Task.isCancelled else { return }
+                suggestions = QuickNoteSmartParser.parse(
+                    content, projects: projects, contacts: store.projectContacts, suppliers: store.supplierProfiles
+                )
+            }
             .navigationTitle(AppLocalization.string("编辑随手记"))
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(AppLocalization.string("取消")) { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLocalization.string("取消")) { dismiss() }.disabled(isPreparingProjectDocument)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(AppLocalization.string("保存")) {
+                        guard store.canEditBusinessData, let live = store.quickNotes.first(where: { $0.id == note.id }),
+                              BusinessDraftStore.fingerprint(live) == BusinessDraftStore.fingerprint(note) else {
+                            alertMessage = AppLocalization.string("原记录已变化，草稿仍保留。请关闭后重新打开并核对。")
+                            showAlert = true
+                            return
+                        }
                         didCommit = true
                         onSave(updatedNote)
                         dismiss()
                     }
-                    .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
+                    .disabled(hasAttachmentActivity || isPreparingProjectDocument || isPreparingDailyLogDraft ||
+                        (content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty))
                 }
             }
             .appKeyboardToolbar {
@@ -104,8 +156,15 @@ struct QuickNoteEditSheet: View {
             .alert(AppLocalization.string("删除这条随手记？"), isPresented: $showDeleteConfirm) {
                 Button(AppLocalization.string("取消"), role: .cancel) {}
                 Button(AppLocalization.string("删除"), role: .destructive) {
-                    didCommit = true
-                    onDelete(updatedNote)
+                    guard store.canEditBusinessData,
+                          let live = store.quickNotes.first(where: { $0.id == note.id }),
+                          let original = BusinessDraftStore.fingerprint(note),
+                          original == BusinessDraftStore.fingerprint(live) else {
+                        showMessage(AppLocalization.string("原记录已变化，草稿仍保留。请关闭后重新打开并核对。"))
+                        return
+                    }
+                    cleanupTemporaryAttachmentsIfNeeded()
+                    onDelete(live)
                     dismiss()
                 }
             }
@@ -117,15 +176,55 @@ struct QuickNoteEditSheet: View {
             .sheet(item: $previewAttachment) { attachment in
                 QuickNoteAttachmentPreview(attachment: attachment)
             }
-            .sheet(isPresented: $showFinancialDraft) {
+            .sheet(isPresented: $showFinancialDraft, onDismiss: { smartFinancialPrefill = nil }) {
                 if let projectId {
                     QuickNoteFinancialMemoSheet(
                         projectId: projectId,
-                        initialNote: currentText.isEmpty ? updatedNote.title : currentText
+                        initialNote: currentText.isEmpty ? updatedNote.title : currentText,
+                        prefill: smartFinancialPrefill
                     ) { record in
-                        store.appendProjectFinancialRecord(record)
-                        store.scheduleSave()
+                        try await store.commitQuickNoteConversion(
+                            [record], noteID: note.id, projectID: projectId,
+                            current: { store.projectFinancialRecords }, append: store.appendProjectFinancialRecord,
+                            remove: { store.removeProjectFinancialRecords(ids: $0) }
+                        )
+                        markConverted(.finance)
                         showMessage(AppLocalization.string("已新增项目账目。"))
+                    }
+                }
+            }
+            .sheet(isPresented: $showTodoDraft, onDismiss: { smartTodoPrefill = nil }) {
+                if let projectId {
+                    let text = currentText
+                    QuickNoteTodoConversionSheet(
+                        projectId: projectId,
+                        initialTitle: String((text.isEmpty ? updatedNote.title : text).prefix(40)),
+                        initialNote: text,
+                        firstImageAttachment: attachments.first(where: { [.photo, .drawing].contains($0.attachmentKind) }),
+                        prefill: smartTodoPrefill
+                    ) { todo in
+                        try await store.commitQuickNoteConversion(
+                            [todo], noteID: note.id, projectID: projectId,
+                            current: { store.siteTodos }, append: store.appendSiteTodo,
+                            remove: store.rollbackUnlinkedSiteTodoInserts
+                        )
+                        markConverted(.todo)
+                        showMessage(AppLocalization.string("已新增现场待办。"))
+                    }
+                }
+            }
+            .sheet(isPresented: $showMaterialDraft, onDismiss: { smartMaterialPrefill = [] }) {
+                if let projectId {
+                    QuickNoteMaterialConversionSheet(projectId: projectId, drafts: smartMaterialPrefill) { items in
+                        try await store.commitQuickNoteConversion(
+                            items, noteID: note.id, projectID: projectId,
+                            current: { store.materialItems }, append: store.appendMaterialItem,
+                            remove: { store.removeMaterialItems(ids: $0) }
+                        )
+                        showMessage(String(
+                            format: AppLocalization.string("quick_note.smart.materialImportedNoticeFormat"),
+                            Int64(items.count)
+                        ))
                     }
                 }
             }
@@ -135,7 +234,8 @@ struct QuickNoteEditSheet: View {
                         initialProjectId: projectId,
                         autoOpenComposer: true,
                         initialPhotoDrafts: preparedDailyLogSeedPhotos,
-                        initialContent: currentText.isEmpty ? updatedNote.title : currentText
+                        initialContent: currentText.isEmpty ? updatedNote.title : currentText,
+                        onLogCreated: { markConverted(.log) }
                     )
                 }
             }
@@ -150,7 +250,9 @@ struct QuickNoteEditSheet: View {
             }
         }
     }
+}
 
+extension QuickNoteEditSheet {
     @ViewBuilder
     private var conversionSection: some View {
         Section(AppLocalization.string("转为")) {
@@ -159,25 +261,51 @@ struct QuickNoteEditSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Button { convertToTodo() } label: { Label(AppLocalization.string("转为现场待办"), systemImage: "checklist") }
+            Button { convertToTodo() } label: {
+                conversionRowLabel(AppLocalization.string("转为现场待办"), systemImage: "checklist", kind: .todo)
+            }
                 .disabled(projectId == nil)
             Button { convertToDailyLog() } label: {
-                Label(
+                conversionRowLabel(
                     isPreparingDailyLogDraft ? AppLocalization.string("准备日志草稿…") : AppLocalization.string("转为施工日志"),
-                    systemImage: isPreparingDailyLogDraft ? "hourglass" : "book.pages.fill"
+                    systemImage: isPreparingDailyLogDraft ? "hourglass" : "book.pages.fill",
+                    kind: .log
                 )
             }
                 .disabled(projectId == nil || isPreparingDailyLogDraft)
             Button { convertToProjectDocument() } label: {
-                Label(
+                conversionRowLabel(
                     isPreparingProjectDocument ? AppLocalization.string("生成项目资料中…") : AppLocalization.string("转为项目资料 PDF"),
-                    systemImage: isPreparingProjectDocument ? "hourglass" : "doc.richtext"
+                    systemImage: isPreparingProjectDocument ? "hourglass" : "doc.richtext",
+                    kind: .document
                 )
             }
                 .disabled(projectId == nil || isPreparingProjectDocument)
-            Button { convertToFinancialMemo() } label: { Label(AppLocalization.string("转为记账备注"), systemImage: "receipt") }
+            Button { convertToFinancialMemo() } label: {
+                conversionRowLabel(AppLocalization.string("转为记账备注"), systemImage: AppSymbol.receipt, kind: .finance)
+            }
                 .disabled(projectId == nil)
         }
+    }
+
+    private func conversionRowLabel(_ title: String, systemImage: String, kind: QuickNoteConversionKind) -> some View {
+        HStack {
+            Label(title, systemImage: systemImage)
+            Spacer(minLength: 8)
+            if convertedKinds.contains(kind) {
+                Text(kind.badgeTitle)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.appSuccess)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.appSuccessSurfaceSubtle, in: Capsule())
+            }
+        }
+    }
+
+    func markConverted(_ kind: QuickNoteConversionKind) {
+        QuickNoteConversionMarkerStore.mark(kind, for: note.id, liveIDs: Set(store.quickNotes.map(\.id)))
+        convertedKinds = QuickNoteConversionMarkerStore.markers(for: note.id)
     }
 
     var updatedNote: QuickNote {

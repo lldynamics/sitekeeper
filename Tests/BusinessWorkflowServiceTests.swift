@@ -138,7 +138,11 @@ struct BusinessWorkflowServiceTests {
         #expect(store.materialItems.first?.quantity == 12)
         #expect(store.projectFinancialRecords.isEmpty)
     }
+}
 
+// MARK: - Ledger and payment allocation
+
+extension BusinessWorkflowServiceTests {
     @Test func ledgerDraftKeepsDocumentsCostAndIdempotencyAndDoesNotPostCash() async throws {
         let store = InMemoryBusinessWorkflowStore()
         let project = Project(name: "A", location: "")

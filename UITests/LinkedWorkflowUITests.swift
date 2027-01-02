@@ -3,32 +3,31 @@ import XCTest
 extension SitekeeperUITests {
     func testLinkedInstallmentPartialOverpayThenSettlementSurvivesRestart() {
         var app = launchLinkedWorkflowApp(reset: true)
-        openLinkedProjectCosts(app)
-        button(app, identifier: "project.payment-plans", scrollingAttempts: 8).tap()
+        openLinkedPaymentPlans(app)
         let payID = "payment.installment.pay.70000000-0000-0000-0000-000000000011"
         XCTAssertTrue(app.staticTexts["计划未到期未结"].firstMatch.waitForExistence(timeout: 5))
         button(app, identifier: payID, scrollingAttempts: 8).tap()
         let amount = app.textFields["payment.actual.amount"]
         XCTAssertTrue(amount.waitForExistence(timeout: 5))
-        replaceLinkedText(amount, with: "30")
-        app.buttons["payment.actual.save"].tap()
+        XCTAssertEqual(amount.value as? String, "100")
+        submitPayment("30", amount: amount, in: app)
         XCTAssertTrue(amount.waitForNonExistence(timeout: 10))
-        button(app, identifier: payID, scrollingAttempts: 8).tap()
+        let registerAgain = button(app, identifier: payID, scrollingAttempts: 8)
+        waitForStableControl(registerAgain, in: app)
+        registerAgain.tap()
+        XCTAssertTrue(amount.waitForExistence(timeout: 5))
         XCTAssertEqual(amount.value as? String, "70")
-        replaceLinkedText(amount, with: "71")
-        app.buttons["payment.actual.save"].tap()
+        submitPayment("71", amount: amount, in: app)
         XCTAssertTrue(app.staticTexts["收付金额、方向或关联期次不符合当前计划，请重新核对。"].waitForExistence(timeout: 5))
         XCTAssertEqual(amount.value as? String, "71")
-        replaceLinkedText(amount, with: "70")
-        app.buttons["payment.actual.save"].tap()
+        submitPayment("70", amount: amount, in: app)
         XCTAssertTrue(amount.waitForNonExistence(timeout: 10))
         XCTAssertFalse(app.buttons[payID].exists)
         XCTAssertTrue(app.staticTexts["已结清"].firstMatch.exists)
         attachScreenshot(app, named: "Deposit settled and retention remains")
         app.terminate()
         app = launchLinkedWorkflowApp()
-        openLinkedProjectCosts(app)
-        button(app, identifier: "project.payment-plans", scrollingAttempts: 8).tap()
+        openLinkedPaymentPlans(app)
         let settled = app.staticTexts["已结清"].firstMatch
         XCTAssertTrue(waitForElementByScrollingDown(settled, in: app.collectionViews.firstMatch, attempts: 8))
         XCTAssertFalse(app.buttons[payID].exists)
@@ -38,22 +37,23 @@ extension SitekeeperUITests {
     func testLinkedMaterialReceiptGeneratesOneDraftAndRetainsPlannedQuantity() {
         let app = launchLinkedWorkflowApp(reset: true)
         openLinkedProjectCosts(app)
-        let receive = button(app, identifier: "material.receive.70000000-0000-0000-0000-000000000003", scrollingAttempts: 14)
-        XCTAssertTrue(receive.exists)
-        receive.tap()
+        let receive = app.buttons["material.receive.70000000-0000-0000-0000-000000000003"]
+        tapLinkedCostRow(receive, in: app, below: true)
         let quantity = app.textFields["material.receipt.quantity"]
         XCTAssertTrue(quantity.waitForExistence(timeout: 5))
         quantity.tap()
         quantity.typeText("4")
         app.buttons["material.receipt.save"].tap()
         XCTAssertTrue(quantity.waitForNonExistence(timeout: 10))
-        receive.tap()
+        tapLinkedCostRow(receive, in: app, below: true)
         XCTAssertTrue(app.staticTexts["计划数量、10 m"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["已关联入库量、4 m"].firstMatch.exists)
         XCTAssertTrue(app.staticTexts["待到货、6 m"].firstMatch.exists)
-        app.navigationBars["到货入库"].buttons["取消"].tap()
-        app.swipeDown()
-        button(app, identifier: "project.warehouse", scrollingAttempts: 16).tap()
+        let receiptBar = app.navigationBars["到货入库"]
+        receiptBar.buttons["取消"].tap()
+        XCTAssertTrue(receiptBar.waitForNonExistence(timeout: 5))
+        tapLinkedCostRow(app.buttons["project.warehouse"], in: app, below: false)
+        XCTAssertTrue(app.navigationBars["仓库"].waitForExistence(timeout: 8))
         let cableMovement = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "入库", "Linked Cable")).firstMatch
         XCTAssertTrue(cableMovement.waitForExistence(timeout: 8))
         cableMovement.tap()
@@ -70,6 +70,7 @@ extension SitekeeperUITests {
         let app = launchLinkedWorkflowApp(reset: true)
         openLinkedProjectCosts(app)
         button(app, identifier: "下一页", scrollingAttempts: 14).tap()
+        _ = element(app, identifier: "Paged Material 50", scrollingAttempts: 10)
         XCTAssertTrue(app.staticTexts["Paged Material 50"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Linked Cable"].exists)
         button(app, identifier: "上一页", scrollingAttempts: 8).tap()
@@ -128,13 +129,7 @@ extension SitekeeperUITests {
     }
 
     private func launchLinkedWorkflowApp(reset: Bool = false) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["-ui-testing", "-uitest-skip-onboarding", "-languageCode", "zh-Hans", "-AppleLanguages", "(zh-Hans)"]
-        if reset { app.launchArguments.append("-uitest-reset-state") }
-        app.launchEnvironment["UITEST_LINKED_WORKFLOW_FIXTURE"] = "1"
-        app.launchEnvironment["UITEST_DISABLE_ANIMATIONS"] = "1"
-        app.launch()
-        return app
+        launchApp(resetState: reset, disableAnimations: true, linkedWorkflowFixture: true)
     }
 
     private func openLinkedProjectCosts(_ app: XCUIApplication) {
@@ -146,15 +141,70 @@ extension SitekeeperUITests {
         XCTAssertTrue(button(app, identifier: "project.payment-plans", scrollingAttempts: 8).exists)
     }
 
-    private func replaceLinkedText(_ field: XCUIElement, with value: String) {
+    private func openLinkedPaymentPlans(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        openLinkedProjectCosts(app)
+        tapLinkedCostRow(app.buttons["project.payment-plans"], in: app, below: true, file: file, line: line)
+        XCTAssertTrue(app.navigationBars["分期收付款"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func tapLinkedCostRow(_ row: XCUIElement, in app: XCUIApplication, below: Bool,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        tapProjectDetailRow(row, in: app, projectName: "Linked Site", below: below, file: file, line: line)
+    }
+
+    // A partially covered row can report isHittable while its center hits the
+    // fixed project actions. Drag in short steps without flinging past the row.
+    func tapProjectDetailRow(_ row: XCUIElement, in app: XCUIApplication, projectName: String, below: Bool,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        let bar = app.navigationBars[projectName]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), file: file, line: line)
+        let actions = app.buttons["project-detail-field-log"]
+        let top = bar.frame.maxY + 12
+        let bottom = (actions.exists ? actions.frame.minY : app.frame.maxY) - 16
+        let center = (top + bottom) / 2
+        let step = (bottom - top) * 0.45
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<16 {
+            var distance = below ? -step : step
+            if row.exists {
+                let frame = row.frame
+                if frame.minY >= top, frame.maxY <= bottom, row.isHittable {
+                    waitForStableControl(row, in: app, file: file, line: line)
+                    XCTAssertGreaterThanOrEqual(row.frame.minY, top, file: file, line: line)
+                    XCTAssertLessThanOrEqual(row.frame.maxY, bottom, file: file, line: line)
+                    row.tap()
+                    return
+                }
+                distance = max(-step, min(step, center - frame.midY))
+            }
+            let start = origin.withOffset(CGVector(dx: bar.frame.midX - app.frame.minX, dy: center - app.frame.minY - distance / 2))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        XCTFail("Could not reveal the full project row: \(row)", file: file, line: line)
+    }
+
+    private func submitPayment(_ value: String, amount field: XCUIElement, in app: XCUIApplication) {
         field.tap()
+        waitForStableControl(field, in: app, forInput: true)
         let current = field.value as? String ?? ""
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count) + value)
+        dismissFloatingKeyboardPreview(app)
+        XCTAssertEqual(field.value as? String, value)
+        let save = app.buttons["payment.actual.save"]
+        waitForStableControl(save, in: app)
+        save.tap()
     }
 
     private func enableLinkedSwitch(_ control: XCUIElement) {
         if String(describing: control.value ?? "") != "1" {
-            control.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            let toggle = control.switches.firstMatch
+            if toggle.exists && toggle.isHittable {
+                toggle.tap()
+            } else {
+                control.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                    .withOffset(CGVector(dx: -24, dy: 0)).tap()
+            }
         }
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: control)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 8), .completed)

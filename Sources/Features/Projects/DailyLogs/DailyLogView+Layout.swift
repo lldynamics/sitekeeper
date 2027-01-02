@@ -4,22 +4,84 @@ import UIKit
 
 extension DailyLogView {
     var compactLogLayout: some View {
-        List {
+        let request = queryRequest
+        return List {
+            todayReportEntry
             searchPanelSection
             modePickerSection
+            if !usesSplitLogLayout && queryModel.hasFilters {
+                activeFilterBannerSection
+            }
             logDetailContent
+        }
+        .task(id: request) {
+            guard !Task.isCancelled, queryRequest == request else { return }
+            await queryModel.refresh(request, logs: sourceLogs, titles: queryResults.titles)
+            if !Task.isCancelled, queryRequest == request { photoSelection.prune(for: request, in: queryModel) }
+        }
+        .onChange(of: photoSelection.filter) { photoSelection.prune(for: queryRequest, in: queryModel) }
+    }
+
+    var activeFilterBannerSection: some View {
+        Section {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if let projectId = queryModel.projectID,
+                       let project = store.projectStore.projectsByID[projectId] {
+                        Label(project.name, systemImage: "folder.fill")
+                            .foregroundStyle(Color.appDoc)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.appDocSurfaceSubtle, in: Capsule())
+                    }
+                    if queryModel.isDateFilterActive {
+                        let rangeText = String(
+                            format: AppLocalization.string("dailylog.activeFilter.dateRange"),
+                            Formatters.date.string(from: queryModel.filterStart),
+                            Formatters.date.string(from: queryModel.filterEnd)
+                        )
+                        Button {
+                            showDateFilter = true
+                        } label: {
+                            Label(rangeText, systemImage: "calendar")
+                                .foregroundStyle(Color.appPrimaryAction)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.appPrimarySurfaceSubtle, in: Capsule())
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        AppHaptics.impact(.light)
+                        queryModel.clearFilters()
+                    } label: {
+                        Label(AppLocalization.string("清除筛选"), systemImage: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .font(.subheadline.weight(.medium))
+            }
         }
     }
 
     var searchPanelSection: some View {
-        Section(AppLocalization.string("快速查找")) {
+        @Bindable var queryModel = queryModel
+        return Section(AppLocalization.string("快速查找")) {
             InlineSearchPanel(
-                text: $searchText,
+                text: $queryModel.searchText,
                 prompt: AppLocalization.string("按日期、内容、安全事项搜索"),
                 suggestions: dailyLogSearchSuggestions,
                 emptyStateText: AppLocalization.string("未找到匹配日志")
             ) { suggestion in
-                searchText = suggestion.title
+                queryModel.searchText = suggestion.title
                 viewMode = .list
             }
         }
@@ -37,8 +99,9 @@ extension DailyLogView {
     }
 
     var splitFilterSection: some View {
-        Section(AppLocalization.string("筛选")) {
-            Picker(AppLocalization.string("项目"), selection: $filterProjectId) {
+        @Bindable var queryModel = queryModel
+        return Section(AppLocalization.string("筛选")) {
+            Picker(AppLocalization.string("项目"), selection: $queryModel.projectID) {
                 Text(AppLocalization.string("全部项目")).tag(nil as UUID?)
                 ForEach(store.projects) { project in
                     Text(project.name).tag(project.id as UUID?)
@@ -47,12 +110,11 @@ extension DailyLogView {
             Button {
                 showDateFilter = true
             } label: {
-                Label(isDateFilterActive ? AppLocalization.string("调整日期筛选") : AppLocalization.string("日期筛选"), systemImage: "calendar")
+                Label(queryModel.isDateFilterActive ? AppLocalization.string("调整日期筛选") : AppLocalization.string("日期筛选"), systemImage: "calendar")
             }
-            if filterProjectId != nil || isDateFilterActive {
+            if queryModel.hasFilters {
                 Button(AppLocalization.string("清除筛选")) {
-                    filterProjectId = nil
-                    isDateFilterActive = false
+                    queryModel.clearFilters()
                 }
             }
         }
@@ -60,22 +122,43 @@ extension DailyLogView {
 
     @ViewBuilder
     var logDetailContent: some View {
-        if filtered.isEmpty {
-            ContentUnavailableView(
-                AppLocalization.string("暂无施工日志"),
-                systemImage: "book.pages",
-                description: Text(AppLocalization.string("添加日志后可按项目、日期、内容和安全事项检索"))
-            )
+        let results = queryResults
+        if results.logs.isEmpty {
+            let hasFilter = !queryModel.searchText.isEmpty || queryModel.hasFilters
+            ContentUnavailableView {
+                Label(AppLocalization.string("暂无施工日志"), systemImage: "book.pages")
+            } description: {
+                Text(AppLocalization.string("添加日志后可按项目、日期、内容和安全事项检索"))
+            } actions: {
+                if hasFilter {
+                    Button(AppLocalization.string("清除筛选")) {
+                        queryModel.clearFilters(includingSearch: true)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Button {
+                    prepareComposer()
+                    showAdd = true
+                } label: {
+                    Label(AppLocalization.string("写日志"), systemImage: "plus.circle.fill")
+                }
+                .buttonStyle(.appProminent())
+            }
         } else if viewMode == .list {
-            ForEach(filtered) { log in
+            let rows = results.logs.prefix(queryModel.visibleLogCount)
+            let more = rows.count < results.logs.count ? rows.last?.id : nil
+            ForEach(rows) { log in
                 DailyLogEntryRow(
                     log: log,
                     projectName: log.projectId.flatMap { projectId in
-                        store.projects.first(where: { $0.id == projectId })?.name
+                        store.projectStore.projectsByID[projectId]?.name
                     },
-                    linkedMethodTitles: linkedMethodTitles(for: log.linkedConstructionMethodIDs),
+                    linkedMethodTitles: log.linkedConstructionMethodIDs.compactMap { results.titles[$0] },
                     onOpenPhoto: { selectedPhotoContext = $0 }
                 )
+                    .onAppear {
+                        if log.id == more { queryModel.loadMore(after: rows.count) }
+                    }
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                         Button(AppLocalization.string("复制")) { copyLogToToday(log) }
                             .tint(Color.appDoc)
@@ -83,7 +166,9 @@ extension DailyLogView {
                             .tint(Color.appPrimaryAction)
                     }
             }
-            .onDelete(perform: deleteLogs)
+            .onDelete { offsets in
+                deleteLogIds(offsets.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
+            }
         } else if viewMode == .calendar {
             calendarContent
         } else {
@@ -92,7 +177,8 @@ extension DailyLogView {
     }
 
     var calendarContent: some View {
-        let calendarIndex = DailyLogCalendarIndex(logs: filtered)
+        let results = queryResults
+        let calendarIndex = results.calendar
         let selectedDateLogs = calendarIndex.logs(on: selectedCalendarDate)
 
         return Group {
@@ -103,6 +189,8 @@ extension DailyLogView {
                             moveMonth(-1)
                         } label: {
                             Image(systemName: "chevron.left")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(AppLocalization.string("上个月"))
@@ -114,7 +202,7 @@ extension DailyLogView {
                             Text(isCalendarOnCurrentMonth && isTodaySelected ? AppLocalization.string("今天") : AppLocalization.string("回到今天"))
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
+                                .padding(.vertical, 6)
                                 .background(
                                     Capsule()
                                         .fill(Color.appPrimarySurfaceSubtle)
@@ -127,6 +215,8 @@ extension DailyLogView {
                             moveMonth(1)
                         } label: {
                             Image(systemName: "chevron.right")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(AppLocalization.string("下个月"))
@@ -178,19 +268,28 @@ extension DailyLogView {
 
             Section(dayTitle(selectedCalendarDate)) {
                 if selectedDateLogs.isEmpty {
-                    ContentUnavailableView(
-                        AppLocalization.string("当天暂无日志"),
-                        systemImage: "calendar.badge.exclamationmark",
-                        description: Text(AppLocalization.string("可切换日期或新增一条施工日志。"))
-                    )
+                    ContentUnavailableView {
+                        Label(AppLocalization.string("当天暂无日志"), systemImage: "calendar.badge.exclamationmark")
+                    } description: {
+                        Text(AppLocalization.string("可切换日期或新增一条施工日志。"))
+                    } actions: {
+                        Button {
+                            prepareComposer()
+                            if canPrefillComposer { composer.date = .day(CalendarDay(date: selectedCalendarDate)) }
+                            showAdd = true
+                        } label: {
+                            Label(AppLocalization.string("写日志"), systemImage: "plus.circle.fill")
+                        }
+                        .buttonStyle(.appProminent())
+                    }
                 } else {
                     ForEach(selectedDateLogs) { log in
                         DailyLogEntryRow(
                             log: log,
                             projectName: log.projectId.flatMap { projectId in
-                                store.projects.first(where: { $0.id == projectId })?.name
+                                store.projectStore.projectsByID[projectId]?.name
                             },
-                            linkedMethodTitles: linkedMethodTitles(for: log.linkedConstructionMethodIDs),
+                            linkedMethodTitles: log.linkedConstructionMethodIDs.compactMap { results.titles[$0] },
                             onOpenPhoto: { selectedPhotoContext = $0 }
                         )
                             .swipeActions(edge: .leading, allowsFullSwipe: false) {
@@ -210,20 +309,23 @@ extension DailyLogView {
     }
 
     var photoWallContent: some View {
-        DailyLogPhotoWallSection(
-            items: filteredPhotoWallItems(),
-            projects: store.projects,
-            photoTagFilter: $photoTagFilter,
-            isPhotoSelecting: $isPhotoSelecting,
-            selectedPhotoKeys: $selectedPhotoKeys,
-            batchPhotoTag: $batchPhotoTag,
-            hasRectificationPair: hasRectificationPair(logId:),
-            selectionKey: photoSelectionKey(_:),
-            onToggleSelection: togglePhotoSelection(_:),
+        let results = queryResults
+        @Bindable var selection = photoSelection
+        return DailyLogPhotoWallSection(
+            items: results.photos(tag: selection.filter),
+            projects: store.projectStore.projectsByID,
+            photoTagFilter: $selection.filter,
+            isPhotoSelecting: $selection.isSelecting,
+            selectedPhotoKeys: $selection.keys,
+            batchPhotoTag: $selection.batchTag,
+            hasRectificationPair: { results.pairedLogs.contains($0) },
+            selectionKey: { $0.selectionKey },
+            onToggleSelection: selection.toggle,
             onOpenPhoto: { selectedPhotoContext = $0 },
             onApplyBatchTag: applyBatchTagToSelectedPhotos,
             onExport: exportPhotoWallPDF(items:)
         )
+        .disabled(queryModel.editableResults(for: queryRequest) == nil)
     }
 }
 
@@ -233,7 +335,8 @@ extension DailyLogView {
         if !usesSplitLogLayout {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
-                    Picker(AppLocalization.string("项目"), selection: $filterProjectId) {
+                    @Bindable var queryModel = queryModel
+                    Picker(AppLocalization.string("项目"), selection: $queryModel.projectID) {
                         Text(AppLocalization.string("全部项目")).tag(nil as UUID?)
                         ForEach(store.projects) { project in
                             Text(project.name).tag(project.id as UUID?)
@@ -242,48 +345,51 @@ extension DailyLogView {
                     Button {
                         showDateFilter = true
                     } label: {
-                        Label(isDateFilterActive ? AppLocalization.string("调整日期筛选") : AppLocalization.string("日期筛选"), systemImage: "calendar")
+                        Label(queryModel.isDateFilterActive ? AppLocalization.string("调整日期筛选") : AppLocalization.string("日期筛选"), systemImage: "calendar")
                     }
-                    if filterProjectId != nil || isDateFilterActive {
+                    if queryModel.hasFilters {
                         Button(AppLocalization.string("清除筛选")) {
-                            filterProjectId = nil
-                            isDateFilterActive = false
+                            queryModel.clearFilters()
                         }
                     }
                 } label: {
-                    Image(systemName: filterProjectId != nil || isDateFilterActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    Image(systemName: queryModel.hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .visibleIconStyle()
                 }
                 .buttonStyle(.appIcon())
                 .accessibilityLabel(AppLocalization.string("筛选与排序"))
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showAdd = true } label: {
-                    Image(systemName: "plus").visibleIconStyle()
-                }
-                .buttonStyle(.appIcon())
-                .accessibilityLabel(AppLocalization.string("新建施工日志"))
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                prepareComposer()
+                showAdd = true
+            } label: {
+                Image(systemName: "plus").visibleIconStyle()
             }
+            .buttonStyle(.appIcon())
+            .accessibilityLabel(AppLocalization.string("新建施工日志"))
         }
     }
 
     var dateFilterSheet: some View {
-        AppBusinessFormSheet(
+        @Bindable var queryModel = queryModel
+        return AppBusinessFormSheet(
             title: AppLocalization.string("日期筛选"),
             cancelTitle: AppLocalization.string("清除"),
             primaryActionTitle: AppLocalization.string("确定"),
             onCancel: {
-                isDateFilterActive = false
+                queryModel.isDateFilterActive = false
                 showDateFilter = false
             },
             onPrimaryAction: {
-                isDateFilterActive = true
+                queryModel.isDateFilterActive = true
                 showDateFilter = false
             }
         ) {
-            DatePicker(AppLocalization.string("开始"), selection: $filterStart, displayedComponents: .date)
-            DatePicker(AppLocalization.string("结束"), selection: $filterEnd, displayedComponents: .date)
-            Toggle(AppLocalization.string("启用日期筛选"), isOn: $isDateFilterActive)
+            DatePicker(AppLocalization.string("开始"), selection: $queryModel.filterStart, displayedComponents: .date)
+            DatePicker(AppLocalization.string("结束"), selection: $queryModel.filterEnd, displayedComponents: .date)
+            Toggle(AppLocalization.string("启用日期筛选"), isOn: $queryModel.isDateFilterActive)
         }
         .presentationDetents([.medium])
     }

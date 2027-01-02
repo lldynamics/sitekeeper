@@ -13,7 +13,9 @@ struct DashboardSearchRequest: Equatable, Sendable {
     var storeSource: ObjectIdentifier? = nil
     var projectSource: ObjectIdentifier? = nil
     var financeSource: ObjectIdentifier? = nil
+    var libraryEpoch: UInt64 = 0
     var limit = 10
+    var masked = AppPrivacyMask.isEnabled
 }
 
 /// A value snapshot copied once per refresh, never read from live stores off actor.
@@ -39,7 +41,7 @@ struct DashboardSearchSnapshot: Sendable {
             projects: projects, contacts: contacts, suppliers: suppliers, materials: materials,
             methods: methods, logs: logs, todos: todos, notes: notes, quotes: quotes,
             financialRecords: financialRecords, drawings: drawings, documents: documents,
-            projectID: request.projectID, limit: request.limit
+            projectID: request.projectID, limit: request.limit, masked: request.masked
         )
     }
 }
@@ -64,9 +66,18 @@ final class DashboardSearchModel {
         completedRequest == request ? results : []
     }
 
+    func isSearching(for request: DashboardSearchRequest) -> Bool {
+        request.limit > 0 && !request.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && completedRequest != request
+    }
+
     func refresh(snapshot: DashboardSearchSnapshot, request: DashboardSearchRequest,
                  debounce: Duration = .milliseconds(150)) async {
         guard !Task.isCancelled else { return }
+        if completedRequest?.masked != request.masked {
+            results = []
+            completedRequest = nil
+        }
         generation &+= 1
         let requestedGeneration = generation
         if request.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || request.limit <= 0 {

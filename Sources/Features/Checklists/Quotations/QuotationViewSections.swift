@@ -24,7 +24,7 @@ struct QuotationScopeSection: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 ForEach(projectQuoteSummaries) { row in
-                    LabeledContent(row.name, value: row.summary.amounts.map { ReportBuilder.money($0.total) }
+                    LabeledContent(row.name, value: row.summary.amounts.map { AppPrivacyMask.displayMoney($0.total) }
                         ?? AppLocalization.string("quote_reference_amount_review"))
                 }
             }
@@ -47,24 +47,26 @@ struct QuotationItemsSection: View {
             } ?? AppLocalization.string("未归属")
             let statusText = "\(item.versionName) · \(item.status.displayName)"
             let amountText = String(
-                format: AppLocalization.string("单价 ¥%@ × %@%@"),
-                item.unitPrice.wireText,
+                format: AppLocalization.string("单价 %@ × %@%@"),
+                AppPrivacyMask.displayMoney("\(ExportCurrencyDisplayMode.preferred.currencySymbol)\(item.unitPrice.wireText)"),
                 item.quantity.wireText,
                 item.unit
             )
             let extraText = item.customerConfirmedDate.isEmpty
                 ? ""
                 : String(format: AppLocalization.string("确认 %@"), item.customerConfirmedDate.storageText)
+            let sectionLabel = item.sectionName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = sectionLabel.isEmpty ? item.name : "[\(sectionLabel)] \(item.name)"
             Button {
                 onEdit(item)
             } label: {
                 BusinessRecordRow(
                     icon: "doc.text.fill",
                     iconColor: statusColor(item.status),
-                    title: item.name,
+                    title: displayTitle,
                     meta: [amountText, projectText, statusText].joined(separator: " · "),
                     note: [extraText, item.notes].filter { !$0.isEmpty }.joined(separator: " · "),
-                    trailing: total.map { ReportBuilder.money($0) } ?? AppLocalization.string("quote_reference_amount_review"),
+                    trailing: total.map { AppPrivacyMask.displayMoney($0) } ?? AppLocalization.string("quote_reference_amount_review"),
                     trailingColor: Color.appPrimaryAction
                 )
             }
@@ -79,14 +81,14 @@ struct QuotationTotalsSection: View {
     var body: some View {
         Section(AppLocalization.string("quote_reference_filtered_title")) {
             if let amounts = summary.amounts {
-                LabeledContent(AppLocalization.string("小计"), value: ReportBuilder.money(amounts.subtotal))
+                LabeledContent(AppLocalization.string("小计"), value: AppPrivacyMask.displayMoney(amounts.subtotal))
                 if amounts.tax.isPositive {
-                    LabeledContent(AppLocalization.string("税额"), value: ReportBuilder.money(amounts.tax))
+                    LabeledContent(AppLocalization.string("税额"), value: AppPrivacyMask.displayMoney(amounts.tax))
                 }
                 if amounts.discount.isPositive {
-                    LabeledContent(AppLocalization.string("折扣"), value: "-\(ReportBuilder.money(amounts.discount))")
+                    LabeledContent(AppLocalization.string("折扣"), value: AppPrivacyMask.displayMoney("-\(ReportBuilder.money(amounts.discount))"))
                 }
-                LabeledContent(AppLocalization.string("quote_reference_total"), value: ReportBuilder.money(amounts.total))
+                LabeledContent(AppLocalization.string("quote_reference_total"), value: AppPrivacyMask.displayMoney(amounts.total))
                     .font(.headline)
                     .foregroundStyle(Color.appWarning)
             } else {
@@ -107,12 +109,16 @@ struct QuotationToolbarMenu: View {
     let materialItems: [MaterialItem]
     let onOpenGenerate: () -> Void
     let onOpenExport: () -> Void
+    let onOpenCSVImport: () -> Void
     let onAppendFromMaterial: (MaterialItem) -> Void
 
     var body: some View {
         Menu {
             Button(action: onOpenGenerate) {
                 Label(AppLocalization.string("从材料/人工生成报价"), systemImage: "wand.and.stars")
+            }
+            Button(action: onOpenCSVImport) {
+                Label(AppLocalization.string("quote.csv.menuTitle"), systemImage: "tablecells.badge.ellipsis")
             }
             Button(action: onOpenExport) {
                 Label(AppLocalization.string("导出当前报价"), systemImage: "doc.richtext")

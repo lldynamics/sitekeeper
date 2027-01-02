@@ -1,3 +1,4 @@
+import CryptoKit
 import UIKit
 import Foundation
 
@@ -26,7 +27,7 @@ enum PhotoStorage {
         )
     }
 
-    private static var baseDirectory: URL {
+    private static let cachedBaseDirectory: URL = {
         if let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
             return dir
         }
@@ -35,14 +36,25 @@ enum PhotoStorage {
             details: ["fallback": "temporary-directory"]
         )
         return FileManager.default.temporaryDirectory
-    }
+    }()
 
-    static var photoDir: URL {
-        baseDirectory.appendingPathComponent("Photos")
-    }
+    private static var baseDirectory: URL { cachedBaseDirectory }
 
-    static var thumbnailDir: URL {
-        baseDirectory.appendingPathComponent("PhotoThumbnails")
+    static let photoDir: URL = cachedBaseDirectory.appendingPathComponent("Photos")
+
+    static let thumbnailDir: URL = cachedBaseDirectory.appendingPathComponent("PhotoThumbnails")
+
+    private static let canonicalPhotoDirPrefix: String = {
+        let canonical = ThumbnailCachePath.canonicalPath(for: photoDir)
+        return canonical.hasSuffix("/") ? canonical : canonical + "/"
+    }()
+
+    /// Pure in-memory canonical cache path for safe leaf names (avoids main-thread `lstat`/`realpath`).
+    static func cacheCanonicalPath(for fileName: String) -> String {
+        guard AttachmentStoragePath.isSafeLeaf(fileName) else {
+            return AttachmentStoragePath.unavailableURL.absoluteString
+        }
+        return canonicalPhotoDirPrefix + fileName
     }
 
     static func saveOrThrow(original: Data, logId: UUID, index: Int = 0) throws -> String {
@@ -120,52 +132,78 @@ enum PhotoStorage {
 
     static func deleteOrThrow(fileName: String) throws {
         defer { PhotoCache.shared.invalidate(fileName: fileName) }
-        let manager = FileManager.default
-        let targets: [(url: URL, category: FileQuarantineCategory)] = [
-            (try validatedFileURL(for: fileName), .photoOriginal),
-            (try validatedThumbnailFileURL(for: fileName), .photoThumbnail)
+        let requests = [
+            FileQuarantineStore.QuarantineRequest(
+                sourceURL: try validatedFileURL(for: fileName),
+                category: .photoOriginal,
+                originalFileName: fileName
+            ),
+            FileQuarantineStore.QuarantineRequest(
+                sourceURL: try validatedThumbnailFileURL(for: fileName),
+                category: .photoThumbnail,
+                originalFileName: fileName
+            )
         ]
-        var quarantinedAnyFile = false
-        var quarantinedEntries: [FileQuarantineEntry] = []
-
         do {
-            for target in targets {
-                guard manager.fileExists(atPath: target.url.path) else { continue }
-                let quarantined = try FileQuarantineStore.quarantine(
-                    fileAt: target.url,
-                    category: target.category,
-                    originalFileName: fileName
-                )
-                guard quarantined else { continue }
-                quarantinedAnyFile = true
-                if FileQuarantineStore.isQuarantineDeferred(for: target.url) { continue }
-                if let entry = latestQuarantineEntry(
-                    for: target.url,
-                    category: target.category,
-                    originalFileName: fileName
-                ) {
-                    quarantinedEntries.append(entry)
-                } else {
-                    logIssue(
-                        "delete_rollback_entry_missing",
-                        fileName: fileName,
-                        details: [
-                            "category": target.category.rawValue
-                        ]
-                    )
-                }
+            let result = try FileQuarantineStore.quarantineGroupAtomically(requests)
+            guard !result.movedEntries.isEmpty || result.deferredCount > 0 else {
+                throw FileStorageError.deleteFailed(fileName)
             }
         } catch {
-            rollbackQuarantinedPhotoPair(quarantinedEntries, fileName: fileName)
             throw FileStorageError.deleteFailed(fileName)
         }
-
-        guard quarantinedAnyFile else { throw FileStorageError.deleteFailed(fileName) }
     }
 
     static func delete(fileNames: [String]) {
+        guard !fileNames.isEmpty else { return }
+        defer {
+            for fileName in fileNames {
+                PhotoCache.shared.invalidate(fileName: fileName)
+            }
+        }
+        var requests: [FileQuarantineStore.QuarantineRequest] = []
+        requests.reserveCapacity(fileNames.count * 2)
         for fileName in fileNames {
-            delete(fileName: fileName)
+            do {
+                let originalURL = try validatedFileURL(for: fileName)
+                let thumbnailURL = try validatedThumbnailFileURL(for: fileName)
+                requests.append(.init(sourceURL: originalURL, category: .photoOriginal, originalFileName: fileName))
+                requests.append(.init(sourceURL: thumbnailURL, category: .photoThumbnail, originalFileName: fileName))
+            } catch {
+                logIssue("delete_failed", fileName: fileName, error: error)
+            }
+        }
+        let outcome = FileQuarantineStore.quarantineBatch(requests)
+        for failure in outcome.failures {
+            logIssue("delete_failed", fileName: failure.request.originalFileName ?? failure.request.sourceURL.lastPathComponent, error: failure.error)
+        }
+    }
+
+    static func deletePermanently(fileNames: [String]) {
+        for fileName in fileNames {
+            defer { PhotoCache.shared.invalidate(fileName: fileName) }
+            do {
+                _ = try FileOps.removeIfExists(
+                    at: validatedFileURL(for: fileName),
+                    strategy: .permanent,
+                    context: .init(
+                        event: "photo.permanent_delete",
+                        category: .fileStorage,
+                        source: "PhotoStorage.deletePermanently"
+                    )
+                )
+                _ = try FileOps.removeIfExists(
+                    at: validatedThumbnailFileURL(for: fileName),
+                    strategy: .permanent,
+                    context: .init(
+                        event: "photo_thumbnail.permanent_delete",
+                        category: .fileStorage,
+                        source: "PhotoStorage.deletePermanently"
+                    )
+                )
+            } catch {
+                logIssue("permanent_delete_failed", fileName: fileName, error: error)
+            }
         }
     }
 
@@ -221,17 +259,34 @@ enum PhotoStorage {
             return 0
         }
     }
+}
 
-    static func referencedFileNames(logs: [DailyLog], todos: [SiteTodo]) -> Set<String> {
+extension PhotoStorage {
+    static func referencedFileNames(logs: [DailyLog], todos: [SiteTodo], projects: [Project]) -> Set<String> {
         var names = Set(logs.flatMap(\.allPhotoFileNames))
         names.formUnion(todos.compactMap(\.rectificationBeforePhotoFileName))
         names.formUnion(todos.compactMap(\.rectificationAfterPhotoFileName))
+        // Acceptance records retain their own references even after a source log is removed.
+        for project in projects {
+            for record in project.acceptanceRecords {
+                names.formUnion(record.photoFileNames)
+            }
+        }
         return names
     }
 
-    static func orphanFileNames(logs: [DailyLog], todos: [SiteTodo]) -> [String] {
-        let referenced = referencedFileNames(logs: logs, todos: todos)
-        return allStoredFileNames().filter { !referenced.contains($0) }
+    static func orphanFileNames(logs: [DailyLog], todos: [SiteTodo], projects: [Project]) -> [String] {
+        let referencedKeys = Set(
+            referencedFileNames(logs: logs, todos: todos, projects: projects).map(AttachmentStoragePath.comparisonKey)
+        )
+        return allStoredFileNames().filter { !referencedKeys.contains(AttachmentStoragePath.comparisonKey($0)) }
+    }
+
+    static func excludeThumbnailsFromBackup(_ directory: URL) {
+        var cache = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? cache.setResourceValues(values)
     }
 
     static func ensureDirectoryExists() throws {
@@ -240,6 +295,7 @@ enum PhotoStorage {
             try AttachmentStoragePath.validateDirectory(thumbnailDir)
             try FileManager.default.createDirectory(at: photoDir, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: thumbnailDir, withIntermediateDirectories: true)
+            excludeThumbnailsFromBackup(thumbnailDir)
         } catch {
             throw FileStorageError.directoryCreationFailed("Photos")
         }
@@ -247,38 +303,6 @@ enum PhotoStorage {
 
     static func thumbnailFileURL(for fileName: String) -> URL {
         (try? validatedThumbnailFileURL(for: fileName)) ?? AttachmentStoragePath.unavailableURL
-    }
-
-    private static func latestQuarantineEntry(
-        for originalURL: URL,
-        category: FileQuarantineCategory,
-        originalFileName: String
-    ) -> FileQuarantineEntry? {
-        FileQuarantineStore.loadEntries().first { entry in
-            entry.category == category &&
-                entry.originalPath == originalURL.path &&
-                entry.originalFileName == originalFileName
-        }
-    }
-
-    private static func rollbackQuarantinedPhotoPair(
-        _ entries: [FileQuarantineEntry],
-        fileName: String
-    ) {
-        for entry in entries.reversed() {
-            do {
-                try FileQuarantineStore.restore(entry)
-            } catch {
-                logIssue(
-                    "delete_rollback_restore_failed",
-                    fileName: fileName,
-                    error: error,
-                    details: [
-                        "category": entry.category.rawValue
-                    ]
-                )
-            }
-        }
     }
 }
 
@@ -292,7 +316,11 @@ extension DailyLog {
     var photoAttachments: [LogPhoto] {
         var attachments = photos
         if let legacy = photoFileName, !attachments.contains(where: { $0.fileName == legacy }) {
-            attachments.insert(LogPhoto(fileName: legacy), at: 0)
+            // A legacy image has no stored photo ID. Keep it distinct from both
+            // the owning log and structured images when rebuilding the viewer.
+            let bytes = SHA256.hash(data: Data("legacy-photo/\(id.uuidString)/\(legacy)".utf8))
+            let key = bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+            attachments.insert(LogPhoto(id: key, fileName: legacy), at: 0)
         }
         return attachments
     }

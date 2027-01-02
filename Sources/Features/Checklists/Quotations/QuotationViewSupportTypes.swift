@@ -1,5 +1,14 @@
 import Foundation
 
+enum QuotationTemplatePolicy {
+    static func lines(_ content: String, editing: Bool) -> [String] {
+        let lines = content.split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return editing && lines.count != 1 ? [] : lines
+    }
+}
+
 enum QuoteStatusChip: CaseIterable, Hashable {
     case all
     case draft
@@ -39,6 +48,7 @@ enum QuotationSheetRoute: String, Identifiable {
     case generate
     case export
     case contractWrite
+    case csvImport
 
     var id: String { rawValue }
 }
@@ -278,6 +288,26 @@ struct ProjectBusinessQuoteMetrics {
 
 @MainActor
 enum ProjectBusinessQuoteSelectionService {
+    static func writeContract(_ plan: QuotationContractWritePlan, store: any BusinessWorkflowStore) async throws {
+        try store.requireBusinessWritesAllowed()
+        let id = plan.projectId
+        guard store.savingPaymentProjects.insert(id).inserted else { throw BusinessWorkflowError.operationInProgress }
+        defer { store.savingPaymentProjects.remove(id) }
+        guard plan.canApply, var project = store.projects.first(where: { $0.id == id }),
+              project.contractAmount == plan.oldAmount else { throw BusinessWorkflowError.staleSource }
+        project.contractAmount = plan.newAmount
+        guard store.updateProject(project) else { throw BusinessWorkflowError.missingSource }
+        do {
+            try await store.flushSaveOrThrow()
+        } catch {
+            if var current = store.projects.first(where: { $0.id == id }), current.contractAmount == plan.newAmount {
+                current.contractAmount = plan.oldAmount
+                store.updateProject(current)
+            }
+            throw error
+        }
+    }
+
     static func save(
         version: String?,
         projectID: UUID,
@@ -374,5 +404,32 @@ struct QuotationBusinessVersionFilter: Equatable {
             $0.projectId == projectID && $0.status == .confirmed
                 && QuotationContractWritePlanner.normalizedVersion($0.versionName) == version
         }
+    }
+}
+
+struct QuotationExportScope: Hashable {
+    let projectID: UUID?
+    let version: String
+
+    init(_ row: QuoteItem) {
+        projectID = row.projectId
+        version = QuotationContractWritePlanner.normalizedVersion(row.versionName)
+    }
+
+    static func choices(_ rows: [QuoteItem]) -> [Self] {
+        var seen = Set<Self>()
+        return rows.map(Self.init).filter { seen.insert($0).inserted }
+    }
+
+    func items(in rows: [QuoteItem]) -> [QuoteItem] {
+        rows.filter { Self($0) == self }
+    }
+
+    func label(_ projects: [Project]) -> String {
+        let project = projects.first { $0.id == projectID }
+        let name = project?.name ?? AppLocalization.string("未指定")
+        let duplicate = projects.filter { $0.name == name }.count > 1
+        let suffix = (duplicate || project == nil) ? (projectID.map { " · " + $0.uuidString.prefix(6) } ?? "") : ""
+        return name + suffix + " · " + version
     }
 }

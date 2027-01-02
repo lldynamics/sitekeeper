@@ -54,20 +54,32 @@ enum RepositoryWorkspaceMaintenance {
     }
 
     static func summary(beside source: URL) throws -> Summary {
-        let directories = try directories(in: root(beside: source))
+        let root = root(beside: source)
+        let lease = try RepositoryWorkspaceLease(root: root)
+        defer { withExtendedLifetime(lease) {} }
+        let directories = try directories(in: root)
         return Summary(count: directories.count, bytes: try directories.reduce(0) { try $0 + byteCount(in: $1) })
+    }
+
+    private static func isMissingSidecar(_ url: URL, _ error: Error) -> Bool {
+        guard ["candidate.sqlite-wal", "candidate.sqlite-shm", "candidate.sqlite-journal"].contains(url.lastPathComponent) else { return false }
+        let error = error as NSError
+        if error.domain == NSPOSIXErrorDomain { return error.code == Int(ENOENT) }
+        return error.domain == NSCocoaErrorDomain && [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code)
     }
 
     static func byteCount(in directory: URL) throws -> Int64 {
         let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]
         var failure: Error?
-        guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: Array(keys), errorHandler: { _, error in
+        guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: Array(keys), errorHandler: { url, error in
+            if isMissingSidecar(url, error) { return true }
             failure = error
             return false
         }) else { throw RepositoryWorkspaceMaintenanceError.unsafeDirectory }
         var total: Int64 = 0
         for case let url as URL in entries {
-            let values = try url.resourceValues(forKeys: keys)
+            let values: URLResourceValues
+            do { values = try CandidateFiles.freshValues(url, keys: keys) } catch where isMissingSidecar(url, error) { continue }
             guard values.isSymbolicLink != true else { throw RepositoryWorkspaceMaintenanceError.unsafeDirectory }
             if values.isRegularFile == true { total += Int64(values.fileSize ?? 0) }
         }
@@ -77,12 +89,12 @@ enum RepositoryWorkspaceMaintenance {
 
     fileprivate static func directories(in root: URL) throws -> [URL] {
         guard FileManager.default.fileExists(atPath: root.path) else { return [] }
-        let values = try root.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        let values = try CandidateFiles.freshValues(root, keys: [.isSymbolicLinkKey, .isDirectoryKey])
         guard values.isSymbolicLink != true, values.isDirectory == true else { throw RepositoryWorkspaceMaintenanceError.unsafeDirectory }
         return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey])
             .filter { $0.lastPathComponent != ".DS_Store" }
             .map { url in
-                let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+                let values = try CandidateFiles.freshValues(url, keys: [.isSymbolicLinkKey, .isDirectoryKey])
                 guard UUID(uuidString: url.lastPathComponent) != nil, values.isDirectory == true, values.isSymbolicLink != true else {
                     throw RepositoryWorkspaceMaintenanceError.unsafeDirectory
                 }
@@ -101,10 +113,16 @@ enum RepositoryWorkspaceMaintenance {
     static func remove(_ entry: RepositoryWorkspaceEntry, beside source: URL) throws {
         let plan = try prepareClear(beside: source)
         defer { withExtendedLifetime(plan) {} }
-        guard plan.copies.contains(entry.directory), entry.directory.lastPathComponent == entry.id.uuidString else {
+        let canonical = entry.directory.resolvingSymlinksInPath().standardizedFileURL.path
+        guard entry.directory.lastPathComponent == entry.id.uuidString,
+              let copy = plan.copies.first(where: {
+                  $0.lastPathComponent == entry.id.uuidString && $0.resolvingSymlinksInPath().standardizedFileURL.path == canonical
+              }) else {
             throw RepositoryWorkspaceMaintenanceError.unsafeDirectory
         }
-        _ = try FileOps.removeIfExists(at: entry.directory, context: .init(
+        let manifest = try CandidateFiles.manifest(in: copy)
+        guard manifest.phase == entry.phase, manifest.createdAt == entry.createdAt else { throw RepositoryWorkspaceMaintenanceError.changed }
+        _ = try FileOps.removeIfExists(at: copy, context: .init(
             event: "repository.delete_copy", category: .dataStore, source: "RepositoryWorkspaceMaintenance"
         ))
     }

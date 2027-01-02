@@ -10,79 +10,154 @@ extension DataHealthView {
     }
 
     func repairReferenceIssues() async {
+        guard !isRepairing else { return }
+        isRepairing = true
+        defer { isRepairing = false }
+        guard let scan = await store.scanDataHealthNow(reason: .manual, includeSupplementalMetrics: false) else { return }
+        do {
+            try store.requireMaintenanceAllowed()
+        } catch {
+            AppHaptics.warning()
+            operationNotice = .info(error.localizedDescription)
+            return
+        }
         let beforeCount = referenceIssueCount
         OperationAuditLog.record(
             action: .repair,
             outcome: .started,
-            summary: l("修复引用与关联（不删原件）"),
-            detail: String(format: l("%d 项"), beforeCount),
+            summary: loc("修复引用与关联（不删原件）"),
+            detail: String(format: loc("%lld 项"), Int64(beforeCount)),
             source: "DataHealthView"
         )
+        repairAttachmentReferenceIssues(scan.fileSnapshot)
+        repairDocumentLinkReferenceIssues(scan.invalidLinks)
+        repairMissingProjectReferenceIssues()
+
+        guard await persistRepair(summary: loc("修复")) else { return }
+        guard await store.scanDataHealthNow(reason: .manual) != nil else { return }
+        let afterCount = referenceIssueCount
+        let fixedCount = max(beforeCount - afterCount, 0)
+        OperationAuditLog.record(
+            action: .repair,
+            outcome: .succeeded,
+            summary: loc("修复"),
+            detail: "\(String(format: loc("%lld 项"), Int64(fixedCount))) → \(String(format: loc("%lld 项"), Int64(afterCount)))",
+            source: "DataHealthView"
+        )
+        AppHaptics.success()
+        operationNotice = .info(
+            String(
+                format: loc("已修复 %lld 项，剩余 %lld 项"),
+                Int64(fixedCount),
+                Int64(afterCount)
+            )
+        )
+    }
+
+    private func repairAttachmentReferenceIssues(_ files: DataHealthScanFileSnapshot) {
+        let missingPhotos = Set(files.missingPhotoFileNames)
+        let missingDocuments = Set(files.missingDocumentFileNames)
+        let missingAttachments = Set(files.missingQuickNoteAttachmentFileNames)
         var repairedLogs = store.dailyLogs
         for index in repairedLogs.indices {
             if let fileName = repairedLogs[index].photoFileName,
-               !PhotoStorage.exists(fileName: fileName) {
+               missingPhotos.contains(fileName) {
                 repairedLogs[index].photoFileName = nil
             }
-            repairedLogs[index].photos.removeAll { !PhotoStorage.exists(fileName: $0.fileName) }
+            repairedLogs[index].photos.removeAll { missingPhotos.contains($0.fileName) }
         }
         store.replaceDailyLogs(repairedLogs)
+        if !missingPhotos.isEmpty {
+            var projects = store.projects
+            for p in projects.indices {
+                for r in projects[p].acceptanceRecords.indices {
+                    projects[p].acceptanceRecords[r].photoFileNames.removeAll { missingPhotos.contains($0) }
+                }
+            }
+            store.replaceProjects(projects)
+        }
 
         let missingDocumentIds = Set(
             store.projectDocuments
-                .filter { !ProjectDocumentStorage.exists(fileName: $0.fileName) }
+                .filter { missingDocuments.contains($0.fileName) }
                 .map(\.id)
         )
         if !missingDocumentIds.isEmpty {
-            var projectDocuments = store.projectDocuments
-            projectDocuments.removeAll { missingDocumentIds.contains($0.id) }
-            store.replaceProjectDocuments(projectDocuments)
+            _ = store.removeProjectDocuments(ids: missingDocumentIds)
         }
 
         var repairedQuickNotes = store.quickNotes
         for index in repairedQuickNotes.indices {
             repairedQuickNotes[index].attachments.removeAll {
-                !QuickNoteAttachmentStorage.exists(fileName: $0.fileName)
+                missingAttachments.contains($0.fileName)
             }
         }
         store.replaceQuickNotes(repairedQuickNotes)
 
+        repairMethodAttachmentReferences(missingAttachments)
+
         var repairedTodos = store.siteTodos
         for index in repairedTodos.indices {
             if let fileName = repairedTodos[index].rectificationBeforePhotoFileName,
-               !PhotoStorage.exists(fileName: fileName) {
+               missingPhotos.contains(fileName) {
                 repairedTodos[index].rectificationBeforePhotoFileName = nil
             }
             if let fileName = repairedTodos[index].rectificationAfterPhotoFileName,
-               !PhotoStorage.exists(fileName: fileName) {
+               missingPhotos.contains(fileName) {
                 repairedTodos[index].rectificationAfterPhotoFileName = nil
             }
         }
         store.replaceSiteTodos(repairedTodos)
+    }
 
-        let validDocumentIds = Set(store.projectDocuments.map(\.id))
-        var financialRecords = store.projectFinancialRecords
-        for index in financialRecords.indices {
-            financialRecords[index].linkedDocumentIds.removeAll { !validDocumentIds.contains($0) }
-        }
-        store.replaceProjectFinancialRecords(financialRecords)
-
-        var warehouseMovements = store.projectWarehouseMovements
-        for index in warehouseMovements.indices {
-            warehouseMovements[index].linkedDocumentIds.removeAll { !validDocumentIds.contains($0) }
-        }
-        store.replaceProjectWarehouseMovements(warehouseMovements)
-
-        let validRecordIds = Set(store.projectFinancialRecords.map(\.id))
-        var projectDocumentsForLinks = store.projectDocuments
-        for index in projectDocumentsForLinks.indices {
-            if let linkedId = projectDocumentsForLinks[index].linkedFinancialRecordId,
-               !validRecordIds.contains(linkedId) {
-                projectDocumentsForLinks[index].linkedFinancialRecordId = nil
+    private func repairMethodAttachmentReferences(_ missingAttachments: Set<String>) {
+        var repairedMethods = store.constructionMethods
+        var didRepairMethods = false
+        for index in repairedMethods.indices {
+            let beforeAttachments = repairedMethods[index].attachments.count
+            let beforeTutorials = repairedMethods[index].tutorialAttachments.count
+            repairedMethods[index].attachments.removeAll {
+                missingAttachments.contains($0.fileName)
+            }
+            repairedMethods[index].tutorialAttachments.removeAll {
+                missingAttachments.contains($0.fileName)
+            }
+            if repairedMethods[index].attachments.count != beforeAttachments ||
+                repairedMethods[index].tutorialAttachments.count != beforeTutorials {
+                didRepairMethods = true
             }
         }
-        store.replaceProjectDocuments(projectDocumentsForLinks)
+        if didRepairMethods {
+            store.replaceConstructionMethods(repairedMethods)
+        }
+    }
 
+    private func repairDocumentLinkReferenceIssues(_ invalid: DataHealthInvalidLinks) {
+        var records = store.projectFinancialRecords
+        for i in records.indices {
+            let id = records[i].id
+            records[i].linkedDocumentIds.removeAll { invalid.financial.contains(.init(id, $0)) }
+        }
+        store.replaceProjectFinancialRecords(records)
+
+        var movements = store.projectWarehouseMovements
+        for i in movements.indices {
+            let id = movements[i].id
+            movements[i].linkedDocumentIds.removeAll { invalid.warehouse.contains(.init(id, $0)) }
+        }
+        store.replaceProjectWarehouseMovements(movements)
+
+        var documents = store.projectDocuments
+        for i in documents.indices {
+            if let id = documents[i].linkedFinancialRecordId, invalid.documents.contains(.init(documents[i].id, id)) {
+                documents[i].linkedFinancialRecordId = nil
+            }
+        }
+        store.replaceProjectDocuments(documents)
+        repairAdditionalLinks(invalid.additional)
+    }
+
+    private func repairMissingProjectReferenceIssues() {
         let validProjectIds = Set(store.projects.map(\.id))
         var materialItems = store.materialItems
         for index in materialItems.indices where invalidOptionalProjectId(materialItems[index].projectId, validProjectIds: validProjectIds) {
@@ -118,93 +193,82 @@ extension DataHealthView {
             quickNotes[index].projectId = nil
         }
         store.replaceQuickNotes(quickNotes)
-
-        store.scheduleSave()
-        guard await store.scanDataHealthNow(reason: .manual) != nil else { return }
-        let afterCount = referenceIssueCount
-        let fixedCount = max(beforeCount - afterCount, 0)
-        OperationAuditLog.record(
-            action: .repair,
-            outcome: .succeeded,
-            summary: l("修复"),
-            detail: "\(String(format: l("%d 项"), fixedCount)) → \(String(format: l("%d 项"), afterCount))",
-            source: "DataHealthView"
-        )
-        AppHaptics.success()
-        operationNotice = .info(
-            String(
-                format: l("已修复 %lld 项，剩余 %lld 项"),
-                Int64(fixedCount),
-                Int64(afterCount)
-            )
-        )
     }
 
     func clearMediaThumbnailCaches() {
+        do {
+            try store.requireMaintenanceAllowed()
+        } catch {
+            AppHaptics.warning()
+            operationNotice = .info(error.localizedDescription)
+            return
+        }
         PhotoStorage.clearThumbnailCache()
         QuickNoteAttachmentStorage.clearThumbnailCache()
         store.runDataHealthScanNow(reason: .manual)
         AppHaptics.success()
-        operationNotice = .info(l("已清理缩略图缓存"))
+        operationNotice = .info(loc("已清理缩略图缓存"))
     }
 
     func cleanupOrphanFiles() async {
+        guard !isRepairing, let confirmed = latestScan?.fileSnapshot else { return }
+        isRepairing = true
+        defer { isRepairing = false }
         let beforeCount = orphanFileIssueCount
         OperationAuditLog.record(
             action: .cleanup,
             outcome: .started,
-            summary: l("清理孤立原文件"),
-            detail: String(format: l("%d 项"), beforeCount),
+            summary: loc("清理孤立原文件"),
+            detail: String(format: loc("%lld 项"), Int64(beforeCount)),
             source: "DataHealthView"
         )
-        DataStoreDeferredFileCleanup.combined(
-            summary: "dataHealth.cleanupOrphanFiles",
-            cleanups: [
-                DataStoreDeferredFileCleanup.photoFiles(
-                    orphanPhotoFiles,
-                    summary: "dataHealth.orphanPhotos"
-                ),
-                DataStoreDeferredFileCleanup.drawingFiles(
-                    orphanDrawingFiles,
-                    summary: "dataHealth.orphanDrawings"
-                ),
-                DataStoreDeferredFileCleanup.projectDocumentFiles(
-                    orphanDocumentFiles,
-                    summary: "dataHealth.orphanProjectDocuments"
-                ),
-                DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
-                    orphanQuickNoteAttachmentFiles,
-                    summary: "dataHealth.orphanQuickNoteAttachments"
-                )
-            ]
-        )
-        .perform()
-        store.scheduleSave()
+        do {
+            try await quarantineOrphans(confirmed: confirmed)
+        } catch {
+            _ = await store.scanDataHealthNow(reason: .manual)
+            OperationAuditLog.record(
+                action: .cleanup,
+                outcome: .failed,
+                summary: loc("清理"),
+                detail: error.localizedDescription,
+                source: "DataHealthView"
+            )
+            AppHaptics.error()
+            operationNotice = .info(error.localizedDescription)
+            return
+        }
         guard await store.scanDataHealthNow(reason: .manual) != nil else { return }
+        reportOrphanCleanup(beforeCount: beforeCount)
+    }
+
+    private func reportOrphanCleanup(beforeCount: Int) {
         let afterCount = orphanFileIssueCount
         let cleanedCount = max(beforeCount - afterCount, 0)
         OperationAuditLog.record(
             action: .cleanup,
             outcome: .succeeded,
-            summary: l("清理"),
-            detail: "\(String(format: l("%d 项"), cleanedCount)) → \(String(format: l("%d 项"), afterCount))",
+            summary: loc("清理"),
+            detail: "\(String(format: loc("%lld 项"), Int64(cleanedCount))) → \(String(format: loc("%lld 项"), Int64(afterCount)))",
             source: "DataHealthView"
         )
         AppHaptics.success()
         operationNotice = .info(
             String(
-                format: l("已清理 %lld 个孤立原文件，剩余 %lld 个"),
+                format: loc("已清理 %lld 个孤立原文件，剩余 %lld 个"),
                 Int64(cleanedCount),
                 Int64(afterCount)
             )
         )
     }
 
-    func createDataHealthRepairTodo() {
+    func createDataHealthRepairTodo() async {
+        guard !isRepairing, canCreateRepairTodo(projectID: nil) else { return }
+        isRepairing = true
+        defer { isRepairing = false }
         let issueCount = totalIssues
         guard issueCount > 0 else {
             AppHaptics.warning()
-            operationNotice = .info(l("没有可生成待办的数据健康异常"))
+            operationNotice = .info(loc("没有可生成待办的数据健康异常"))
             return
         }
 
@@ -214,59 +278,38 @@ extension DataHealthView {
         }
         guard !hasDuplicate else {
             AppHaptics.warning()
-            operationNotice = .info(l("数据健康整改待办已存在"))
+            operationNotice = .info(loc("数据健康整改待办已存在"))
             return
         }
 
         let todo = SiteTodo(
-            title: l("处理数据健康异常"),
+            title: loc("处理数据健康异常"),
             dueDate: .day(CalendarDay(date: Date())),
             priority: .high,
             issueType: .general,
             note: dataHealthRepairTodoNote(issueCount: issueCount, marker: marker),
             projectId: nil
         )
-        store.insertSiteTodoAtTop(todo)
-        store.scheduleSave()
-        AppHaptics.success()
-        operationNotice = .info(l("已生成健康整改待办"))
+        await saveRepairTodo(todo, success: loc("已生成健康整改待办"))
     }
 
     func exportHealthReport() {
-        let sections: [(String, [String])] = [
-            (l("缺失照片文件"), missingPhotoFileIssues.map(\.exportText)),
-            (l("缺失票据文件"), missingDocumentFileIssues.map(\.exportText)),
-            (l("缺失随手记附件"), missingQuickNoteAttachmentIssues.map(\.exportText)),
-            (l("孤立照片文件"), orphanPhotoFileIssues.map(\.exportText)),
-            (l("孤立图纸文件"), orphanDrawingFileIssues.map(\.exportText)),
-            (l("孤立票据文件"), orphanDocumentFileIssues.map(\.exportText)),
-            (l("孤立随手记附件"), orphanQuickNoteAttachmentIssues.map(\.exportText)),
-            (l("孤立附件映射"), orphanAttachmentMappingIssues.map(\.exportText)),
-            (l("仓库悬空附件映射"), orphanWarehouseAttachmentMappingIssues.map(\.exportText)),
-            (l("资料悬空关联"), danglingDocumentLinkIssues.map(\.exportText)),
-            (l("无效项目关联（可自动修复）"), autoFixableInvalidProjectRefIssues.map(\.exportText)),
-            (l("无效项目关联（需手动处理）"), manualInvalidProjectRefIssues.map(\.exportText)),
-            (l("存储错误记录"), storageIssueRows.map(\.exportText))
-        ]
         var lines = [
-            lf("%@ 数据健康报告", AppBrand.displayName),
-            lf("生成时间: %@", Formatters.displayNow()),
-            lf("问题总数: %d", totalIssues),
+            locFormat("%@ 数据健康报告", AppBrand.displayName),
+            locFormat("生成时间: %@", Formatters.displayNow()),
+            locFormat("问题总数: %lld", Int64(totalIssues)),
             ""
         ]
-        for (title, items) in sections {
-            lines.append("[\(title)] \(items.count)")
-            if items.isEmpty {
-                lines.append(l("未发现问题"))
-            } else {
-                lines.append(contentsOf: items)
-            }
+        // Diagnostic exports contain counts only. Names, paths and free-form errors stay local.
+        for section in issueSections {
+            lines.append("[\(section.title)] \(section.items.count)")
+            if section.items.isEmpty { lines.append(loc("未发现问题")) }
             lines.append("")
         }
         exportPayload = ExportPayload(
             data: Data(lines.joined(separator: "\n").utf8),
             contentType: .plainText,
-            defaultFilename: l("数据健康报告.txt")
+            defaultFilename: loc("数据健康报告.txt")
         )
         showExporter = true
     }
@@ -279,28 +322,37 @@ extension DataHealthView {
     private func dataHealthRepairTodoNote(issueCount: Int, marker: String) -> String {
         var lines = [
             String(
-                format: l("数据健康检查发现 %lld 个异常，请处理缺失文件、无效关联或孤立原文件。"),
+                format: loc("数据健康检查发现 %lld 个异常，请处理缺失文件、无效关联或孤立原文件。"),
                 Int64(issueCount)
             )
         ]
         let breakdown: [(String, Int)] = [
-            (l("缺失照片"), missingPhotoFiles.count),
-            (l("缺失票据文件"), missingDocumentFiles.count),
-            (l("缺失随手记附件"), missingQuickNoteAttachmentFiles.count),
-            (l("孤立照片文件"), orphanPhotoFiles.count),
-            (l("孤立图纸文件"), orphanDrawingFiles.count),
-            (l("孤立票据文件"), orphanDocumentFiles.count),
-            (l("孤立随手记附件"), orphanQuickNoteAttachmentFiles.count),
-            (l("孤立附件映射"), orphanAttachmentMappings.count),
-            (l("仓库悬空附件映射"), orphanWarehouseAttachmentMappings.count),
-            (l("资料悬空关联"), danglingDocumentLinks.count),
-            (l("无效项目关联"), invalidProjectRefs.count),
-            (l("存储错误记录"), storageIssues.count)
+            (loc("缺失照片"), missingPhotoFiles.count),
+            (loc("health_missing_drawings"), missingDrawingFiles.count),
+            (loc("缺失票据文件"), missingDocumentFiles.count),
+            (loc("缺失随手记附件"), missingQuickNoteAttachmentFiles.count),
+            (loc("孤立照片文件"), orphanPhotoFiles.count),
+            (loc("孤立图纸文件"), orphanDrawingFiles.count),
+            (loc("孤立票据文件"), orphanDocumentFiles.count),
+            (loc("孤立随手记附件"), orphanQuickNoteAttachmentFiles.count),
+            (loc("孤立附件映射"), orphanAttachmentMappings.count),
+            (loc("仓库悬空附件映射"), orphanWarehouseAttachmentMappings.count),
+            (loc("资料悬空关联"), danglingDocumentLinks.count),
+            (loc("无效项目关联"), invalidProjectRefs.count),
+            (loc("存储错误记录"), storageIssues.count)
         ]
         for (title, count) in breakdown where count > 0 {
             lines.append("\(title): \(count)")
         }
         lines.append(marker)
         return lines.joined(separator: "\n")
+    }
+}
+
+extension ProjectDocument {
+    mutating func repairMissingSuccessor(validDocumentIDs: Set<UUID>) {
+        guard let successor = replacedByDocumentId, !validDocumentIDs.contains(successor) else { return }
+        replacedByDocumentId = nil
+        if versionState == .superseded { versionState = .current }
     }
 }

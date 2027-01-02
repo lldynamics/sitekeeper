@@ -25,7 +25,7 @@ struct RepositoryFinancialSummarySection: View {
 
     private func amount(_ title: String, value: Decimal, id: String) -> some View {
         LabeledContent(title) {
-            Text(RepositoryMoney.display(value)).monospacedDigit()
+            Text(RepositoryMoney.displayAmount(value)).monospacedDigit()
                 .accessibilityIdentifier("repository-finance-summary-\(id)")
         }
     }

@@ -10,7 +10,7 @@ struct AppBusinessFormSheet<Content: View>: View {
     let onCancel: (() -> Void)?
     let onPrimaryAction: (() -> Void)?
     @ViewBuilder let content: Content
-    private var keyboardBarContent: AnyView?
+    private var keyboardBarContent: ((ScrollViewProxy) -> AnyView)?
 
     init(
         title: String,
@@ -33,9 +33,9 @@ struct AppBusinessFormSheet<Content: View>: View {
     }
 
     // The bar belongs to the Form's hosting page inside this sheet's NavigationStack.
-    func keyboardBar<Bar: View>(@ViewBuilder content: () -> Bar) -> Self {
+    func keyboardBar<Bar: View>(@ViewBuilder content: @escaping (ScrollViewProxy) -> Bar) -> Self {
         var form = self
-        form.keyboardBarContent = AnyView(content())
+        form.keyboardBarContent = { AnyView(content($0)) }
         return form
     }
 
@@ -43,7 +43,9 @@ struct AppBusinessFormSheet<Content: View>: View {
     private var formContent: some View {
         let form = Form { content }
         if let keyboardBarContent {
-            form.appKeyboardToolbar { keyboardBarContent }
+            ScrollViewReader { proxy in
+                form.appKeyboardToolbar { keyboardBarContent(proxy) }
+            }
         } else {
             form.appKeyboardToolbar {
                 KeyboardDismissToolbar { AppKeyboard.dismiss() }
@@ -207,12 +209,16 @@ struct AppPreserveListPosition: ViewModifier {
     @State private var measuredSplit: Bool?
     @State private var restoring = false
     @State private var currentIDs: [UUID] = []
+    @State private var currentIDSet: Set<UUID> = []
     @State private var restoreGeneration = 0
 
     func body(content: Content) -> some View {
         ScrollViewReader { proxy in
             content
-                .onAppear { currentIDs = rowIDs }
+                .onAppear {
+                    currentIDs = rowIDs
+                    currentIDSet = Set(rowIDs)
+                }
                 .background {
                     GeometryReader { geometry in
                         Color.clear
@@ -221,34 +227,24 @@ struct AppPreserveListPosition: ViewModifier {
                     }
                 }
                 .onPreferenceChange(AppListRowFramesKey.self) { frames in
-                    guard !restoring, measuredSplit == nil || measuredSplit == split, !viewport.isEmpty else { return }
-                    measuredSplit = split
-                    let visible = frames.filter {
-                        rowIDs.contains($0.key) && $0.value.maxY > viewport.minY && $0.value.minY < viewport.maxY
-                    }
-                    if let anchor = deletionAnchor, visible[anchor] == nil {
-                        deletionAnchor = nil
-                    }
-                    if let center = visible.min(by: {
-                        abs($0.value.midY - viewport.midY) < abs($1.value.midY - viewport.midY)
-                    }) {
-                        visibleID = center.key
-                    }
+                    trackVisibleRows(frames)
                 }
                 .onChange(of: rowIDs) { oldIDs, newIDs in
                     currentIDs = newIDs
+                    let nextSet = Set(newIDs)
+                    currentIDSet = nextSet
                     restoreGeneration += 1
                     restoring = false
-                    if let anchor = deletionAnchor, !newIDs.contains(anchor) { deletionAnchor = nil }
-                    let removed = oldIDs.filter { !newIDs.contains($0) }
+                    if let anchor = deletionAnchor, !nextSet.contains(anchor) { deletionAnchor = nil }
+                    let removed = oldIDs.filter { !nextSet.contains($0) }
                     // A single removed row is the user's current context (for
                     // example, a swipe deletion). Follow its nearest survivor.
                     let id = removed.count == 1 ? removed[0] : visibleID
-                    guard let id, !newIDs.contains(id) else { return }
+                    guard let id, !nextSet.contains(id) else { return }
                     guard let index = oldIDs.firstIndex(of: id) else { visibleID = nil
                     return }
                     let candidates = Array(oldIDs.dropFirst(index + 1)) + Array(oldIDs.prefix(index).reversed())
-                    visibleID = candidates.first(where: { newIDs.contains($0) })
+                    visibleID = candidates.first(where: { nextSet.contains($0) })
                     deletionAnchor = removed.count == 1 ? visibleID : nil
                 }
                 .onChange(of: split) { _, newValue in
@@ -273,12 +269,44 @@ struct AppPreserveListPosition: ViewModifier {
                 }
         }
     }
+
+    private func trackVisibleRows(_ frames: [UUID: CGRect]) {
+        guard !restoring, measuredSplit == nil || measuredSplit == split, !viewport.isEmpty else { return }
+        measuredSplit = split
+        let allowed = currentIDSet
+        let visible = frames.filter {
+            allowed.contains($0.key) && $0.value.maxY > viewport.minY && $0.value.minY < viewport.maxY
+        }
+        if let anchor = deletionAnchor, visible[anchor] == nil {
+            deletionAnchor = nil
+        }
+        if let center = visible.min(by: {
+            abs($0.value.midY - viewport.midY) < abs($1.value.midY - viewport.midY)
+        }) {
+            visibleID = center.key
+        }
+    }
+}
+
+extension View {
+    func appKeyboardNavigation<Field: Hashable>(
+        focus: FocusState<Field?>.Binding, fields: [Field], hasFocusedField: Bool = false
+    ) -> some View {
+        ScrollViewReader { proxy in
+            appKeyboardToolbar(hasFocusedField: hasFocusedField) {
+                KeyboardNavigationToolbar(
+                    focusedField: focus, currentField: focus.wrappedValue, fields: fields, scrollProxy: proxy
+                )
+            }
+        }
+    }
 }
 
 struct KeyboardNavigationToolbar<Field: Hashable>: View {
     let focusedField: FocusState<Field?>.Binding
     let currentField: Field?
     let fields: [Field]
+    var scrollProxy: ScrollViewProxy?
 
     private var currentIndex: Int? {
         guard let value = currentField else { return nil }
@@ -323,7 +351,18 @@ struct KeyboardNavigationToolbar<Field: Hashable>: View {
         guard let currentIndex else { return }
         let next = currentIndex + delta
         guard fields.indices.contains(next) else { return }
-        focusedField.wrappedValue = fields[next]
+        let target = fields[next]
+        guard let scrollProxy else {
+            focusedField.wrappedValue = target
+            return
+        }
+        // Form rows are lazy. Bring the destination into the hierarchy before
+        // requesting focus, including when the keyboard leaves very little room.
+        scrollProxy.scrollTo(target, anchor: .center)
+        DispatchQueue.main.async {
+            guard focusedField.wrappedValue == currentField else { return }
+            focusedField.wrappedValue = target
+        }
     }
 }
 

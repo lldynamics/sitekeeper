@@ -6,18 +6,38 @@ import UniformTypeIdentifiers
 
 extension ProjectDetailFinanceDocumentActions {
     @MainActor
+    private static func canAttachImport(_ file: String, project: UUID, record: UUID?, store: DataStore) -> Bool {
+        let valid = record.map { id in
+            store.projectFinancialRecords.contains { $0.id == id && $0.projectId == project }
+        } ?? true
+        guard !Task.isCancelled, valid, store.canEditBusinessData, store.projects.contains(where: { $0.id == project }) else {
+            let live = Set(store.projectDocuments.map(\.fileName))
+            DataStoreDeferredFileCleanup.projectDocumentFiles(
+                [file].excludingFileAliases(in: live), summary: "project.abandonedImport"
+            )?.perform()
+            return false
+        }
+        return true
+    }
+
+    @MainActor
     static func saveScannedDocument(
         target: ProjectScanTarget,
         data: Data,
         pageCount: Int,
         projectId: UUID,
         store: DataStore
-    ) -> String? {
+    ) async -> String? {
         let fileName: String
         do {
-            fileName = try ProjectDocumentStorage.savePDFOrThrow(data: data, projectId: projectId)
+            fileName = try await FileIOTaskRunner.run {
+                try ProjectDocumentStorage.savePDFOrThrow(data: data, projectId: projectId)
+            }
+            guard canAttachImport(fileName, project: projectId, record: target.linkedFinancialRecordId, store: store) else {
+                return AppLocalization.string("操作失败")
+            }
         } catch {
-            return "扫描文件保存失败：\(error.localizedDescription)"
+            return String(format: AppLocalization.string("import.scanSaveFailed"), error.localizedDescription)
         }
         appendProjectDocument(fileName: fileName, pageCount: pageCount, target: target, projectId: projectId, store: store)
         return nil
@@ -27,7 +47,7 @@ extension ProjectDetailFinanceDocumentActions {
     static func previewURL(for document: ProjectDocument) -> ProjectDetailActionResult<URL> {
         let url = ProjectDocumentStorage.fileURL(for: document.fileName)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            return .failure("资料文件不存在，可能已被清理。")
+            return .failure(AppLocalization.string("import.documentMissing"))
         }
         return .success(url)
     }
@@ -39,80 +59,105 @@ extension ProjectDetailFinanceDocumentActions {
         linkedFinancialRecordId: UUID? = nil,
         ledgerSettings: ProjectDocumentImportLedgerSettings? = nil,
         store: DataStore
-    ) -> [String] {
+    ) async -> [String] {
         guard !urls.isEmpty else { return [] }
+        guard urls.count <= ImportLimitPolicy.maximumBatchMembers else {
+            return [AppLocalization.string("文件数量过多")]
+        }
         var failures: [String] = []
+        var remaining = ImportLimitPolicy.maximumBatchBytes
         for url in urls {
+            if Task.isCancelled { break }
             let hasAccess = url.startAccessingSecurityScopedResource()
             defer {
-                if hasAccess {
-                    url.stopAccessingSecurityScopedResource()
-                }
+                if hasAccess { url.stopAccessingSecurityScopedResource() }
             }
-            let sourceSize = QuickNoteAttachmentStorage.fileSize(at: url)
-            if sourceSize > maxImportedDocumentBytes {
-                failures.append(tooLargeMessage(for: url, size: sourceSize))
+            let (fileType, category) = importMetadata(for: url, linkedFinancialRecordId: linkedFinancialRecordId)
+            let maxBytes = min(remaining, maxImportedDocumentBytes)
+            guard maxBytes > 0 else {
+                failures.append(AppLocalization.string("本次导入已达到容量上限。"))
+                break
+            }
+            let fileName: String
+            let pageCount: Int
+            do {
+                let imported = try await FileIOTaskRunner.run {
+                    let result = try ProjectDocumentStorage.saveImportedFileOrThrow(
+                        from: url, projectId: projectId, fileExtension: fileType, maximumBytes: maxBytes
+                    )
+                    let pages = fileType == "pdf" ? ProjectDetailFinanceDocumentHelper.pdfPageCount(
+                        at: ProjectDocumentStorage.fileURL(for: result.name)
+                    ) : 1
+                    return (result.name, result.bytes, pages)
+                }
+                fileName = imported.0
+                remaining -= imported.1
+                pageCount = imported.2
+                guard canAttachImport(fileName, project: projectId, record: linkedFinancialRecordId, store: store) else {
+                    failures.append(AppLocalization.string("操作失败"))
+                    break
+                }
+            } catch {
+                failures.append(String(format: AppLocalization.string("%@（%@）"), url.lastPathComponent, error.localizedDescription))
                 continue
             }
-            let ext = url.pathExtension.lowercased()
-            let sourceType = documentSourceType(for: ext)
-            let pageCount: Int
-            let fileType: String
-            let category: ProjectDocumentCategory
-            let fileName: String
-            if sourceType == "pdf" {
-                pageCount = ProjectDetailFinanceDocumentHelper.pdfPageCount(at: url)
-                fileType = "pdf"
-                category = linkedFinancialRecordId == nil ? .constructionRecord : .invoice
-                do {
-                    fileName = try ProjectDocumentStorage.saveImportedFileOrThrow(from: url, projectId: projectId, fileExtension: fileType)
-                } catch {
-                    failures.append("\(url.lastPathComponent)（保存失败）")
-                    continue
-                }
-            } else if sourceType == "image" {
-                pageCount = 1
-                fileType = ext.isEmpty ? "jpg" : ext
-                category = linkedFinancialRecordId == nil ? .constructionRecord : .receipt
-                do {
-                    fileName = try ProjectDocumentStorage.saveImportedFileOrThrow(from: url, projectId: projectId, fileExtension: fileType)
-                } catch {
-                    failures.append("\(url.lastPathComponent)（保存失败）")
-                    continue
-                }
-            } else {
-                pageCount = 1
-                fileType = ext.isEmpty ? "dat" : ext
-                category = .other
-                do {
-                    fileName = try ProjectDocumentStorage.saveImportedFileOrThrow(from: url, projectId: projectId, fileExtension: fileType)
-                } catch {
-                    failures.append("\(url.lastPathComponent)（保存失败）")
-                    continue
-                }
-            }
-            let resolvedSettings = (ledgerSettings ?? ProjectDocumentImportLedgerSettings(category: category)).normalized
-            appendProjectDocument(
-                fileName: fileName,
-                pageCount: pageCount,
-                target: ProjectScanTarget(
-                    title: url.deletingPathExtension().lastPathComponent,
-                    category: resolvedSettings.category,
-                    amount: .empty,
-                    linkedFinancialRecordId: linkedFinancialRecordId,
-                    linkedConstructionMethodIDs: [],
-                    submissionStatus: resolvedSettings.submissionStatus,
-                    responsiblePerson: resolvedSettings.responsiblePerson,
-                    formedAt: resolvedSettings.formedAt,
-                    workSection: resolvedSettings.workSection,
-                    note: "来源: 文件导入"
-                ),
-                projectId: projectId,
-                store: store,
-                fileType: fileType
+            appendImportedDocument(
+                from: url, fileName: fileName, fileType: fileType, pageCount: pageCount,
+                projectId: projectId, linkedFinancialRecordId: linkedFinancialRecordId, category: category,
+                ledgerSettings: ledgerSettings, store: store
             )
         }
         return failures
+    }
+
+    @MainActor
+    private static func importMetadata(
+        for url: URL, linkedFinancialRecordId: UUID?
+    ) -> (String, ProjectDocumentCategory) {
+        let ext = url.pathExtension.lowercased()
+        let sourceType = documentSourceType(for: ext)
+        let fileType: String
+        let category: ProjectDocumentCategory
+        switch sourceType {
+        case "pdf":
+            fileType = "pdf"
+            category = linkedFinancialRecordId == nil ? .constructionRecord : .invoice
+        case "image":
+            fileType = ext.isEmpty ? "jpg" : ext
+            category = linkedFinancialRecordId == nil ? .constructionRecord : .receipt
+        default:
+            fileType = ext.isEmpty ? "dat" : ext
+            category = .other
+        }
+        return (fileType, category)
+    }
+
+    @MainActor
+    private static func appendImportedDocument(
+        from url: URL, fileName: String, fileType: String, pageCount: Int,
+        projectId: UUID, linkedFinancialRecordId: UUID?, category: ProjectDocumentCategory,
+        ledgerSettings: ProjectDocumentImportLedgerSettings?, store: DataStore
+    ) {
+        let resolvedSettings = (ledgerSettings ?? ProjectDocumentImportLedgerSettings(category: category)).normalized
+        appendProjectDocument(
+            fileName: fileName,
+            pageCount: pageCount,
+            target: ProjectScanTarget(
+                title: url.deletingPathExtension().lastPathComponent,
+                category: resolvedSettings.category,
+                amount: .empty,
+                linkedFinancialRecordId: linkedFinancialRecordId,
+                linkedConstructionMethodIDs: [],
+                submissionStatus: resolvedSettings.submissionStatus,
+                responsiblePerson: resolvedSettings.responsiblePerson,
+                formedAt: resolvedSettings.formedAt,
+                workSection: resolvedSettings.workSection,
+                note: AppLocalization.string("来源: 文件导入")
+            ),
+            projectId: projectId,
+            store: store,
+            fileType: fileType
+        )
     }
 
     @MainActor
@@ -131,7 +176,7 @@ extension ProjectDetailFinanceDocumentActions {
         do {
             fileName = try ProjectDocumentStorage.saveDataOrThrow(data: data, projectId: projectId, fileExtension: ext.isEmpty ? "dat" : ext)
         } catch {
-            return .failure("附件保存失败：\(error.localizedDescription)")
+            return .failure(String(format: AppLocalization.string("import.attachmentSaveFailed"), error.localizedDescription))
         }
         let document = appendProjectDocument(
             fileName: fileName,
@@ -152,9 +197,8 @@ extension ProjectDetailFinanceDocumentActions {
     }
 
     static func image(from item: PhotosPickerItem) async -> ProjectDetailActionResult<UIImage> {
-        guard let data = try? await item.loadTransferable(type: Data.self),
-              let image = UIImage(data: data) else {
-            return .failure("相册图片读取失败。")
+        guard let image = await ImageDownsampleService.pickerImage(item) else {
+            return .failure(AppLocalization.string("import.photoReadFailed"))
         }
         return .success(image)
     }
@@ -171,19 +215,19 @@ extension ProjectDetailFinanceDocumentActions {
         store: DataStore
     ) -> String? {
         guard let imageData = ProjectDetailFinanceDocumentHelper.compressedJPEGData(from: image) else {
-            return "图片保存失败：图片编码失败"
+            return String(format: AppLocalization.string("quick_note_media_image_save_failed_error_format"), AppLocalization.string("图片编码失败。"))
         }
         let fileName: String
         do {
             fileName = try ProjectDocumentStorage.saveDataOrThrow(data: imageData, projectId: projectId, fileExtension: "jpg")
         } catch {
-            return "图片保存失败：\(error.localizedDescription)"
+            return String(format: AppLocalization.string("quick_note_media_image_save_failed_error_format"), error.localizedDescription)
         }
         appendProjectDocument(
             fileName: fileName,
             pageCount: 1,
             target: ProjectScanTarget(
-                title: title ?? "图片附件-\(Formatters.date.string(from: Date()))",
+                title: title ?? String(format: AppLocalization.string("import.photoTitle"), Formatters.date.string(from: Date())),
                 category: category,
                 amount: .empty,
                 linkedFinancialRecordId: linkedFinancialRecordId,
@@ -205,9 +249,5 @@ extension ProjectDetailFinanceDocumentActions {
             return "image"
         }
         return "file"
-    }
-
-    private static func tooLargeMessage(for url: URL, size: Int) -> String {
-        ImportLimitPolicy.fileTooLargeMessage(fileName: url.lastPathComponent, size: size, limit: maxImportedDocumentBytes)
     }
 }

@@ -29,17 +29,22 @@ extension SitekeeperUITests {
         }
 
         let exportButton = app.buttons["导出完整备份 ZIP"]
-        guard exportButton.waitForExistence(timeout: 6) else {
+        if !exportButton.waitForExistence(timeout: 6) {
+            XCTAssertTrue(roundTripBackupElement(app, identifier: "backup-export-local").isHittable)
+        }
+        guard exportButton.exists else {
             attachScreenshot(app, named: "backup-export-action-missing")
             XCTFail("导出完整备份 ZIP 操作不可见")
             return
         }
         let importButton = app.buttons["导入备份 ZIP"]
-        guard importButton.waitForExistence(timeout: 6) else {
+        guard importButton.waitForExistence(timeout: 6) || waitForElementByScrollingDown(importButton, in: app) else {
             attachScreenshot(app, named: "backup-import-action-missing")
             XCTFail("导入备份 ZIP 操作不可见")
             return
         }
+
+        assertIPadBackupActionsAfterRotation(app)
     }
 
     func testDataSafetyCenterShowsRiskFirstReleasePaths() {
@@ -183,13 +188,7 @@ extension SitekeeperUITests {
         let app = launchApp(resetState: true, allowClearWithoutBackup: true)
         tapPrimaryModule(app, name: "我的")
 
-        let settingsEntry = button(app, identifier: "profile-settings-link")
-        XCTAssertTrue(settingsEntry.waitForExistence(timeout: 5))
-        settingsEntry.tap()
-
-        let clearButton = app.buttons["清空本机全部数据（需先备份）"]
-        XCTAssertTrue(clearButton.waitForExistence(timeout: 5))
-        clearButton.tap()
+        openClearLocalDataFromProfile(app)
 
         let continueButton = app.buttons["继续清空"]
         XCTAssertTrue(continueButton.waitForExistence(timeout: 5))
@@ -222,17 +221,14 @@ extension SitekeeperUITests {
 
         let previewButtons = app.buttons.matching(identifier: "ui-test-backup-preview")
         XCTAssertTrue(previewButtons.firstMatch.waitForExistence(timeout: 5))
-        let confirmations = app.buttons.matching(identifier: "ui-test-overwrite-confirm")
-        XCTAssertTrue(confirmations.firstMatch.waitForExistence(timeout: 5))
-        // The wide page also exposes this debug action inline. The open menu
-        // owns the hittable instance; its covered page counterpart is retained.
-        let confirmShortcutButton = confirmations.allElementsBoundByIndex.first(where: { $0.isHittable })
+        let confirmShortcutButton = overwriteConfirmationShortcut(in: app)
         XCTAssertNotNil(confirmShortcutButton)
         confirmShortcutButton?.tap()
 
         let overwriteAlert = app.alerts["确认覆盖导入？"]
         XCTAssertTrue(overwriteAlert.waitForExistence(timeout: 5))
         overwriteAlert.buttons["取消"].tap()
+        XCTAssertTrue(overwriteAlert.waitForNonExistence(timeout: 5))
     }
 
     func testProjectDeliveryGuideReachesExportActionWithSampleData() throws {
@@ -244,7 +240,6 @@ extension SitekeeperUITests {
             XCUIDevice.shared.orientation = orientation
             let app = launchApp(resetState: true)
             importSampleDataThroughUI(app)
-            tapPrimaryModule(app, name: "项目")
             let openedProjectName = openImportedProject(app)
             XCTAssertFalse(openedProjectName.isEmpty)
             XCTAssertTrue(app.navigationBars[openedProjectName].waitForExistence(timeout: 5))
@@ -269,7 +264,7 @@ extension SitekeeperUITests {
         let app = launchApp(resetState: true)
 
         tapPrimaryModule(app, name: "我的")
-        let settingsEntry = button(app, identifier: "profile-settings-link")
+        let settingsEntry = button(app, identifier: "profile-settings-link", scrollingAttempts: 8)
         XCTAssertTrue(settingsEntry.waitForExistence(timeout: 5))
         settingsEntry.tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
@@ -283,18 +278,7 @@ extension SitekeeperUITests {
         let app = launchApp(resetState: true)
         importSampleDataThroughUI(app)
 
-        tapPrimaryModule(app, name: "工作台")
-        let dashboardReady =
-            app.navigationBars["今日工作台"].waitForExistence(timeout: 4)
-            || app.navigationBars["工作台"].waitForExistence(timeout: 2)
-            || element(app, identifier: "dashboard-business-receivable-aging", scrollingAttempts: 4).waitForExistence(timeout: 2)
-        XCTAssertTrue(dashboardReady, "Dashboard did not become ready after switching to 工作台")
-        ensureDashboardBusinessMetricsVisible(app)
-        let metricsVisible = app.descendants(matching: .any)
-            .matching(identifier: "dashboard-business-receivable-aging")
-            .firstMatch
-            .waitForExistence(timeout: 2)
-        try XCTSkipIf(!metricsVisible, "Current sample fixture has no active project business metrics to click through")
+        openBusinessMetricRows(app)
 
         let cases: [(buttonId: String, filterId: String)] = [
             ("dashboard-business-receivable-aging", "project-list-overview-filter-receivableAging"),
@@ -304,11 +288,26 @@ extension SitekeeperUITests {
         ]
 
         for item in cases + cases {
-            let metricEntry = element(app, identifier: item.buttonId, scrollingAttempts: 8)
+            let metricEntry = app.descendants(matching: .any)[item.buttonId].firstMatch
+            if !metricEntry.exists {
+                _ = element(app, identifier: item.buttonId, scrollingAttempts: 8)
+            }
             XCTAssertTrue(metricEntry.waitForExistence(timeout: 6), "Missing metric entry: \(item.buttonId)")
+            for _ in 0..<5 {
+                // Keep the whole row clear of the status bar and the floating tab strip.
+                let offset = app.frame.midY - metricEntry.frame.midY
+                if metricEntry.isHittable && abs(offset) < app.frame.height * 0.28 { break }
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: max(-160, min(160, offset)))),
+                            withVelocity: .slow, thenHoldForDuration: 0)
+            }
             XCTAssertTrue(metricEntry.isHittable, "Metric entry not hittable: \(item.buttonId)")
-            XCTAssertGreaterThanOrEqual(metricEntry.frame.height, 44, "Metric tap areas must not overlap adjacent rows")
+            // At 3x scale, AX can round the two edges of a 44 pt row
+            // independently. Allow one representable step at the endpoint.
+            let frame = metricEntry.frame
+            XCTAssertGreaterThanOrEqual(frame.maxY.nextUp, frame.minY + 44, "Metric tap areas must not overlap adjacent rows")
             if item.buttonId == "dashboard-business-cost-anomaly" {
+                assertBusinessComparisonRows(in: app)
                 attachInterfaceSnapshot(app, named: "Before cost anomaly drilldown")
             }
             metricEntry.tap()
@@ -318,7 +317,7 @@ extension SitekeeperUITests {
             if !filterExists { attachInterfaceSnapshot(app, named: "Overview filter missing: \(item.filterId)") }
             XCTAssertTrue(filterExists, "Missing overview filter marker: \(item.filterId)")
 
-            let backButton = app.navigationBars["项目"].buttons["BackButton"]
+            let backButton = app.buttons["BackButton"].firstMatch
             XCTAssertTrue(backButton.waitForExistence(timeout: 6))
             backButton.tap()
             let returnedToDashboard =
@@ -330,6 +329,20 @@ extension SitekeeperUITests {
         }
     }
 
+    private func openBusinessMetricRows(_ app: XCUIApplication) {
+        tapPrimaryModule(app, name: "工作台")
+        let dashboardReady =
+            app.navigationBars["今日工作台"].waitForExistence(timeout: 4)
+            || app.navigationBars["工作台"].waitForExistence(timeout: 2)
+            || element(app, identifier: "dashboard-business-receivable-aging", scrollingAttempts: 4).waitForExistence(timeout: 2)
+        XCTAssertTrue(dashboardReady, "Dashboard did not become ready after switching to 工作台")
+        ensureDashboardBusinessMetricsVisible(app)
+        // On compact phones the expanded rows may still be below the viewport.
+        // The imported fixture has active projects, so missing rows are a failure.
+        let firstMetric = element(app, identifier: "dashboard-business-receivable-aging", scrollingAttempts: 6)
+        XCTAssertTrue(firstMetric.waitForExistence(timeout: 2), "Missing business metrics after expanding and scrolling")
+    }
+
     func testAccessibilityAXXXLCoreFlowsRemainOperable() {
         let app = launchApp(resetState: true, dynamicTypeSize: "accessibility5")
 
@@ -337,11 +350,7 @@ extension SitekeeperUITests {
         let emptyProjectCallToAction = button(app, identifier: "dashboard-empty-active-projects", scrollingAttempts: 3)
         XCTAssertTrue(emptyProjectCallToAction.isHittable)
         emptyProjectCallToAction.tap()
-        XCTAssertTrue(app.navigationBars["项目"].waitForExistence(timeout: 5))
-        let dashboardBackButton = app.navigationBars["项目"].buttons["BackButton"]
-        XCTAssertTrue(dashboardBackButton.waitForExistence(timeout: 3))
-        dashboardBackButton.tap()
-        XCTAssertTrue(app.navigationBars["今日工作台"].waitForExistence(timeout: 5))
+        assertCanReturnFromProjectsToDashboard(app)
         attachScreenshot(app, named: "axxxl-dashboard")
 
         tapPrimaryModule(app, name: "项目")
@@ -359,6 +368,9 @@ extension SitekeeperUITests {
         activeStatus.tap()
         XCTAssertEqual(statusMenu.value as? String, "进行中")
         attachScreenshot(app, named: "axxxl-project-list")
+        if UIDevice.current.userInterfaceIdiom == .phone, app.frame.width < app.frame.height {
+            assertAccessiblePhoneModulePicker(app)
+        }
 
         tapPrimaryModule(app, name: "我的")
         let profileReady =
@@ -372,19 +384,26 @@ extension SitekeeperUITests {
         let userNameField = app.textFields["profile-username-input"]
         XCTAssertTrue(userNameField.waitForExistence(timeout: 4))
         userNameField.tap()
+        waitForStableControl(userNameField, in: app, forInput: true)
         userNameField.typeText("超大字体用户")
-        let saveUserName = app.buttons["profile-username-save"]
-        XCTAssertTrue(saveUserName.isHittable)
-        saveUserName.tap()
+        XCTAssertEqual(userNameField.value as? String, "超大字体用户")
+        tapEditorAction(app.buttons["profile-username-save"], in: app)
+        XCTAssertTrue(userNameField.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["超大字体用户"].waitForExistence(timeout: 4))
         attachScreenshot(app, named: "axxxl-profile")
+
+        openDataSafetyCenter(app)
+        let backupForm = app.descendants(matching: .any)["backup-local-form"]
+        XCTAssertTrue(backupForm.waitForExistence(timeout: 5))
+        attachScreenshot(app, named: "axxxl-backup")
+        assertAccessibleDashboardMetrics(after: app)
     }
 
     func testCaptureFeaturedAppStoreScreenshots() throws {
         try XCTSkipUnless(shouldWriteAppStoreScreenshots, "Set UITEST_CAPTURE_APP_STORE_SCREENSHOTS=1 to run App Store screenshot capture tests.")
         prepareScreenshotDirectory()
 
-        let onboardingApp = launchApp(skipOnboarding: false, resetState: true, enableBackupPreview: true)
+        let onboardingApp = launchApp(skipOnboarding: false, resetState: true)
         XCTAssertTrue(onboardingApp.navigationBars["首次设置"].waitForExistence(timeout: 6))
         saveScreenshot(onboardingApp, named: "01-onboarding")
 
@@ -397,12 +416,12 @@ extension SitekeeperUITests {
         saveScreenshot(onboardingApp, named: "02-project-composer")
         onboardingApp.terminate()
 
-        let importApp = launchApp(resetState: true, enableBackupPreview: true)
+        let importApp = launchApp(resetState: true)
         XCTAssertTrue(waitForPrimaryModule(importApp, name: "工作台"))
         importSampleDataThroughUI(importApp)
         importApp.terminate()
 
-        let app = launchApp(resetState: false, enableBackupPreview: true)
+        let app = launchApp(resetState: false, captureStoreScreenshots: true)
         XCTAssertTrue(waitForPrimaryModule(app, name: "工作台"))
         saveScreenshot(app, named: "03-dashboard")
 
@@ -424,12 +443,17 @@ extension SitekeeperUITests {
         saveScreenshot(app, named: "07-quick-note")
 
         tapPrimaryModule(app, name: "我的")
-        let backupEntry = app.buttons["profile-data-management-link"]
-        XCTAssertTrue(backupEntry.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["profile-edit-username"].waitForExistence(timeout: 5))
         saveScreenshot(app, named: "08-profile")
 
+        // Capture the top of the profile before revealing the lazy data-management row.
+        let backupEntry = button(app, identifier: "profile-data-management-link", scrollingAttempts: 8)
+        XCTAssertTrue(backupEntry.waitForExistence(timeout: 5))
+        XCTAssertTrue(backupEntry.isHittable)
         backupEntry.tap()
         XCTAssertTrue(app.navigationBars["数据安全中心"].waitForExistence(timeout: 5))
+        assertBackupReadyForStoreScreenshot(app)
         saveScreenshot(app, named: "09-backup")
     }
 

@@ -5,6 +5,38 @@ import Testing
 @testable import sitekeeper
 
 struct SQLiteContactTests {
+    @Test func finalBatchOwnsLinksAndProjectSearchIncludesSharedContacts() async throws {
+        let fixture = try RepositoryTestFixture()
+        defer { fixture.cleanup() }
+        let candidate = try await fixture.candidate()
+        let repo = try SQLiteBusinessRepository(candidateDirectory: candidate.directory)
+        let other = fixture.snapshot.projects[1].id
+        let contacts = try await repo.fullTextSearch(keyword: "共享往来", projectID: other, collections: [.projectContacts])
+        #expect(contacts.count == 1)
+        #expect(try await repo.fullTextSearch(keyword: "共享往来", collections: []).isEmpty)
+        var contact = fixture.snapshot.projectContacts[0]
+        let previous = contact
+        contact.relatedProjectIds = []
+        var log = fixture.snapshot.dailyLogs[0]
+        log.id = UUID()
+        _ = try await repo.apply([.putContact(previous), .putContact(contact), .putDailyLog(log),
+                                  .removeDailyLog(log.id)], expectedRevision: 0)
+        #expect(try await repo.record(.dailyLogs, id: log.id) == nil)
+        #expect(try await repo.fullTextSearch(keyword: "共享往来", projectID: other, collections: [.projectContacts]).isEmpty)
+        try await repo.close()
+    }
+
+    @Test func reviewHistoryRequiresUniqueChildIdentifiers() throws {
+        func validate(_ entries: [[String: String]]) throws {
+            let row: [String: Any] = ["id": UUID().uuidString, "review": ["history": entries]]
+            try CandidateFiles.requireStableIDs(in: JSONSerialization.data(withJSONObject: ["siteTodos": [row]]))
+        }
+        let id = UUID().uuidString
+        try validate([["id": id]])
+        #expect(throws: RepositoryError.self) { try validate([[:]]) }
+        #expect(throws: RepositoryError.self) { try validate([["id": id], ["id": id.lowercased()]]) }
+    }
+
     @Test func metadataOnlyPagesAndTargetOnlyWriteSurviveRestart() async throws {
         let fixture = try RepositoryTestFixture()
         defer { fixture.cleanup() }

@@ -24,9 +24,55 @@ extension ProjectDetailFinanceDocumentActions {
     }
 
     @MainActor
-    static func saveDocumentEdit(_ updated: ProjectDocument, store: DataStore) {
-        guard let index = store.projectDocuments.firstIndex(where: { $0.id == updated.id }) else { return }
+    @discardableResult
+    static func saveDocumentEdit(_ updated: ProjectDocument, store: DataStore) -> Bool {
+        guard let index = store.projectDocuments.firstIndex(where: { $0.id == updated.id }) else { return false }
         let previous = store.projectDocuments[index]
+        guard updated.projectId == previous.projectId else { return false }
+        if let financialID = updated.linkedFinancialRecordId {
+            guard store.projectFinancialRecords.contains(where: { $0.id == financialID && $0.projectId == updated.projectId }) else { return false }
+        }
+        guard updated.replacedByDocumentId == previous.replacedByDocumentId else { return false }
+        guard hasValidVersionLinks(updated, store: store) else { return false }
+        guard let normalized = normalizedVersion(updated, previous: previous, store: store) else { return false }
+        store.updateProjectDocument(normalized)
+        reconcileDocumentVersionLinks(
+            document: normalized,
+            previousReplacesDocumentId: previous.replacesDocumentId,
+            store: store
+        )
+        relinkDocument(documentId: normalized.id, to: normalized.linkedFinancialRecordId, store: store)
+        store.scheduleSave()
+        return true
+    }
+
+    @MainActor
+    private static func hasValidVersionLinks(_ updated: ProjectDocument, store: DataStore) -> Bool {
+        if let parentID = updated.replacesDocumentId {
+            guard let parent = store.projectDocuments.first(where: { $0.id == parentID }),
+                  parent.replacedByDocumentId == nil || parent.replacedByDocumentId == updated.id,
+                  !store.projectDocuments.contains(where: { $0.id != updated.id && $0.replacesDocumentId == parentID }) else { return false }
+        }
+        var visited: Set<UUID> = [updated.id]
+        var cursor = updated.replacesDocumentId
+        while let id = cursor {
+            guard visited.insert(id).inserted,
+                  let parent = store.projectDocuments.first(where: { $0.id == id }),
+                  parent.projectId == updated.projectId else { return false }
+            cursor = parent.replacesDocumentId
+        }
+        if let successor = updated.replacedByDocumentId {
+            guard !visited.contains(successor), store.projectDocuments.contains(where: {
+                $0.id == successor && $0.projectId == updated.projectId && $0.replacesDocumentId == updated.id
+            }) else { return false }
+        }
+        return true
+    }
+
+    @MainActor
+    private static func normalizedVersion(
+        _ updated: ProjectDocument, previous: ProjectDocument, store: DataStore
+    ) -> ProjectDocument? {
         var normalized = updated
         normalized.versionNumber = max(1, normalized.versionNumber)
         if normalized.replacesDocumentId == normalized.id {
@@ -46,18 +92,11 @@ extension ProjectDetailFinanceDocumentActions {
                 } else if previousVersion.nextEditableVersionNumber == nil {
                     guard previous.replacesDocumentId == previousVersion.id,
                           previous.normalizedVersionNumber > previousVersion.normalizedVersionNumber,
-                          normalized.versionNumber == previous.versionNumber else { return }
+                          normalized.versionNumber == previous.versionNumber else { return nil }
                 }
             }
         }
-        store.updateProjectDocument(normalized)
-        reconcileDocumentVersionLinks(
-            document: normalized,
-            previousReplacesDocumentId: previous.replacesDocumentId,
-            store: store
-        )
-        relinkDocument(documentId: normalized.id, to: normalized.linkedFinancialRecordId, store: store)
-        store.scheduleSave()
+        return normalized
     }
 
     @MainActor
@@ -71,6 +110,9 @@ extension ProjectDetailFinanceDocumentActions {
         store: DataStore,
         fileType: String = "pdf"
     ) -> ProjectDocument {
+        let linkedID = target.linkedFinancialRecordId.flatMap { id in
+            store.projectFinancialRecords.contains(where: { $0.id == id && $0.projectId == projectId }) ? id : nil
+        }
         let document = ProjectDocument(
             projectId: projectId,
             title: target.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? target.category.displayName : target.title,
@@ -79,7 +121,7 @@ extension ProjectDetailFinanceDocumentActions {
             fileType: fileType,
             pageCount: pageCount,
             amount: target.amount,
-            linkedFinancialRecordId: target.linkedFinancialRecordId,
+            linkedFinancialRecordId: linkedID,
             linkedConstructionMethodIDs: target.linkedConstructionMethodIDs,
             submissionStatus: target.submissionStatus,
             responsiblePerson: target.responsiblePerson,
@@ -90,7 +132,7 @@ extension ProjectDetailFinanceDocumentActions {
             note: target.note
         )
         store.appendProjectDocument(document)
-        if let recordId = target.linkedFinancialRecordId {
+        if let recordId = linkedID {
             _ = store.mutateProjectFinancialRecord(id: recordId) { record in
                 if !record.linkedDocumentIds.contains(document.id) {
                     record.linkedDocumentIds.append(document.id)
@@ -103,6 +145,10 @@ extension ProjectDetailFinanceDocumentActions {
 
     @MainActor
     static func relinkDocument(documentId: UUID, to recordId: UUID?, store: DataStore) {
+        guard let document = store.projectDocuments.first(where: { $0.id == documentId }) else { return }
+        if let recordId {
+            guard store.projectFinancialRecords.contains(where: { $0.id == recordId && $0.projectId == document.projectId }) else { return }
+        }
         var financialRecords = store.projectFinancialRecords
         for index in financialRecords.indices {
             financialRecords[index].linkedDocumentIds.removeAll { $0 == documentId }

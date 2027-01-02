@@ -6,6 +6,18 @@ enum ReportBuilderPDFSections {
         options: ExportContentOptions,
         lines: inout [String]
     ) {
+        appendCostSections(snapshot: snapshot, options: options, lines: &lines)
+        appendActivitySections(snapshot: snapshot, options: options, lines: &lines)
+        appendFinanceSections(snapshot: snapshot, options: options, lines: &lines)
+        appendProjectRegister(snapshot: snapshot, options: options, lines: &lines)
+        appendSupportingSections(snapshot: snapshot, options: options, lines: &lines)
+    }
+
+    private static func appendCostSections(
+        snapshot: BackupSnapshot,
+        options: ExportContentOptions,
+        lines: inout [String]
+    ) {
         let currencyDisplayMode = options.currencyDisplayMode
         if options.includeMaterials {
             lines.append(AppLocalization.string("材料清单"))
@@ -13,16 +25,20 @@ enum ReportBuilderPDFSections {
                 String(format: AppLocalization.string("report_pdf_material_line_format"),
                        $0.name, String(describing: $0.quantity), $0.unit,
                        ReportBuilder.money($0.unitPrice, currencyDisplayMode: currencyDisplayMode),
-                       ReportBuilder.money(ReportBuilder.materialLineTotal($0), currencyDisplayMode: currencyDisplayMode))
+                       ReportBuilder.costDisplay(ReportBuilder.materialExportAmount($0), currencyDisplayMode: currencyDisplayMode))
             }
             lines.append("")
         }
         if options.includeQuotes {
-            let total = snapshot.quoteItems.reduce(MoneyValue.zero) { $0 + ReportBuilder.quoteGrandTotal($1) }
+            func quoteValue(_ amount: MoneyValue?) -> String {
+                amount.map { ReportBuilder.money($0, currencyDisplayMode: currencyDisplayMode) }
+                    ?? AppLocalization.string("金额待核对")
+            }
+            let total = QuotationReferenceSummary(items: snapshot.quoteItems).amounts?.total
             lines.append(String(format: AppLocalization.string("report_pdf_section_total_format"),
-                                AppLocalization.string("报价明细"), ReportBuilder.money(total, currencyDisplayMode: currencyDisplayMode)))
+                                AppLocalization.string("报价明细"), quoteValue(total)))
             lines += snapshot.quoteItems.map {
-                "- \($0.name)  \($0.quantity)\($0.unit)  \(ReportBuilder.money(ReportBuilder.quoteGrandTotal($0), currencyDisplayMode: currencyDisplayMode))"
+                "- \($0.name)  \($0.quantity)\($0.unit)  \(quoteValue(ProjectBusinessQuoteMetrics.strictAmount($0)))"
             }
             lines.append("")
         }
@@ -32,10 +48,17 @@ enum ReportBuilderPDFSections {
                 String(format: AppLocalization.string("report_pdf_labor_line_format"),
                        String(describing: $0.date), String(describing: $0.workers), String(describing: $0.hours), $0.workloadUnit.displayName,
                        ReportBuilder.money($0.unitRate, currencyDisplayMode: currencyDisplayMode), $0.workloadUnit.displayName,
-                       ReportBuilder.money(ReportBuilder.laborLineTotal($0), currencyDisplayMode: currencyDisplayMode), $0.note)
+                       ReportBuilder.costDisplay(ReportBuilder.laborExportAmount($0), currencyDisplayMode: currencyDisplayMode), $0.note)
             }
             lines.append("")
         }
+    }
+
+    private static func appendActivitySections(
+        snapshot: BackupSnapshot,
+        options: ExportContentOptions,
+        lines: inout [String]
+    ) {
         if options.includeDailyLogs {
             lines.append(AppLocalization.string("施工日志"))
             lines += snapshot.dailyLogs.map { "- \($0.date) \($0.weather) \($0.workers)  \($0.content)" }
@@ -51,9 +74,17 @@ enum ReportBuilderPDFSections {
         if options.includeProgress {
             lines.append(AppLocalization.string("进度任务"))
             lines += snapshot.progressTasks.map {
-                "- \($0.title)  \(Int($0.clampedCompletion * 100))%  \($0.startDate)-\($0.dueDate)"
+                "- \($0.title)  \($0.completionPercent)%  \($0.startDate)-\($0.dueDate)"
             }
         }
+    }
+
+    private static func appendFinanceSections(
+        snapshot: BackupSnapshot,
+        options: ExportContentOptions,
+        lines: inout [String]
+    ) {
+        let currencyDisplayMode = options.currencyDisplayMode
         if options.includeProjectFinance {
             lines.append("")
             lines.append(AppLocalization.string("项目财务流水"))
@@ -89,6 +120,13 @@ enum ReportBuilderPDFSections {
                               ReportBuilder.money($0.amount, currencyDisplayMode: currencyDisplayMode), register)
             }
         }
+    }
+
+    private static func appendProjectRegister(
+        snapshot: BackupSnapshot,
+        options: ExportContentOptions,
+        lines: inout [String]
+    ) {
         if options.includeProjectContacts && !snapshot.projectContacts.isEmpty {
             lines.append("")
             lines.append(AppLocalization.string("项目联系人"))
@@ -120,6 +158,13 @@ enum ReportBuilderPDFSections {
                 return "- \(drawing.name) \(drawing.fileType) v\(drawing.version) [\(drawing.issueStatus.displayName)]  \(register)"
             }
         }
+    }
+
+    private static func appendSupportingSections(
+        snapshot: BackupSnapshot,
+        options: ExportContentOptions,
+        lines: inout [String]
+    ) {
         if options.includeWarehouseMovements && !snapshot.projectWarehouseMovements.isEmpty {
             lines.append("")
             lines.append(AppLocalization.string("仓库流水"))

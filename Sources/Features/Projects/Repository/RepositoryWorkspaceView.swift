@@ -23,7 +23,6 @@ struct RepositoryProjectPageView: View {
     @State private var searchText = ""
     @State private var order = RepositoryOrder.newestFirst
     @State private var showCreate = false
-    @Environment(\.scenePhase) private var scenePhase
 
     init(session: RepositoryWorkspaceSession) {
         self.session = session
@@ -76,11 +75,9 @@ struct RepositoryProjectPageView: View {
                 .accessibilityIdentifier("repository-project-create")
         }
         .sheet(isPresented: $showCreate) { RepositoryProjectEditorView(session: session, id: nil) }
-        .task(id: query) { await page.reset(to: query) }
-        .onChange(of: session.changeID) { _, _ in Task { await page.reset(to: query) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await page.reset(to: query) } } }
-        .refreshable { await page.reset(to: query) }
-        .onDisappear { page.cancel() }
+        .repositoryPageRefresh(query: query, changeID: session.changeID, cancel: page.cancel) {
+            await page.reset(to: $0)
+        }
     }
 }
 
@@ -93,8 +90,7 @@ struct RepositoryDailyLogPageView: View {
     @State private var searchText = ""
     @State private var order = RepositoryOrder.newestFirst
     @State private var showProject = false
-    @State private var editor: RepositoryLogDestination?
-    @Environment(\.scenePhase) private var scenePhase
+    @State private var editor: RepositoryEditorDestination?
 
     init(session: RepositoryWorkspaceSession, projectID: UUID) {
         self.session = session
@@ -141,7 +137,7 @@ struct RepositoryDailyLogPageView: View {
             }
             Section {
                 ForEach(page.items, id: \.id) { item in
-                    Button { editor = RepositoryLogDestination(recordID: item.id) } label: { RepositorySummaryRow(item: item) }
+                    Button { editor = RepositoryEditorDestination(recordID: item.id) } label: { RepositorySummaryRow(item: item) }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("repository-log-\(item.id)")
                 }
@@ -153,16 +149,14 @@ struct RepositoryDailyLogPageView: View {
         .safeAreaInset(edge: .bottom) { RepositoryPageNavigation(page: page) }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索日志文字"))
         .toolbar {
-            Button(AppLocalization.string("新建日志")) { editor = RepositoryLogDestination(recordID: nil) }
+            Button(AppLocalization.string("新建日志")) { editor = RepositoryEditorDestination(recordID: nil) }
                 .accessibilityIdentifier("repository-log-create")
         }
         .sheet(isPresented: $showProject) { RepositoryProjectEditorView(session: session, id: projectID) }
         .sheet(item: $editor) { destination in RepositoryDailyLogEditorView(session: session, projectID: projectID, id: destination.recordID) }
-        .task(id: query) { await page.reset(to: query) }
-        .onChange(of: session.changeID) { _, _ in Task { await page.reset(to: query) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await page.reset(to: query) } } }
-        .refreshable { await page.reset(to: query) }
-        .onDisappear { page.cancel() }
+        .repositoryPageRefresh(query: query, changeID: session.changeID, cancel: page.cancel) {
+            await page.reset(to: $0)
+        }
     }
     private func refreshProjectName() async {
         do {
@@ -174,9 +168,4 @@ struct RepositoryDailyLogPageView: View {
             if !Task.isCancelled { projectError = RepositoryUserMessage.describe(error) }
         }
     }
-}
-
-private struct RepositoryLogDestination: Identifiable {
-    let id = UUID()
-    let recordID: UUID?
 }

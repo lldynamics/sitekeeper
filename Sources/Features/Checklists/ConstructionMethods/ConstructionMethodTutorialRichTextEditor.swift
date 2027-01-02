@@ -14,10 +14,7 @@ struct ConstructionMethodTutorialRichTextEditor: View {
     }
 
     private var renderedPreview: AttributedString {
-        if let markdown = try? AttributedString(markdown: normalizedText) {
-            return markdown
-        }
-        return AttributedString(normalizedText)
+        ConstructionMethodLinks.rendered(normalizedText)
     }
 
     var body: some View {

@@ -4,8 +4,8 @@ import UIKit
 extension View {
     // iOS 27's .keyboard toolbar builds an infinite fixed frame in InputAccessoryBar.
     // Keep the same controls in the page's keyboard-adjusted safe area instead.
-    func appKeyboardToolbar<Bar: View>(@ViewBuilder content: () -> Bar) -> some View {
-        modifier(AppKeyboardToolbarModifier(bar: content()))
+    func appKeyboardToolbar<Bar: View>(hasFocusedField: Bool = false, @ViewBuilder content: () -> Bar) -> some View {
+        modifier(AppKeyboardToolbarModifier(hasFocusedField: hasFocusedField, bar: content()))
     }
 }
 
@@ -27,66 +27,74 @@ extension EnvironmentValues {
 
 private struct AppKeyboardToolbarModifier<Bar: View>: ViewModifier {
     @Environment(\.keyboardToolbarCancelAction) private var cancelAction
+    let hasFocusedField: Bool
     let bar: Bar
     @State private var isPresented = false
     @State private var isActive = false
-    @State private var isFloatingKeyboard = false
-    @State private var placeBarAtTop = false
-    @State private var placeCancelAtTrailing = false
-    @State private var barLeadingAvoidance: CGFloat = 0
-    @State private var barTrailingAvoidance: CGFloat = 0
+    @State private var placement = KeyboardToolbarScopeView.Placement()
+
+    // The keyboard guide can temporarily collapse during a focus handoff.
+    private var showsCancel: Bool {
+        placement.isFloating || (hasFocusedField && UIDevice.current.userInterfaceIdiom == .pad)
+    }
 
     func body(content: Content) -> some View {
-        content
-            .background {
-                KeyboardToolbarScopeReader(isActive: isActive, onVisibilityChange: { visible in
-                    if isPresented != visible { isPresented = visible }
-                }, onPlacementChange: { floating, top, trailing, leadingInset, trailingInset in
-                    if isFloatingKeyboard != floating { isFloatingKeyboard = floating }
-                    if placeBarAtTop != top { placeBarAtTop = top }
-                    if placeCancelAtTrailing != trailing { placeCancelAtTrailing = trailing }
-                    if barLeadingAvoidance != leadingInset { barLeadingAvoidance = leadingInset }
-                    if barTrailingAvoidance != trailingInset { barTrailingAvoidance = trailingInset }
-                })
-            }
-            .safeAreaInset(edge: placeBarAtTop ? .top : .bottom, spacing: 0) {
-                if isPresented {
-                    HStack {
-                        if isFloatingKeyboard, !placeCancelAtTrailing, let cancelAction {
-                            Button(cancelAction.title, action: cancelAction.perform)
-                                .accessibilityIdentifier("keyboard-cancel")
-                        }
-                        bar
-                        if isFloatingKeyboard, placeCancelAtTrailing, let cancelAction {
-                            Button(cancelAction.title, action: cancelAction.perform)
-                                .accessibilityIdentifier("keyboard-cancel")
-                        }
-                    }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.leading, barLeadingAvoidance)
-                        .padding(.trailing, barTrailingAvoidance)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 4)
-                        .background(.bar)
+        VStack(spacing: 0) {
+            if placement.atTop { controls }
+            content
+                .background {
+                    KeyboardToolbarScopeReader(isActive: isActive, onVisibilityChange: { visible in
+                        if isPresented != visible { isPresented = visible }
+                    }, onPlacementChange: { next in
+                        if placement != next { placement = next }
+                    })
+                }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !placement.atTop { controls }
+        }
+        // When the keyboard overlaps the navigation bar, ignoring its safe
+        // area can expand the Form beyond the sheet. Keep the controls inside.
+        .frame(maxHeight: placement.heightLimit)
+        .frame(minHeight: placement.heightLimit == nil ? nil : 0,
+               maxHeight: placement.heightLimit == nil ? nil : .infinity, alignment: .top)
+        .ignoresSafeArea(.keyboard, edges: placement.isFloating ? .bottom : [])
+        .onAppear { isActive = true }
+        .onDisappear {
+            isActive = false
+            isPresented = false
+            placement = KeyboardToolbarScopeView.Placement()
+        }
+    }
+
+    @ViewBuilder
+    private var controls: some View {
+        if isPresented || (hasFocusedField && isActive) {
+            HStack {
+                if showsCancel, !placement.cancelAtTrailing, let cancelAction {
+                    Button(cancelAction.title, action: cancelAction.perform)
+                        .accessibilityIdentifier("keyboard-cancel")
+                }
+                bar
+                if showsCancel, placement.cancelAtTrailing, let cancelAction {
+                    Button(cancelAction.title, action: cancelAction.perform)
+                        .accessibilityIdentifier("keyboard-cancel")
                 }
             }
-            .onAppear { isActive = true }
-            .onDisappear {
-                isActive = false
-                isPresented = false
-                isFloatingKeyboard = false
-                placeBarAtTop = false
-                placeCancelAtTrailing = false
-                barLeadingAvoidance = 0
-                barTrailingAvoidance = 0
-            }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.leading, placement.leadingInset)
+                .padding(.trailing, placement.trailingInset)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .background(.bar)
+        }
     }
 }
 
 private struct KeyboardToolbarScopeReader: UIViewRepresentable {
     let isActive: Bool
     let onVisibilityChange: (Bool) -> Void
-    let onPlacementChange: (Bool, Bool, Bool, CGFloat, CGFloat) -> Void
+    let onPlacementChange: (KeyboardToolbarScopeView.Placement) -> Void
 
     func makeUIView(context: Context) -> KeyboardToolbarScopeView {
         let view = KeyboardToolbarScopeView()
@@ -115,12 +123,21 @@ private struct KeyboardToolbarScopeReader: UIViewRepresentable {
 @MainActor
 final class KeyboardToolbarScopeView: UIView {
     var onVisibilityChange: ((Bool) -> Void)?
-    var onPlacementChange: ((Bool, Bool, Bool, CGFloat, CGFloat) -> Void)?
+    var onPlacementChange: ((Placement) -> Void)?
+
+    struct Placement: Equatable {
+        var isFloating = false
+        var atTop = false
+        var cancelAtTrailing = false
+        var leadingInset: CGFloat = 0
+        var trailingInset: CGFloat = 0
+        var heightLimit: CGFloat?
+    }
+
     var isScopeActive = true
     private var observers: [NSObjectProtocol] = []
     private var updateScheduled = false
     private var lastPageSize = CGSize.zero
-    private var keyboardEndFrame: CGRect?
     private var keyboardTracker: KeyboardFrameTrackingView?
     private var lastFloatingFrame: CGRect?
     private weak var lastFocusedResponder: UIView?
@@ -138,29 +155,21 @@ final class KeyboardToolbarScopeView: UIView {
         stopObserving()
         if let window {
             if window.traitCollection.userInterfaceIdiom == .pad {
-                let tracker = KeyboardFrameTrackingView(frame: window.bounds)
-                tracker.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                tracker.onLayoutChange = { [weak self] in self?.scheduleVisibilityUpdate() }
-                window.addSubview(tracker)
-                keyboardTracker = tracker
+                installKeyboardTracker(in: window)
             }
             let names: [Notification.Name] = [
                 UITextField.textDidBeginEditingNotification, UITextField.textDidEndEditingNotification,
                 UITextView.textDidBeginEditingNotification, UITextView.textDidEndEditingNotification,
                 UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification,
-                UIResponder.keyboardDidHideNotification, UIWindow.didBecomeKeyNotification,
-                UIWindow.didResignKeyNotification
+                UIResponder.keyboardDidHideNotification, UIResponder.keyboardDidShowNotification,
+                UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification
             ]
             observers = names.map { name in
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                     let keyboardFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
                     Task { @MainActor [weak self] in
                         guard let self else { return }
-                        if name == UIResponder.keyboardDidHideNotification {
-                            self.keyboardEndFrame = nil
-                        } else if let keyboardFrame {
-                            self.keyboardEndFrame = keyboardFrame
-                        }
+                        if let keyboardFrame { self.refreshKeyboardTracker(for: keyboardFrame) }
                         self.scheduleVisibilityUpdate()
                     }
                 }
@@ -202,41 +211,62 @@ final class KeyboardToolbarScopeView: UIView {
             let keyboardMoved = self.lastFloatingFrame != floatingFrame
             self.lastFloatingFrame = floatingFrame
             let placement = self.keyboardPlacement(floatingFrame: floatingFrame)
-            self.onPlacementChange?(placement.isFloating, placement.atTop, placement.cancelAtTrailing,
-                                    placement.leadingInset, placement.trailingInset)
+            self.onPlacementChange?(placement)
             if resized || keyboardMoved || (focusChanged && floatingFrame != nil) {
                 self.keepFocusedInputVisible(floatingFrame: floatingFrame)
             }
         }
     }
 
-    private func floatingKeyboardFrame(in window: UIWindow) -> CGRect? {
-        guard window.traitCollection.userInterfaceIdiom == .pad else { return nil }
-        let frame: CGRect
-        if let keyboardTracker {
-            let guideFrame = keyboardTracker.convert(keyboardTracker.keyboardLayoutGuide.layoutFrame, to: window)
-            // The guide returns the bottom safe area when the keyboard is hidden
-            // or lies outside this window. Never revive a stale notification then.
-            guard Self.hasUsableBounds(guideFrame),
-                  guideFrame.height > window.safeAreaInsets.bottom + 1 else { return nil }
-            frame = guideFrame
-        } else if let screen = window.windowScene?.screen, let keyboardEndFrame {
-            frame = window.convert(keyboardEndFrame, from: screen.coordinateSpace)
-        } else {
-            return nil
+    private func installKeyboardTracker(in window: UIWindow) {
+        keyboardTracker?.removeFromSuperview()
+        let tracker = KeyboardFrameTrackingView(frame: window.bounds)
+        tracker.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        tracker.onLayoutChange = { [weak self] in self?.scheduleVisibilityUpdate() }
+        window.addSubview(tracker)
+        keyboardTracker = tracker
+    }
+
+    private func refreshKeyboardTracker(for screenFrame: CGRect) {
+        guard isScopeActive, let window, window.isKeyWindow, let screen = window.windowScene?.screen,
+              let tracker = keyboardTracker else { return }
+        let reported = window.convert(screenFrame, from: screen.coordinateSpace)
+        let guide = tracker.convert(tracker.keyboardLayoutGuide.layoutFrame, to: window)
+        if Self.needsKeyboardTrackerRefresh(reported: reported, guide: guide,
+                                            window: window.bounds, safeBottom: window.safeAreaInsets.bottom) {
+            installKeyboardTracker(in: window)
         }
+    }
+
+    // Undocking can leave the old guide at the bottom safe area. Reattach
+    // once the floating keyboard appears. Its live guide also follows drags.
+    static func needsKeyboardTrackerRefresh(reported: CGRect, guide: CGRect, window: CGRect, safeBottom: CGFloat) -> Bool {
+        isFloatingKeyboard(reported, in: window) && guide.height <= safeBottom + 1
+    }
+
+    private func floatingKeyboardFrame(in window: UIWindow) -> CGRect? {
+        guard let keyboardTracker else { return nil }
+        let frame = keyboardTracker.convert(keyboardTracker.keyboardLayoutGuide.layoutFrame, to: window)
+        guard frame.height > window.safeAreaInsets.bottom + 1 else { return nil }
         return Self.isFloatingKeyboard(frame, in: window.bounds) ? frame : nil
     }
 
-    private func keyboardPlacement(floatingFrame: CGRect?) -> (isFloating: Bool, atTop: Bool, cancelAtTrailing: Bool, leadingInset: CGFloat, trailingInset: CGFloat) {
+    private func keyboardPlacement(floatingFrame: CGRect?) -> Placement {
         guard let window, let frame = floatingFrame,
-              let owner = Self.viewController(containing: self) else { return (false, false, false, 0, 0) }
+              let owner = Self.viewController(containing: self) else { return Placement() }
         let ownerFrame = owner.view.convert(owner.view.bounds, to: window)
         let page = Self.hasUsableBounds(bounds) ? convert(bounds, to: window) : ownerFrame
-        guard Self.hasUsableBounds(page), Self.hasUsableBounds(ownerFrame) else { return (true, true, false, 0, 0) }
-        let insets = Self.horizontalToolbarAvoidance(keyboard: frame, page: page, owner: ownerFrame)
-        return (true, Self.shouldPlaceBarAtTop(keyboard: frame, page: page, owner: ownerFrame),
-                Self.cancelShouldBeTrailing(keyboard: frame, page: page), insets.leading, insets.trailing)
+        let safe = owner.view.convert(owner.view.safeAreaLayoutGuide.layoutFrame, to: window)
+        return Self.floatingPlacement(keyboard: frame, page: page, owner: ownerFrame, safe: safe)
+    }
+
+    static func floatingPlacement(keyboard: CGRect, page: CGRect, owner: CGRect, safe: CGRect) -> Placement {
+        guard hasUsableBounds(page), hasUsableBounds(owner) else { return Placement(isFloating: true, atTop: true) }
+        let insets = horizontalToolbarAvoidance(keyboard: keyboard, page: page, owner: owner)
+        let top = shouldPlaceBarAtTop(keyboard: keyboard, page: page, owner: owner)
+        return Placement(isFloating: true, atTop: top, cancelAtTrailing: cancelShouldBeTrailing(keyboard: keyboard, page: page),
+                         leadingInset: insets.leading, trailingInset: insets.trailing,
+                         heightLimit: !top && hasUsableBounds(safe) ? safe.height : nil)
     }
 
     static func cancelShouldBeTrailing(keyboard: CGRect, page: CGRect) -> Bool {

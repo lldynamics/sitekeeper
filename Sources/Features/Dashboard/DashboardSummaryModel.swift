@@ -5,7 +5,13 @@ import Foundation
 struct DashboardSummaryRevision: Equatable {
     let projectSource: ObjectIdentifier
     let financeSource: ObjectIdentifier
-    let projectVersions: [UInt64]
+    let projects: UInt64
+    let logs: UInt64
+    let todos: UInt64
+    let progress: UInt64
+    let financialRecords: UInt64
+    let documents: UInt64
+    let warehouse: UInt64
     let financeVersions: [UInt64]
     let dayContext: ProjectDayContext
     let priceSpikeThreshold: Double
@@ -16,10 +22,13 @@ struct DashboardSummaryRevision: Equatable {
         projectSource = ObjectIdentifier(projectStore)
         financeSource = ObjectIdentifier(financeStore)
         let project = projectStore.dashboardCollectionVersions
-        projectVersions = [
-            "projects", "dailyLogs", "siteTodos", "progressTasks",
-            "projectFinancialRecords", "projectDocuments", "projectWarehouseMovements"
-        ].map { project[$0, default: 0] }
+        projects = project["projects", default: 0]
+        logs = project["dailyLogs", default: 0]
+        todos = project["siteTodos", default: 0]
+        progress = project["progressTasks", default: 0]
+        financialRecords = project["projectFinancialRecords", default: 0]
+        documents = project["projectDocuments", default: 0]
+        warehouse = project["projectWarehouseMovements", default: 0]
         let finance = financeStore.dashboardCollectionVersions
         financeVersions = ["materialItems", "quoteItems", "laborRecords"].map { finance[$0, default: 0] }
         dayContext = projectStore.dayContext
@@ -102,12 +111,52 @@ enum DashboardOverdueItem: Identifiable {
     }
 
     static func sorted(todos: [SiteTodo], tasks: [ProgressTask], timeZone: TimeZone) -> [Self] {
-        (todos.map(Self.todo) + tasks.map(Self.task)).sorted { lhs, rhs in
-            let leftDate = lhs.dueDate.date(in: timeZone) ?? .distantFuture
-            let rightDate = rhs.dueDate.date(in: timeZone) ?? .distantFuture
-            if leftDate != rightDate { return leftDate < rightDate }
-            return lhs.id < rhs.id
+        let items = todos.map(Self.todo) + tasks.map(Self.task)
+        guard items.count > 1 else { return items }
+        // Civil-day conversion and UUID formatting are expensive in a sort comparator.
+        // Sort small keys only, keeping one copy of each full task or todo.
+        var days: [CalendarDay: Date] = [:]
+        let keys = items.indices.map { index in
+            let value = items[index].dueDate
+            let date: Date
+            if value.isDay, let day = value.calendarDay(in: timeZone) {
+                if let cached = days[day] {
+                    date = cached
+                } else {
+                    date = day.date(in: timeZone) ?? .distantFuture
+                    if days.count < 512 { days[day] = date }
+                }
+            } else {
+                date = value.date(in: timeZone) ?? .distantFuture
+            }
+            return (index: index, date: date, id: items[index].id)
         }
+        return keys.sorted {
+            $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date
+        }.map { items[$0.index] }
+    }
+}
+
+struct DashboardTodayMetrics {
+    var contractUnpaid: MoneyValue? = .zero
+    var expense: MoneyValue? = .zero
+    var laborCount = 0
+    var laborReviewCount = 0
+}
+
+struct DashboardBusinessSnapshot {
+    let summary: ProjectBusinessSummary
+    let today: DashboardTodayMetrics
+    let todayByProject: [UUID: DashboardTodayMetrics]
+}
+
+struct DashboardPriorityTodos {
+    var count = 0
+    var first: SiteTodo?
+
+    mutating func append(_ todo: SiteTodo) {
+        if first == nil { first = todo }
+        count += 1
     }
 }
 
@@ -118,11 +167,14 @@ struct DashboardSummaryModel {
     let todayLogs: [DailyLog]
     let openTodos: [SiteTodo]
     let todayTodos: [SiteTodo]
+    let todayTodoCountsByProject: [UUID: Int]
+    let prioritiesByProject: [UUID: DashboardPriorityTodos]
     let overdueTasks: [ProgressTask]
     let overdueTodos: [SiteTodo]
     let overdueItems: [DashboardOverdueItem]
     let activeFinancialRecords: [ProjectFinancialRecord]
-    let businessSummary: ProjectBusinessSummary
+    let business: DashboardBusinessSnapshot
+    var businessSummary: ProjectBusinessSummary { business.summary }
     let warehouseMovements: [ProjectWarehouseMovement]
     let warehouseStockLines: [WarehouseStockLine]
     let warehouseTodayMovementCount: Int
@@ -134,6 +186,29 @@ struct DashboardSummaryModel {
     let materialPriceSpikeCount: Int
 }
 
+/// Sections only share results while both stores, the project scope and the business day match.
+struct DashboardSummaryReuse {
+    let source: DashboardSummaryModel
+    let logs: Bool
+    let work: Bool
+    let warehouse: Bool
+    let records: Bool
+    let business: Bool
+
+    init?(source: DashboardSummaryModel?, previous: DashboardSummaryRevision?, current: DashboardSummaryRevision) {
+        guard let source, let previous,
+              previous.projectSource == current.projectSource, previous.financeSource == current.financeSource,
+              previous.projects == current.projects, previous.dayContext == current.dayContext else { return nil }
+        self.source = source
+        logs = previous.logs == current.logs
+        work = previous.todos == current.todos && previous.progress == current.progress
+        warehouse = previous.warehouse == current.warehouse
+        let financialUnchanged = previous.financialRecords == current.financialRecords
+        records = financialUnchanged && previous.documents == current.documents
+        business = financialUnchanged && previous.financeVersions == current.financeVersions
+    }
+}
+
 /// View-owned, bounded to one revision. The synchronous main-actor refresh has no
 /// suspended work that could publish an old result after a newer revision.
 @MainActor
@@ -141,13 +216,18 @@ final class DashboardSummaryCache {
     private var revision: DashboardSummaryRevision?
     private var summary: DashboardSummaryModel?
     private(set) var buildCount = 0
+    private(set) var businessBuildCount = 0
+    private(set) var workBuildCount = 0
 
     func value(
         revision: DashboardSummaryRevision,
         input: () -> DashboardSummaryInput
     ) -> DashboardSummaryModel {
         if self.revision == revision, let summary { return summary }
-        let next = DashboardSummaryBuilder.build(input())
+        let reuse = DashboardSummaryReuse(source: summary, previous: self.revision, current: revision)
+        if reuse?.business != true { businessBuildCount += 1 }
+        if reuse?.work != true { workBuildCount += 1 }
+        let next = DashboardSummaryBuilder.build(input(), reuse: reuse)
         self.revision = revision
         summary = next
         buildCount += 1

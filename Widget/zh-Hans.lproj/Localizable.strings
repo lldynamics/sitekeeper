@@ -7,7 +7,6 @@
 "widget_project_todo_count_format" = "%d 项待办";
 "widget_updated_time_format" = "更新 %@";
 "widget_label_todo" = "待办";
-"widget_label_today_todos" = "今日待办";
 "widget_label_material_types" = "材料种类";
 "widget_label_low_stock" = "库存不足";
 "widget_label_missing_receipt" = "缺票";
@@ -25,3 +24,11 @@
 "widget_label_focus_projects" = "重点项目";
 "widget_label_risk" = "风险";
 "widget_label_projects" = "项目";
+"widget_missing_today_log_format" = "%d 个项目今日未写日志";
+"widget_action_log" = "日志";
+"widget_action_todo" = "待办";
+"widget_action_camera" = "水印";
+"widget_action_note" = "随记";
+
+"widget_updated_unknown" = "更新时间未知";
+"widget_refresh_needed" = "待刷新";

@@ -136,20 +136,26 @@ struct ProjectFileBrowserDetailPanel: View {
                         .font(.subheadline)
 
                         if item.exists {
-                            if ProjectDetailDrawingHelper.requiresExternalViewer(item.fileType) {
+                            Button {
+                                onPreview(item.url)
+                            } label: {
+                                Label(
+                                    AppLocalization.string(
+                                        item.category == .drawings && ProjectDetailDrawingHelper.requiresExternalViewer(item.fileType)
+                                            ? "project.files.action.previewCAD"
+                                            : "预览文件"
+                                    ),
+                                    systemImage: "eye"
+                                )
+                            }
+                            .buttonStyle(.appProminent())
+                            .accessibilityIdentifier("project-file-preview-\(item.id)")
+                            if item.category == .drawings && ProjectDetailDrawingHelper.requiresExternalViewer(item.fileType) {
                                 InlineNotice(
-                                    title: AppLocalization.string("图纸台账 + 外部打开"),
-                                    message: AppLocalization.string("DWG/DXF 原件不在 App 内完整预览，请通过外部专业看图软件打开；App 负责台账、版本、当前版和交付导出。"),
+                                    title: AppLocalization.string("drawing.capability.title"),
+                                    message: AppLocalization.string("drawing.capability.message"),
                                     tone: .info
                                 )
-                            } else {
-                                Button {
-                                    onPreview(item.url)
-                                } label: {
-                                    Label(AppLocalization.string("预览文件"), systemImage: "eye")
-                                }
-                                .buttonStyle(.appProminent())
-                                .accessibilityIdentifier("project-file-preview-\(item.id)")
                             }
                             ShareLink(item: item.url) {
                                 Label(

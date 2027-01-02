@@ -8,108 +8,102 @@ struct ProjectFileSearchIndexRow: Sendable {
 
 actor ProjectFileSearchIndexService {
     private static let queryCacheLimit = 64
+    private static let cachedIDLimit = 131_072
 
-    private var dataSignature: Int?
-    private var indexRows: [ProjectFileSearchIndexRow] = []
-    private var bigramIndex: [String: [Int]] = [:]
+    private let indexRows: [ProjectFileSearchIndexRow]
+    private struct Bigram: Hashable, Sendable {
+        let first: Character
+        let second: Character
+    }
+    private let bigramIndex: [Bigram: [Int]]
     private var queryCache: [String: [String]] = [:]
     private var queryCacheOrder: [String] = []
+    private var cachedIDCount = 0
 
-    static func normalizedKeyword(_ text: String) -> String {
+    init(rows: [ProjectFileSearchIndexRow]) throws {
+        indexRows = try rows.map { row in
+            try Task.checkCancellation()
+            return ProjectFileSearchIndexRow(
+                id: row.id,
+                searchableText: Self.normalizedKeyword(row.searchableText),
+                sortDate: row.sortDate
+            )
+        }.sorted { $0.sortDate > $1.sortDate }
+        bigramIndex = try Self.makeBigramIndex(rows: indexRows)
+    }
+
+    private static func normalizedKeyword(_ text: String) -> String {
         text
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
             .lowercased()
     }
 
-    func rebuild(signature: Int, rows: [ProjectFileSearchIndexRow]) {
-        guard dataSignature != signature else { return }
-
-        dataSignature = signature
-        queryCache.removeAll(keepingCapacity: true)
-        queryCacheOrder.removeAll(keepingCapacity: true)
-        indexRows = rows
-            .map { row in
-                ProjectFileSearchIndexRow(
-                    id: row.id,
-                    searchableText: Self.normalizedKeyword(row.searchableText),
-                    sortDate: row.sortDate
-                )
-            }
-            .sorted { lhs, rhs in
-                lhs.sortDate > rhs.sortDate
-            }
-        bigramIndex = Self.makeBigramIndex(rows: indexRows)
-    }
-
-    func search(keyword: String) -> [String] {
+    func search(keyword: String) throws -> [String] {
+        try Task.checkCancellation()
         let normalized = Self.normalizedKeyword(keyword)
         guard !normalized.isEmpty else { return [] }
         if let cached = queryCache[normalized] {
             return cached
         }
 
-        let ids = matchingIDs(for: normalized)
-        cache(ids: ids, for: normalized)
+        let ids = try matchingIDs(for: normalized)
+        if ids.count <= Self.cachedIDLimit {
+            while queryCacheOrder.count == Self.queryCacheLimit || cachedIDCount > Self.cachedIDLimit - ids.count {
+                let expired = queryCacheOrder.removeFirst()
+                cachedIDCount -= queryCache.removeValue(forKey: expired)?.count ?? 0
+            }
+            queryCacheOrder.append(normalized)
+            queryCache[normalized] = ids
+            cachedIDCount += ids.count
+        }
         return ids
     }
 
-    private static func bigrams(in text: String) -> Set<String> {
-        var result: Set<String> = []
-        var previous: Character?
-        for character in text {
-            if let previous {
-                result.insert(String(previous) + String(character))
-            }
-            previous = character
-        }
-        return result
-    }
-
-    private static func makeBigramIndex(rows: [ProjectFileSearchIndexRow]) -> [String: [Int]] {
-        var result: [String: [Int]] = [:]
-        result.reserveCapacity(rows.count * 2)
+    private static func makeBigramIndex(rows: [ProjectFileSearchIndexRow]) throws -> [Bigram: [Int]] {
+        var result: [Bigram: [Int]] = [:]
         for (index, row) in rows.enumerated() {
-            for bigram in bigrams(in: row.searchableText) {
-                result[bigram, default: []].append(index)
+            try Task.checkCancellation()
+            var previous: Character?
+            for character in row.searchableText {
+                if let previous {
+                    let pair = Bigram(first: previous, second: character)
+                    // Rows arrive in sorted order. A repeated pair can only duplicate the tail.
+                    appendPosting(index, to: &result[pair, default: []])
+                }
+                previous = character
             }
         }
         return result
     }
 
-    private func matchingIDs(for normalized: String) -> [String] {
-        let queryBigrams = Self.bigrams(in: normalized)
-        guard !queryBigrams.isEmpty else {
-            return indexRows.compactMap { row in
-                row.searchableText.contains(normalized) ? row.id : nil
-            }
-        }
-
-        let postingLists = queryBigrams.compactMap { bigramIndex[$0] }
-        guard postingLists.count == queryBigrams.count,
-              let shortest = postingLists.min(by: { $0.count < $1.count }) else {
-            return []
-        }
-
-        var candidates = Set(shortest)
-        for postingList in postingLists where postingList.count != shortest.count || postingList != shortest {
-            candidates.formIntersection(postingList)
-            if candidates.isEmpty { return [] }
-        }
-        return indexRows.enumerated().compactMap { index, row in
-            guard candidates.contains(index), row.searchableText.contains(normalized) else { return nil }
-            return row.id
-        }
+    private static func appendPosting(_ index: Int, to postings: inout [Int]) {
+        if postings.last != index { postings.append(index) }
     }
 
-    private func cache(ids: [String], for keyword: String) {
-        if queryCache[keyword] == nil {
-            if queryCacheOrder.count >= Self.queryCacheLimit {
-                let expired = queryCacheOrder.removeFirst()
-                queryCache.removeValue(forKey: expired)
+    private func matchingIDs(for normalized: String) throws -> [String] {
+        // Every match must contain the rarest bigram. Its posting list is already in result order.
+        var candidates: [Int]?
+        var previous: Character?
+        for character in normalized {
+            defer { previous = character }
+            guard let previous else { continue }
+            let pair = Bigram(first: previous, second: character)
+            guard let postings = bigramIndex[pair] else { return [] }
+            if postings.count < (candidates?.count ?? Int.max) {
+                candidates = postings
             }
-            queryCacheOrder.append(keyword)
         }
-        queryCache[keyword] = ids
+
+        var matches: [String] = []
+        // Single-character queries have no bigrams and use the full collection.
+        for offset in 0..<(candidates?.count ?? indexRows.count) {
+            if offset.isMultiple(of: 256) { try Task.checkCancellation() }
+            let row = indexRows[candidates?[offset] ?? offset]
+            if row.searchableText.contains(normalized) {
+                matches.append(row.id)
+            }
+        }
+        return matches
     }
 }

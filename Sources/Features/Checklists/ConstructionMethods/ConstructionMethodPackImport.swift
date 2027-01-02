@@ -39,6 +39,7 @@ struct ConstructionMethodPackImportSheet: View {
         var id: String { pack.id }
     }
 
+    @Environment(DataStore.self) var store
     @Environment(\.dismiss) var dismiss
     let existingMethods: [ConstructionMethod]
     let onImport: ([ConstructionMethod], Int, Int) -> Void
@@ -88,7 +89,7 @@ struct ConstructionMethodPackImportSheet: View {
                         Button {
                             Task { await load(allowOfflineFallback: true) }
                         } label: {
-                            Label(AppLocalization.string("失败重试"), systemImage: "arrow.trianglehead.clockwise")
+                            Label(AppLocalization.string("失败重试"), systemImage: "arrow.clockwise")
                         }
                         .disabled(isLoading)
                     }
@@ -231,7 +232,7 @@ struct ConstructionMethodPackImportSheet: View {
                     Button(AppLocalization.string("导入")) {
                         importSelected()
                     }
-                    .disabled(selectedPackIDs.isEmpty || payload == nil)
+                    .disabled(!store.canEditBusinessData || selectedPackIDs.isEmpty || payload == nil)
                 }
             }
             .task {

@@ -27,6 +27,33 @@ struct SiteTodoReview: Codable, Equatable, Sendable {
         var reviewedAt: BusinessDateValue
         var reviewer: String
         var note: String
+
+        init(
+            id: UUID = UUID(),
+            outcome: Outcome,
+            reviewedAt: BusinessDateValue,
+            reviewer: String,
+            note: String
+        ) {
+            self.id = id
+            self.outcome = outcome
+            self.reviewedAt = reviewedAt
+            self.reviewer = reviewer
+            self.note = note
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, outcome, reviewedAt, reviewer, note
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+            outcome = try container.decodeStringEnum(Outcome.self, forKey: .outcome, default: .returned)
+            reviewedAt = try container.decodeIfPresent(BusinessDateValue.self, forKey: .reviewedAt) ?? .empty
+            reviewer = try container.decodeIfPresent(String.self, forKey: .reviewer) ?? ""
+            note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
+        }
     }
 
     var status: Status = .rectifying
@@ -34,6 +61,30 @@ struct SiteTodoReview: Codable, Equatable, Sendable {
     var history: [Record] = []
     /// Persist unfinished review input with the todo and its form draft.
     var pendingNote: String? = nil
+
+    init(
+        status: Status = .rectifying,
+        reviewer: String = "",
+        history: [Record] = [],
+        pendingNote: String? = nil
+    ) {
+        self.status = status
+        self.reviewer = reviewer
+        self.history = history
+        self.pendingNote = pendingNote
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case status, reviewer, history, pendingNote
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        status = try container.decodeStringEnum(Status.self, forKey: .status, default: .rectifying)
+        reviewer = try container.decodeIfPresent(String.self, forKey: .reviewer) ?? ""
+        history = try container.decodeIfPresent([Record].self, forKey: .history) ?? []
+        pendingNote = try container.decodeIfPresent(String.self, forKey: .pendingNote)
+    }
 
     var canDisable: Bool { history.isEmpty && status != .closed }
     var hasValidClosure: Bool {

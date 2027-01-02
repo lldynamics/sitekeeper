@@ -2,16 +2,16 @@ import SwiftUI
 
 extension ProjectDetailContainer {
     func openMode(_ mode: ProjectDetailMode, prefersInlineSections: Bool, isUserInitiated: Bool = true) {
-        routeState.selectMode(mode, anchor: anchor(for: mode), prefersInlineSections: prefersInlineSections,
+        routeState.selectMode(mode, anchor: Self.anchor(for: mode), prefersInlineSections: prefersInlineSections,
                               isUserInitiated: isUserInitiated)
     }
 
     func syncSingleCanvasAnchorIfNeeded(for mode: ProjectDetailMode) {
         guard usesSingleCanvasLayoutOnPad else { return }
-        routeState.requestAnchorScroll(anchor(for: mode))
+        routeState.requestAnchorScroll(Self.anchor(for: mode))
     }
 
-    func anchor(for mode: ProjectDetailMode) -> ProjectDetailAnchor {
+    static func anchor(for mode: ProjectDetailMode) -> ProjectDetailAnchor {
         switch mode {
         case .overview:
             .overview
@@ -27,7 +27,6 @@ extension ProjectDetailContainer {
     }
 
     func usesInlineDetailLayout(for availableWidth: CGFloat) -> Bool {
-        _ = availableWidth
-        return usesSingleCanvasLayoutOnPad
+        usesSingleCanvasLayoutOnPad && availableWidth >= 600
     }
 }

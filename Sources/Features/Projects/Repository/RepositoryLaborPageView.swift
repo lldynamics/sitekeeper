@@ -8,8 +8,7 @@ struct RepositoryLaborPageView: View {
     @State private var order = RepositoryOrder.newestFirst
     @State private var settled: Bool?
     @State private var unit: LaborWorkloadUnit?
-    @State private var editor: LaborEditorDestination?
-    @Environment(\.scenePhase) private var scenePhase
+    @State private var editor: RepositoryEditorDestination?
 
     init(session: RepositoryWorkspaceSession, projectID: UUID?) {
         self.session = session
@@ -42,11 +41,11 @@ struct RepositoryLaborPageView: View {
             if let summary = page.laborSummary { RepositoryLaborSummarySection(summary: summary) }
             Section {
                 ForEach(page.items, id: \.id) { item in
-                    Button { editor = LaborEditorDestination(recordID: item.id) } label: {
+                    Button { editor = RepositoryEditorDestination(recordID: item.id) } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.title.isEmpty ? AppLocalization.string("人工记录") : item.title).font(.headline)
                             if let fields = item.labor {
-                                Text(fields.amount.map(RepositoryMoney.display) ?? AppLocalization.string("金额待核对")).monospacedDigit()
+                                Text((fields.workloadUnit == .legacyUnspecified ? nil : fields.amount).map(RepositoryMoney.displayAmount) ?? AppLocalization.string("金额待核对")).monospacedDigit()
                                 Text([fields.workType, fields.workloadUnit.displayName,
                                       AppLocalization.string(fields.isSettled ? "已结算" : "未结算")].filter { !$0.isEmpty }.joined(separator: " · "))
                                     .font(.caption).foregroundStyle(.secondary)
@@ -63,23 +62,16 @@ struct RepositoryLaborPageView: View {
         .safeAreaInset(edge: .bottom) { RepositoryPageNavigation(page: page) }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索班组、工种或备注"))
         .toolbar {
-            Button(AppLocalization.string("添加人工记录")) { editor = LaborEditorDestination(recordID: nil) }
+            Button(AppLocalization.string("添加人工记录")) { editor = RepositoryEditorDestination(recordID: nil) }
                 .accessibilityIdentifier("repository-labor-create")
         }
         .sheet(item: $editor) { destination in
             RepositoryLaborEditorView(session: session, projectID: projectID, id: destination.recordID)
         }
-        .task(id: query) { await page.reset(to: query) }
-        .onChange(of: session.changeID) { _, _ in Task { await page.reset(to: query) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await page.reset(to: query) } } }
-        .refreshable { await page.reset(to: query) }
-        .onDisappear { page.cancel() }
+        .repositoryPageRefresh(query: query, changeID: session.changeID, cancel: page.cancel) {
+            await page.reset(to: $0)
+        }
     }
-}
-
-private struct LaborEditorDestination: Identifiable {
-    let id = UUID()
-    let recordID: UUID?
 }
 
 private struct RepositoryLaborSummarySection: View {
@@ -88,12 +80,15 @@ private struct RepositoryLaborSummarySection: View {
     var body: some View {
         Section(AppLocalization.string("全部筛选结果的人工金额")) {
             LabeledContent(AppLocalization.string("记录数"), value: String(summary.count))
-            LabeledContent(AppLocalization.string("合计人工费"), value: summary.total.map(RepositoryMoney.display) ?? AppLocalization.string("金额待核对"))
+            LabeledContent(AppLocalization.string("合计人工费"), value: summary.confirmedGross.map(RepositoryMoney.displayAmount) ?? AppLocalization.string("金额待核对"))
                 .accessibilityIdentifier("repository-labor-total")
-            LabeledContent(AppLocalization.string("未结算金额"), value: summary.unsettled.map(RepositoryMoney.display) ?? AppLocalization.string("金额待核对"))
+            LabeledContent([AppLocalization.string("未结算金额"), AppLocalization.string("labor.netPayable.short")].joined(separator: " · "),
+                           value: summary.unsettledNet.map(RepositoryMoney.displayAmount) ?? AppLocalization.string("金额待核对"))
                 .accessibilityIdentifier("repository-labor-unsettled")
             if summary.unpricedCount > 0 || summary.invalidValueCount > 0 {
-                LabeledContent(AppLocalization.string("可计算部分金额"), value: summary.knownSubtotal.map(RepositoryMoney.display) ?? AppLocalization.string("金额待核对"))
+                if summary.unconfirmedUnitCount == 0 {
+                    LabeledContent(AppLocalization.string("可计算部分金额"), value: summary.knownSubtotal.map(RepositoryMoney.displayAmount) ?? AppLocalization.string("金额待核对"))
+                }
                 LabeledContent(AppLocalization.string("未填单价"), value: String(summary.unpricedCount))
                 LabeledContent(AppLocalization.string("数值待核对"), value: String(summary.invalidValueCount))
             }

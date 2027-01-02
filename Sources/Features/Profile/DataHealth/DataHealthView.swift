@@ -8,12 +8,14 @@ struct DataHealthView: View {
     @State private var showRepairGuidanceDialog = false
     @State var exportPayload: ExportPayload?
     @State var showExporter = false
+    @State var isRepairing = false
     @State var operationNotice: OperationToastNotice?
     @State var selectedIssueProjectFilter = DataHealthIssueProjectFilter.all
     @State var showsOnlyAutoFixableIssues = false
     @State var issueSearchText = ""
     @State var selectedIssueSort: DataHealthIssueSortOption = .severityDescending
     @State var expandedIssueSectionIDs: Set<String> = []
+    @State var showDiagnosticBreakdown = false
     @State private var handledRepairRequestID: UUID?
     private let showsNavigationTitle: Bool
     private let bottomContentInset: CGFloat
@@ -58,15 +60,15 @@ struct DataHealthView: View {
             return
         }
 
-        operationNotice = .info(l("当前没有待修复的数据健康异常。"))
+        operationNotice = .info(loc("当前没有待修复的数据健康异常。"))
     }
 
-    func l(_ key: String) -> String {
-        NSLocalizedString(key, tableName: "Localizable", bundle: .main, value: key, comment: "")
+    func loc(_ key: String) -> String {
+        AppLocalization.string(key)
     }
 
-    func lf(_ key: String, _ args: CVarArg...) -> String {
-        String(format: l(key), arguments: args)
+    func locFormat(_ key: String, _ args: CVarArg...) -> String {
+        String(format: loc(key), arguments: args)
     }
 
     var body: some View {
@@ -75,82 +77,73 @@ struct DataHealthView: View {
                 DataManagementMobileScrollProbeRow(onOffsetChange: onMobileScrollOffsetChange)
             }
 
-            Section(l("健康概览")) {
-                LabeledContent(l("问题总数"), value: "\(totalIssues)")
-                LabeledContent(l("缺失照片"), value: "\(missingPhotoFiles.count)")
-                LabeledContent(l("缺失票据文件"), value: "\(missingDocumentFiles.count)")
-                LabeledContent(l("缺失随手记附件"), value: "\(missingQuickNoteAttachmentFiles.count)")
-                LabeledContent(l("孤立照片文件"), value: "\(orphanPhotoFiles.count)")
-                LabeledContent(l("孤立图纸文件"), value: "\(orphanDrawingFiles.count)")
-                LabeledContent(l("孤立票据文件"), value: "\(orphanDocumentFiles.count)")
-                LabeledContent(l("孤立随手记附件"), value: "\(orphanQuickNoteAttachmentFiles.count)")
-                LabeledContent(l("孤立附件映射"), value: "\(orphanAttachmentMappings.count)")
-                LabeledContent(l("仓库悬空附件映射"), value: "\(orphanWarehouseAttachmentMappings.count)")
-                LabeledContent(l("资料悬空关联"), value: "\(danglingDocumentLinks.count)")
-                LabeledContent(l("无效项目关联"), value: "\(invalidProjectRefs.count)")
-                LabeledContent(l("可自动修复项目关联"), value: "\(autoFixableInvalidProjectRefs.count)")
-                LabeledContent(l("需手动处理项目关联"), value: "\(manualInvalidProjectRefs.count)")
-                LabeledContent(l("存储错误记录"), value: "\(storageIssues.count)")
+            healthOverviewSection
+
+            Section(loc("存储空间")) {
+                LabeledContent(loc("照片")) { Text(QuickNoteAttachmentStorage.formattedFileSize(photoStorageBytes)).monospacedDigit() }
+                LabeledContent(loc("资料（票据/图纸/附件）")) { Text(QuickNoteAttachmentStorage.formattedFileSize(projectAssetBytes)).monospacedDigit() }
+                LabeledContent(loc("备份（iCloud）")) { Text(QuickNoteAttachmentStorage.formattedFileSize(cloudBackupBytes)).monospacedDigit() }
+                LabeledContent(loc("历史计算")) {
+                    Text(locFormat("%lld 条 · %@", Int64(store.historyRecords.count), QuickNoteAttachmentStorage.formattedFileSize(historyRecordBytes)))
+                        .monospacedDigit()
+                }
+                LabeledContent(loc("缩略图缓存")) { Text(QuickNoteAttachmentStorage.formattedFileSize(mediaThumbnailCacheBytes)).monospacedDigit() }
+                LabeledContent(loc("合计")) {
+                    Text(QuickNoteAttachmentStorage.formattedFileSize(totalStorageBytes))
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                }
             }
 
-            Section(l("存储空间")) {
-                LabeledContent(l("照片"), value: QuickNoteAttachmentStorage.formattedFileSize(photoStorageBytes))
-                LabeledContent(l("资料（票据/图纸/附件）"), value: QuickNoteAttachmentStorage.formattedFileSize(projectAssetBytes))
-                LabeledContent(l("备份（iCloud）"), value: QuickNoteAttachmentStorage.formattedFileSize(cloudBackupBytes))
-                LabeledContent(l("历史计算"), value: "\(store.historyRecords.count) 条 · \(QuickNoteAttachmentStorage.formattedFileSize(historyRecordBytes))")
-                LabeledContent(l("缩略图缓存"), value: QuickNoteAttachmentStorage.formattedFileSize(mediaThumbnailCacheBytes))
-                LabeledContent(l("合计"), value: QuickNoteAttachmentStorage.formattedFileSize(totalStorageBytes))
-            }
-
-            Section(l("Widget 与缓存")) {
-                LabeledContent(l("App Group 可读"), value: widgetHealth.appGroupReadable ? l("是") : l("否"))
-                LabeledContent(l("Widget 项目数"), value: "\(widgetHealth.projectCount)")
-                LabeledContent(l("Widget 待办数"), value: "\(widgetHealth.pendingTodos)")
+            Section(loc("Widget 与缓存")) {
+                LabeledContent(loc("App Group 可读"), value: widgetHealth.appGroupReadable ? loc("是") : loc("否"))
+                LabeledContent(loc("Widget 项目数"), value: "\(widgetHealth.projectCount)")
+                LabeledContent(loc("Widget 待办数"), value: "\(widgetHealth.pendingTodos)")
                 LabeledContent(
-                    l("Widget 最近同步"),
-                    value: widgetHealth.lastUpdatedAt.map { Formatters.dateTime.string(from: $0) } ?? l("暂无")
+                    loc("Widget 最近同步"),
+                    value: widgetHealth.lastUpdatedAt.map { Formatters.dateTime.string(from: $0) } ?? loc("暂无")
                 )
-                LabeledContent(l("照片缩略图缓存"), value: QuickNoteAttachmentStorage.formattedFileSize(photoThumbnailCacheBytes))
-                LabeledContent(l("附件缩略图缓存"), value: QuickNoteAttachmentStorage.formattedFileSize(quickNoteThumbnailCacheBytes))
-                LabeledContent(l("缩略图缓存合计"), value: QuickNoteAttachmentStorage.formattedFileSize(mediaThumbnailCacheBytes))
+                LabeledContent(loc("照片缩略图缓存"), value: QuickNoteAttachmentStorage.formattedFileSize(photoThumbnailCacheBytes))
+                LabeledContent(loc("附件缩略图缓存"), value: QuickNoteAttachmentStorage.formattedFileSize(quickNoteThumbnailCacheBytes))
+                LabeledContent(loc("缩略图缓存合计"), value: QuickNoteAttachmentStorage.formattedFileSize(mediaThumbnailCacheBytes))
                 Button(role: .destructive) {
                     clearMediaThumbnailCaches()
                 } label: {
-                    Label(l("清理缩略图缓存"), systemImage: "trash")
+                    Label(loc("清理缩略图缓存"), systemImage: "trash")
                 }
                 .disabled(mediaThumbnailCacheBytes == 0)
             }
 
-            Section(l("处理")) {
+            Section(loc("处理")) {
                 Button {
                     showReferenceFixConfirm = true
                 } label: {
-                    Label(l("修复引用与关联（不删原件）"), systemImage: "wrench.and.screwdriver")
+                    Label(loc("修复引用与关联（不删原件）"), systemImage: "wrench.and.screwdriver")
                 }
                 .disabled(referenceIssueCount == 0)
                 Button(role: .destructive) {
                     showOrphanFileCleanupConfirm = true
                 } label: {
-                    Label(l("清理孤立原文件"), systemImage: "trash")
+                    Label(loc("清理孤立原文件"), systemImage: "trash")
                 }
                 .disabled(orphanFileIssueCount == 0)
                 Button {
-                    createDataHealthRepairTodo()
+                    Task { await createDataHealthRepairTodo() }
                 } label: {
-                    Label(l("生成健康整改待办"), systemImage: "checklist.checked")
+                    Label(loc("生成健康整改待办"), systemImage: "checklist.checked")
                 }
                 .disabled(totalIssues == 0)
                 Button {
                     exportHealthReport()
                 } label: {
-                    Label(l("导出健康报告"), systemImage: "square.and.arrow.up")
+                    Label(loc("导出健康报告"), systemImage: "square.and.arrow.up")
                 }
                 if !storageIssues.isEmpty {
                     Button(role: .destructive) {
                         StorageIssueLog.clear()
                         store.runDataHealthScanNow(reason: .manual)
                     } label: {
-                        Label(l("清空存储错误记录"), systemImage: "trash")
+                        Label(loc("清空存储错误记录"), systemImage: "trash")
                     }
                 }
             }
@@ -170,51 +163,50 @@ struct DataHealthView: View {
         }
         .modifier(OptionalInlineTitleModifier(
             isEnabled: showsNavigationTitle,
-            title: l("数据健康检查")
+            title: loc("数据健康检查")
         ))
-        .searchable(text: $issueSearchText, prompt: Text(l("搜索问题标题、详情、项目")))
-        .task {
-            if store.latestDataHealthSnapshot == nil {
-                store.runDataHealthScanNow(reason: .manual)
+        .searchable(text: $issueSearchText, prompt: Text(loc("搜索问题标题、详情、项目")))
+        .task(id: repairRequestID) {
+            if let repairRequestID, handledRepairRequestID != repairRequestID {
+                guard await store.scanDataHealthNow(reason: .manual, includeSupplementalMetrics: false) != nil,
+                      !Task.isCancelled else { return }
+                handleRepairRequestIfNeeded(repairRequestID)
+            } else if store.latestDataHealthSnapshot == nil {
+                _ = await store.scanDataHealthNow(reason: .manual)
             } else {
                 store.scheduleDataHealthScanIfStale(reason: .scheduled, maxAge: 15 * 60)
             }
+            if totalIssues > 0 { showDiagnosticBreakdown = true }
         }
-        .onAppear {
-            handleRepairRequestIfNeeded(repairRequestID)
-        }
-        .onChange(of: repairRequestID) { _, newValue in
-            handleRepairRequestIfNeeded(newValue)
-        }
-        .alert(l("修复引用与关联？"), isPresented: $showReferenceFixConfirm) {
-            Button(l("取消"), role: .cancel) {}
-            Button(l("修复"), role: .destructive) {
+        .alert(loc("修复引用与关联？"), isPresented: $showReferenceFixConfirm) {
+            Button(loc("取消"), role: .cancel) {}
+            Button(loc("修复"), role: .destructive) {
                 Task { await repairReferenceIssues() }
             }
         } message: {
             Text(referenceRepairConfirmMessage)
         }
-        .alert(l("清理孤立原文件？"), isPresented: $showOrphanFileCleanupConfirm) {
-            Button(l("取消"), role: .cancel) {}
-            Button(l("清理"), role: .destructive) {
+        .alert(loc("清理孤立原文件？"), isPresented: $showOrphanFileCleanupConfirm) {
+            Button(loc("取消"), role: .cancel) {}
+            Button(loc("清理"), role: .destructive) {
                 Task { await cleanupOrphanFiles() }
             }
         } message: {
             Text(orphanCleanupConfirmMessage)
         }
-        .confirmationDialog(l("当前异常需要逐项处理"), isPresented: $showRepairGuidanceDialog) {
-            Button(l("生成健康整改待办")) {
-                createDataHealthRepairTodo()
+        .confirmationDialog(loc("当前异常需要逐项处理"), isPresented: $showRepairGuidanceDialog) {
+            Button(loc("生成健康整改待办")) {
+                Task { await createDataHealthRepairTodo() }
             }
-            Button(l("展开异常列表")) {
+            Button(loc("展开异常列表")) {
                 expandedIssueSectionIDs = Set(issueSections.map(\.id))
-                operationNotice = .info(l("已展开异常列表，请按分组逐项处理。"))
+                operationNotice = .info(loc("已展开异常列表，请按分组逐项处理。"))
             }
-            Button(l("取消"), role: .cancel) {}
+            Button(loc("取消"), role: .cancel) {}
         } message: {
             Text(
                 String(
-                    format: l("检测到 %lld 项异常，但当前没有可一键执行的引用修复。可先生成整改待办，或直接展开异常列表处理。"),
+                    format: loc("检测到 %lld 项异常，但当前没有可一键执行的引用修复。可先生成整改待办，或直接展开异常列表处理。"),
                     Int64(totalIssues)
                 )
             )
@@ -223,10 +215,66 @@ struct DataHealthView: View {
             isPresented: $showExporter,
             document: ExportDocument(data: exportPayload?.data ?? Data()),
             contentType: exportPayload?.contentType ?? .plainText,
-            defaultFilename: exportPayload?.defaultFilename ?? l("数据健康报告.txt")
+            defaultFilename: exportPayload?.defaultFilename ?? loc("数据健康报告.txt")
         ) { result in
             handleHealthReportExportCompletion(result)
         }
         .operationToast(notice: $operationNotice)
+    }
+}
+
+private extension DataHealthView {
+    var healthOverviewSection: some View {
+        let isHealthy = totalIssues == 0
+        let statusTint: Color = isHealthy ? .appSuccess : .appRisk
+        return Section(loc("健康概览")) {
+            HStack(spacing: 12) {
+                Image(systemName: isHealthy ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                    .font(.title2)
+                    .foregroundStyle(statusTint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(
+                        isHealthy
+                            ? loc("dataHealth.status.healthy")
+                            : locFormat("dataHealth.status.issuesFound", Int64(totalIssues))
+                    )
+                    .font(.headline)
+                    .foregroundStyle(isHealthy ? .primary : statusTint)
+                    Text("\(loc("问题总数")) \(totalIssues)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.vertical, 4)
+
+            DisclosureGroup(loc("dataHealth.details.disclosure"), isExpanded: $showDiagnosticBreakdown) {
+                diagnosticMetricRow(loc("缺失照片"), count: missingPhotoFiles.count)
+                diagnosticMetricRow(loc("health_missing_drawings"), count: missingDrawingFiles.count)
+                diagnosticMetricRow(loc("缺失票据文件"), count: missingDocumentFiles.count)
+                diagnosticMetricRow(loc("缺失随手记附件"), count: missingQuickNoteAttachmentFiles.count)
+                diagnosticMetricRow(loc("孤立照片文件"), count: orphanPhotoFiles.count)
+                diagnosticMetricRow(loc("孤立图纸文件"), count: orphanDrawingFiles.count)
+                diagnosticMetricRow(loc("孤立票据文件"), count: orphanDocumentFiles.count)
+                diagnosticMetricRow(loc("孤立随手记附件"), count: orphanQuickNoteAttachmentFiles.count)
+                diagnosticMetricRow(loc("孤立附件映射"), count: orphanAttachmentMappings.count)
+                diagnosticMetricRow(loc("仓库悬空附件映射"), count: orphanWarehouseAttachmentMappings.count)
+                diagnosticMetricRow(loc("资料悬空关联"), count: danglingDocumentLinks.count)
+                diagnosticMetricRow(loc("无效项目关联"), count: invalidProjectRefs.count)
+                diagnosticMetricRow(loc("可自动修复项目关联"), count: autoFixableInvalidProjectRefs.count)
+                diagnosticMetricRow(loc("需手动处理项目关联"), count: manualInvalidProjectRefs.count)
+                diagnosticMetricRow(loc("存储错误记录"), count: storageIssues.count)
+            }
+        }
+    }
+
+    func diagnosticMetricRow(_ title: String, count: Int) -> some View {
+        LabeledContent(title) {
+            Text("\(count)")
+                .monospacedDigit()
+                .fontWeight(count > 0 ? .semibold : .regular)
+                .foregroundStyle(count > 0 ? Color.appRisk : .secondary)
+        }
     }
 }

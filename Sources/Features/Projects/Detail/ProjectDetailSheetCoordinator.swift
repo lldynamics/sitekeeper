@@ -1,59 +1,16 @@
 import SwiftUI
 import UIKit
 
-struct ProjectDetailEditingCoordinatorDependencies<AttachmentSheet: View> {
-    let useMetric: Bool
-    let projects: [Project]
-    let constructionMethods: [ConstructionMethod]
-    let relatedLogs: [DailyLog]
-    let relatedTodos: [SiteTodo]
-    let relatedDrawings: [ProjectDrawing]
-    let relatedFinancialRecords: [ProjectFinancialRecord]
-    let relatedDocuments: [ProjectDocument]
-    let linkedDocuments: (ProjectFinancialRecord) -> [ProjectDocument]
-    let attachmentSheetBuilder: (ProjectFinancialRecord) -> AttachmentSheet
-    let timelineDrawings: (String) -> [ProjectDrawing]
-}
-
-struct ProjectDetailEditingCoordinatorHandlers {
-    let onSaveMaterial: (MaterialItem) -> Void
-    let onDeleteMaterial: (UUID) -> Void
-    let onSaveQuote: (QuoteItem) -> Void
-    let onDeleteQuote: (UUID) -> Void
-    let onSaveLabor: (LaborRecord) -> Void
-    let onDeleteLabor: (LaborRecord) -> Void
-    let onSaveProgress: (ProgressTask) -> Void
-    let onDeleteProgress: (UUID) -> Void
-    let onUpdatePhoto: (ProjectPhotoContext, String, PhotoTag) -> Void
-    let onDeletePhoto: (ProjectPhotoContext) -> Void
-    let onSaveDrawing: (ProjectDrawing) -> Void
-    let onDeleteDrawing: (ProjectDrawing) -> Void
-    let onPreviewDrawing: (ProjectDrawing) -> Void
-    let onSaveDocument: (ProjectDocument) -> Void
-    let onDeleteDocument: (ProjectDocument) -> Void
-    let onPreviewDocument: (ProjectDocument) -> Void
-    let onSaveContact: (ProjectContact) -> Void
-    let onDeleteContact: (ProjectContact) -> Void
-    let onSaveFinancialRecord: (ProjectFinancialRecord) -> Void
-    let onDeleteFinancialRecord: (ProjectFinancialRecord) -> Void
-    let onScanFinancialRecord: (ProjectFinancialRecord) -> Void
-    let onManageAttachments: (ProjectFinancialRecord) -> Void
-    let onSetDrawingCurrentVersion: (ProjectDrawing) -> Void
-    let onEditDrawingFromTimeline: (ProjectDrawing) -> Void
-}
-
 private struct ProjectDetailEntrySheetCoordinatorModifier: ViewModifier {
-    @State private var projectEditDraft: ProjectEditDraft?
-    let project: Project
+    @State private var afterDismiss: (() -> Void)?
     let projectId: UUID
     @Binding var presentation: ProjectDetailPresentation?
     @Binding var documentScanCategory: ProjectDocumentCategory?
     @Binding var financialAddSeed: ProjectFinancialRecord?
     @Binding var imagePickerSource: UIImagePickerController.SourceType
 
-    let deliveryGuideData: ProjectDeliveryGuideData
+    let deliveryGuideData: () -> ProjectDeliveryGuideData?
     let constructionMethods: [ConstructionMethod]
-    let relatedProgress: [ProgressTask]
     let recentFinancialRecords: [ProjectFinancialRecord]
     let onOpenModeFromDeliveryGuide: (ProjectDetailMode) -> Void
     let onRepairFromDeliveryGuide: (ProjectDeliveryRepairAction) -> Void
@@ -66,84 +23,80 @@ private struct ProjectDetailEntrySheetCoordinatorModifier: ViewModifier {
     let onImportCapturedImage: (UIImage) -> Void
 
     func body(content: Content) -> some View {
-        content
-            .sheet(item: $presentation, onDismiss: {
-                financialAddSeed = nil
-                documentScanCategory = nil
-                if presentation != .editProject { projectEditDraft = nil }
-            }) { presentation in
-                switch presentation {
-                case .quickAdd(let sheet):
-                    QuickAddSheet(
-                        sheet: sheet,
-                        projectId: projectId,
-                        constructionMethods: constructionMethods
-                    )
-                case .editProject:
-                    if let projectEditDraft {
-                        ProjectEditSheet(draft: projectEditDraft) { updated in
-                            onUpdateProject(updated)
-                        }
-                    }
-                case .deliveryGuide:
-                    ProjectDeliveryGuideView(
-                        data: deliveryGuideData,
-                        onStartExport: {
-                            self.presentation = nil
-                            onStartDeliveryExport()
-                        },
-                        onExportInspection: {
-                            self.presentation = nil
-                            Task { @MainActor in
-                                await Task.yield()
-                                onExportDeliveryInspection()
-                            }
-                        },
-                        onOpenMode: { mode in
-                            self.presentation = nil
-                            onOpenModeFromDeliveryGuide(mode)
-                        },
-                        onRepair: { action in
-                            if action.dismissesDeliveryGuide {
-                                self.presentation = nil
-                            }
-                            onRepairFromDeliveryGuide(action)
-                        }
-                    )
-                case .addContact:
-                    ProjectContactAddSheet(projectId: projectId) { contact in
-                        onCreateContact(contact)
-                    }
-                case .addFinancial:
-                    ProjectFinancialRecordAddSheet(
-                        projectId: projectId,
-                        preset: financialAddSeed,
-                        recentRecords: recentFinancialRecords
-                    ) { record, shouldScan in
-                        onCreateFinancialRecord(record, shouldScan)
-                        financialAddSeed = nil
-                    }
-                case .documentScanSetup:
-                    ProjectDocumentScanSetupSheet(
-                        projectId: projectId,
-                        constructionMethods: constructionMethods,
-                        initialCategory: documentScanCategory ?? .constructionRecord
-                    ) { target in
-                        onCreateScanTarget(target)
-                    }
-                case .imagePicker:
-                    ImagePickerView(sourceType: imagePickerSource) { image in
-                        onImportCapturedImage(image)
+        content.sheet(item: $presentation, onDismiss: {
+            financialAddSeed = nil
+            documentScanCategory = nil
+            let action = afterDismiss
+            afterDismiss = nil
+            action?()
+        }) { presented in
+            entrySheet(presented)
+        }
+    }
+
+    private func dismissThen(_ action: @escaping () -> Void) {
+        guard afterDismiss == nil else { return }
+        afterDismiss = action
+        presentation = nil
+    }
+
+    @ViewBuilder
+    private func entrySheet(_ presented: ProjectDetailPresentation) -> some View {
+        switch presented {
+        case .quickAdd(let sheet):
+            QuickAddSheet(sheet: sheet, projectId: projectId)
+        case .editProject(let draft):
+            ProjectEditSheet(draft: draft, onSave: onUpdateProject)
+        case .deliveryGuide:
+            deliveryGuide
+        case .addContact:
+            ProjectContactAddSheet(projectId: projectId) { contact in
+                onCreateContact(contact)
+            }
+        case .addFinancial:
+            ProjectFinancialRecordAddSheet(
+                projectId: projectId, preset: financialAddSeed, recentRecords: recentFinancialRecords
+            ) { record, shouldScan in
+                dismissThen { onCreateFinancialRecord(record, shouldScan) }
+            }
+        case .batchReceiptOCR:
+            NavigationStack {
+                BatchReceiptOCRQueueView(projectID: projectId, showsDismissButton: true)
+            }
+        case .documentScanSetup:
+            ProjectDocumentScanSetupSheet(
+                projectId: projectId,
+                constructionMethods: constructionMethods,
+                initialCategory: documentScanCategory ?? .constructionRecord
+            ) { target in
+                dismissThen { onCreateScanTarget(target) }
+            }
+        case .imagePicker:
+            ImagePickerView(sourceType: imagePickerSource) { image in
+                dismissThen { onImportCapturedImage(image) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var deliveryGuide: some View {
+        if let data = deliveryGuideData() {
+            ProjectDeliveryGuideView(
+                data: data,
+                onStartExport: { dismissThen(onStartDeliveryExport) },
+                onExportInspection: { dismissThen(onExportDeliveryInspection) },
+                onOpenMode: { mode in dismissThen { onOpenModeFromDeliveryGuide(mode) } },
+                onRepair: { action in
+                    if action.dismissesDeliveryGuide {
+                        dismissThen { onRepairFromDeliveryGuide(action) }
+                    } else {
+                        onRepairFromDeliveryGuide(action)
                     }
                 }
-            }
-            .onChange(of: presentation, initial: true) { _, value in
-                // This coordinator survives Duo's recreation of the presented editor.
-                // Only a new editing session gets fresh fields; layout changes reuse them.
-                if value == .editProject, projectEditDraft == nil {
-                    projectEditDraft = ProjectEditDraft(project: project, progressTasks: relatedProgress)
-                }
-            }
+            )
+        } else {
+            ProgressView(AppLocalization.string("正在检查原件…"))
+        }
     }
 }
 
@@ -185,7 +138,7 @@ private struct ProjectDetailEditingSheetCoordinatorModifier<AttachmentSheet: Vie
     let onSaveDrawing: (ProjectDrawing) -> Void
     let onDeleteDrawing: (ProjectDrawing) -> Void
     let onPreviewDrawing: (ProjectDrawing) -> Void
-    let onSaveDocument: (ProjectDocument) -> Void
+    let onSaveDocument: (ProjectDocument) -> Bool
     let onDeleteDocument: (ProjectDocument) -> Void
     let onPreviewDocument: (ProjectDocument) -> Void
     let onSaveContact: (ProjectContact) -> Void
@@ -197,7 +150,59 @@ private struct ProjectDetailEditingSheetCoordinatorModifier<AttachmentSheet: Vie
     let onSetDrawingCurrentVersion: (ProjectDrawing) -> Void
     let onEditDrawingFromTimeline: (ProjectDrawing) -> Void
 
+    @State private var afterDismiss: (() -> Void)?
+
+    private func transition<Item>(from item: Binding<Item?>, to action: @escaping () -> Void) {
+        guard afterDismiss == nil else { return }
+        afterDismiss = action
+        item.wrappedValue = nil
+    }
+
+    private func continueAfterDismissal() {
+        let action = afterDismiss
+        afterDismiss = nil
+        action?()
+    }
+
     func body(content: Content) -> some View {
+        assetSheets(recordSheets(content))
+            .sheet(item: $editingFinancialRecord, onDismiss: continueAfterDismissal) { record in
+                ProjectFinancialRecordEditSheet(
+                    record: record,
+                    linkedDocuments: linkedDocuments(record),
+                    linkedAttachmentCount: linkedDocuments(record).count,
+                    existingRecords: relatedFinancialRecords
+                ) { updated in
+                    onSaveFinancialRecord(updated)
+                } onDelete: { target in
+                    transition(from: $editingFinancialRecord) { onDeleteFinancialRecord(target) }
+                } onScan: { target in
+                    transition(from: $editingFinancialRecord) { onScanFinancialRecord(target) }
+                } onManageAttachments: { target in
+                    transition(from: $editingFinancialRecord) { onManageAttachments(target) }
+                }
+            }
+            .sheet(item: $attachmentManagingRecord) { record in
+                attachmentSheetBuilder(record)
+            }
+            .sheet(item: $timelineContext, onDismiss: continueAfterDismissal) { context in
+                ProjectDrawingTimelineSheet(
+                    drawingName: context.name,
+                    drawings: timelineDrawings(context.name),
+                    onSetCurrent: { drawing in
+                        onSetDrawingCurrentVersion(drawing)
+                    },
+                    onPreview: { drawing in
+                        transition(from: $timelineContext) { onPreviewDrawing(drawing) }
+                    },
+                    onEdit: { drawing in
+                        transition(from: $timelineContext) { onEditDrawingFromTimeline(drawing) }
+                    }
+                )
+            }
+    }
+
+    private func recordSheets(_ content: Content) -> some View {
         content
             .sheet(item: $editingMaterial) { item in
                 MaterialEditSheet(item: item, useMetric: useMetric) { updated in
@@ -227,6 +232,10 @@ private struct ProjectDetailEditingSheetCoordinatorModifier<AttachmentSheet: Vie
                     onDeleteProgress(id)
                 }
             }
+    }
+
+    private func assetSheets(_ content: some View) -> some View {
+        content
             .sheet(item: $selectedPhotoContext) { context in
                 ProjectPhotoDetailSheet(context: context, allLogs: relatedLogs) { note, tag in
                     onUpdatePhoto(context, note, tag)
@@ -234,7 +243,7 @@ private struct ProjectDetailEditingSheetCoordinatorModifier<AttachmentSheet: Vie
                     onDeletePhoto(context)
                 }
             }
-            .sheet(item: $editingDrawing) { drawing in
+            .sheet(item: $editingDrawing, onDismiss: continueAfterDismissal) { drawing in
                 ProjectDrawingEditSheet(
                     drawing: drawing,
                     relatedDrawings: relatedDrawings,
@@ -246,17 +255,17 @@ private struct ProjectDetailEditingSheetCoordinatorModifier<AttachmentSheet: Vie
                 } onDelete: { target in
                     onDeleteDrawing(target)
                 } onPreview: { target in
-                    onPreviewDrawing(target)
+                    transition(from: $editingDrawing) { onPreviewDrawing(target) }
                 }
             }
-            .sheet(item: $editingDocument) { document in
+            .sheet(item: $editingDocument, onDismiss: continueAfterDismissal) { document in
                 ProjectDocumentDetailSheet(
                     document: document,
                     financialRecords: relatedFinancialRecords,
                     projectDocuments: relatedDocuments,
                     constructionMethods: constructionMethods
                 ) { target in
-                    onPreviewDocument(target)
+                    transition(from: $editingDocument) { onPreviewDocument(target) }
                 } onSave: { updated in
                     onSaveDocument(updated)
                 } onDelete: { target in
@@ -270,54 +279,18 @@ private struct ProjectDetailEditingSheetCoordinatorModifier<AttachmentSheet: Vie
                     onDeleteContact(target)
                 }
             }
-            .sheet(item: $editingFinancialRecord) { record in
-                ProjectFinancialRecordEditSheet(
-                    record: record,
-                    linkedDocuments: linkedDocuments(record),
-                    linkedAttachmentCount: linkedDocuments(record).count,
-                    existingRecords: relatedFinancialRecords
-                ) { updated in
-                    onSaveFinancialRecord(updated)
-                } onDelete: { target in
-                    onDeleteFinancialRecord(target)
-                } onScan: { target in
-                    onScanFinancialRecord(target)
-                } onManageAttachments: { target in
-                    onManageAttachments(target)
-                }
-            }
-            .sheet(item: $attachmentManagingRecord) { record in
-                attachmentSheetBuilder(record)
-            }
-            .sheet(item: $timelineContext) { context in
-                ProjectDrawingTimelineSheet(
-                    drawingName: context.name,
-                    drawings: timelineDrawings(context.name),
-                    onSetCurrent: { drawing in
-                        onSetDrawingCurrentVersion(drawing)
-                    },
-                    onPreview: { drawing in
-                        onPreviewDrawing(drawing)
-                    },
-                    onEdit: { drawing in
-                        onEditDrawingFromTimeline(drawing)
-                    }
-                )
-            }
     }
 }
 
 extension View {
     func projectDetailEntrySheetCoordinator(
-        project: Project,
         projectId: UUID,
         presentation: Binding<ProjectDetailPresentation?>,
         documentScanCategory: Binding<ProjectDocumentCategory?>,
         financialAddSeed: Binding<ProjectFinancialRecord?>,
         imagePickerSource: Binding<UIImagePickerController.SourceType>,
-        deliveryGuideData: ProjectDeliveryGuideData,
+        deliveryGuideData: @escaping () -> ProjectDeliveryGuideData?,
         constructionMethods: [ConstructionMethod],
-        relatedProgress: [ProgressTask],
         recentFinancialRecords: [ProjectFinancialRecord],
         onOpenModeFromDeliveryGuide: @escaping (ProjectDetailMode) -> Void,
         onRepairFromDeliveryGuide: @escaping (ProjectDeliveryRepairAction) -> Void,
@@ -331,7 +304,6 @@ extension View {
     ) -> some View {
         modifier(
             ProjectDetailEntrySheetCoordinatorModifier(
-                project: project,
                 projectId: projectId,
                 presentation: presentation,
                 documentScanCategory: documentScanCategory,
@@ -339,7 +311,6 @@ extension View {
                 imagePickerSource: imagePickerSource,
                 deliveryGuideData: deliveryGuideData,
                 constructionMethods: constructionMethods,
-                relatedProgress: relatedProgress,
                 recentFinancialRecords: recentFinancialRecords,
                 onOpenModeFromDeliveryGuide: onOpenModeFromDeliveryGuide,
                 onRepairFromDeliveryGuide: onRepairFromDeliveryGuide,

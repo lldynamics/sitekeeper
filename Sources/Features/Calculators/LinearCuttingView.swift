@@ -4,13 +4,32 @@ struct LinearCuttingView: View {
     @State private var materialName = ""
     @State private var stockLength = ""
     @State private var kerf = "0"
-    @State private var unit = LinearCuttingUnit.millimeters
-    @State private var demands = [LinearCuttingDemand()]
+    @State private var unit: LinearCuttingUnit
+    @State private var demands: [LinearCuttingDemand]
     @State private var resultModel: CalculationResult?
     @State private var lastPlan: LinearCuttingPlan?
     @State private var errorMessage: String?
     @State private var didAttemptSubmit = false
     @FocusState private var isInputFocused: Bool
+
+    private let restoreUnits: Bool
+
+    init(prefill: CADCalculatorPrefill? = nil) {
+        restoreUnits = prefill == nil
+        if let lengthMeters = prefill?.lengthMeters, lengthMeters > 0 {
+            if prefill?.unit == .meters {
+                _unit = State(initialValue: .meters)
+                _demands = State(initialValue: [LinearCuttingDemand(lengthText: String(format: "%.3f", lengthMeters), quantityText: "1")])
+            } else {
+                _unit = State(initialValue: .millimeters)
+                let mm = lengthMeters * 1000.0
+                _demands = State(initialValue: [LinearCuttingDemand(lengthText: String(format: "%.1f", mm), quantityText: "1")])
+            }
+        } else {
+            _unit = State(initialValue: .millimeters)
+            _demands = State(initialValue: [LinearCuttingDemand()])
+        }
+    }
 
     private var lengthRule: CalculatorNumericFieldRule {
         CalculatorNumericFieldRule(kind: .quantity, requirement: .requiredPositive)
@@ -87,7 +106,7 @@ struct LinearCuttingView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 CalculatorInlineNotice(message: calculatorLoc("每段计一次切缝，包含每根原材的最后一段；按保守用量排料，未计夹持和端头修整余量。"))
-                if let errorMessage {
+                if didAttemptSubmit, let errorMessage {
                     Text(errorMessage)
                         .font(.callout)
                         .foregroundStyle(.appRisk)
@@ -128,11 +147,20 @@ struct LinearCuttingView: View {
                     ?? demands[index].lengthText
             }
         }
-        .onChange(of: inputSnapshot) { _, _ in
-            resultModel = nil
-            lastPlan = nil
-            errorMessage = nil
+        .task(id: inputSnapshot) {
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard !Task.isCancelled else { return }
+            calculate()
         }
+        .liveCalculator(inputSnapshot, result: resultModel, focus: $isInputFocused, parameters: [
+            .unit(.cuttingUnit, $unit, .millimeters)
+        ], restore: restoreUnits, calculate: invalidatePlan)
+    }
+
+    private func invalidatePlan() {
+        resultModel = nil
+        lastPlan = nil
+        errorMessage = nil
     }
 
     private func demandPosition(_ id: UUID) -> Int {
@@ -216,7 +244,7 @@ private struct LinearCuttingVisualizerBar: View {
 
     private var utilizationPercentage: Double {
         guard plan.stockLength > 0 else { return 0 }
-        let used = plan.stockLength - bar.remaining
+        let used = bar.pieceLengths.reduce(Int64.zero, +)
         return min(100, max(0, Double(used) / Double(plan.stockLength) * 100))
     }
 
@@ -250,43 +278,46 @@ private struct LinearCuttingVisualizerBar: View {
 
             // 比例条状排料示意
             GeometryReader { geometry in
-                let totalWidth = geometry.size.width
-                HStack(spacing: 1.5) {
-                    ForEach(visualPieces) { item in
-                        let piece = item.piece
-                        let ratio = plan.stockLength > 0 ? CGFloat(piece) / CGFloat(plan.stockLength) : 0
-                        let blockWidth = max(24, totalWidth * ratio - 2)
-                        let pieceColor = colorFor(length: piece)
+                let totalWidth = max(geometry.size.width, 1)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 1.5) {
+                        ForEach(visualPieces) { item in
+                            let piece = item.piece
+                            let ratio = plan.stockLength > 0 ? CGFloat(piece) / CGFloat(plan.stockLength) : 0
+                            let blockWidth = max(24, totalWidth * ratio - 2)
+                            let pieceColor = colorFor(length: piece)
 
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(pieceColor.opacity(0.85))
-                            Text(plan.unit.formatted(piece))
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                                .padding(.horizontal, 2)
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(pieceColor.opacity(0.85))
+                                Text(plan.unit.formatted(piece))
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .padding(.horizontal, 2)
+                            }
+                            .frame(width: blockWidth, height: 26)
                         }
-                        .frame(width: blockWidth, height: 26)
-                    }
 
-                    // 余料部分
-                    if bar.remaining > 0 {
-                        let remainRatio = plan.stockLength > 0 ? CGFloat(bar.remaining) / CGFloat(plan.stockLength) : 0
-                        let remainWidth = max(20, totalWidth * remainRatio)
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color(uiColor: .tertiarySystemFill))
-                            Text(String(format: calculatorLoc("余%@"), plan.unit.formatted(bar.remaining)))
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.6)
-                                .padding(.horizontal, 2)
+                        // 余料部分
+                        if bar.remaining > 0 {
+                            let remainRatio = plan.stockLength > 0 ? CGFloat(bar.remaining) / CGFloat(plan.stockLength) : 0
+                            let remainWidth = max(20, totalWidth * remainRatio)
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color(uiColor: .tertiarySystemFill))
+                                Text(String(format: calculatorLoc("余%@"), plan.unit.formatted(bar.remaining)))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.6)
+                                    .padding(.horizontal, 2)
+                            }
+                            .frame(minWidth: remainWidth, maxHeight: 26)
                         }
-                        .frame(minWidth: remainWidth, maxHeight: 26)
                     }
+                    .frame(minWidth: totalWidth, alignment: .leading)
                 }
             }
             .frame(height: 26)

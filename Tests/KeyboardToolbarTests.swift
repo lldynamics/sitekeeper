@@ -5,9 +5,10 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct KeyboardToolbarTests {
-    @Test func toolbarBelongsOnlyToThePageContainingTheFocusedInput() throws {
+    @Test func toolbarBelongsOnlyToThePageContainingTheFocusedInput() async throws {
         let fixture = KeyboardToolbarWindowFixture()
         defer { fixture.close() }
+        try await fixture.root.waitForAppearance()
 
         #expect(!fixture.scope.shouldPresentToolbar)
         #expect(fixture.localInput.becomeFirstResponder())
@@ -26,9 +27,10 @@ struct KeyboardToolbarTests {
         #expect(!fixture.scope.shouldPresentToolbar)
     }
 
-    @Test func leavingTheWindowAndReturningDoesNotReuseVisibility() throws {
+    @Test func leavingTheWindowAndReturningDoesNotReuseVisibility() async throws {
         let fixture = KeyboardToolbarWindowFixture()
         defer { fixture.close() }
+        try await fixture.root.waitForAppearance()
         #expect(fixture.localInput.becomeFirstResponder())
         #expect(fixture.scope.shouldPresentToolbar)
 
@@ -42,6 +44,7 @@ struct KeyboardToolbarTests {
     @Test func keyboardNotificationsResumeAfterReturningToTheWindow() async throws {
         let fixture = KeyboardToolbarWindowFixture()
         defer { fixture.close() }
+        try await fixture.root.waitForAppearance()
         var lastVisibility: Bool?
         fixture.scope.onVisibilityChange = { lastVisibility = $0 }
 
@@ -81,6 +84,7 @@ struct KeyboardToolbarTests {
     @Test func pageCoveredByASheetDoesNotKeepItsKeyboardBar() async throws {
         let fixture = KeyboardToolbarWindowFixture()
         defer { fixture.close() }
+        try await fixture.root.waitForAppearance()
         #expect(fixture.localInput.becomeFirstResponder())
         #expect(fixture.scope.shouldPresentToolbar)
 
@@ -100,9 +104,10 @@ struct KeyboardToolbarTests {
         sheet.dismiss(animated: false)
     }
 
-    @Test func rotationUsesLocalBoundsAndNeverRequiresAGlobalKeyboardFrame() throws {
+    @Test func rotationUsesLocalBoundsAndNeverRequiresAGlobalKeyboardFrame() async throws {
         let fixture = KeyboardToolbarWindowFixture()
         defer { fixture.close() }
+        try await fixture.root.waitForAppearance()
         #expect(fixture.localInput.becomeFirstResponder())
 
         fixture.scope.bounds = CGRect(x: 0, y: 0, width: 320, height: 500)
@@ -136,8 +141,33 @@ struct KeyboardToolbarTests {
         #expect(KeyboardToolbarScopeView.isFloatingKeyboard(upperKeyboard, in: window))
         #expect(!KeyboardToolbarScopeView.isFloatingKeyboard(dockedKeyboard, in: window))
         #expect(!KeyboardToolbarScopeView.isFloatingKeyboard(.null, in: window))
+        let collapsed = CGRect(x: 0, y: 1356, width: 1032, height: 20)
+        #expect(KeyboardToolbarScopeView.needsKeyboardTrackerRefresh(
+            reported: lowerKeyboard, guide: collapsed, window: window, safeBottom: 20))
+        #expect(!KeyboardToolbarScopeView.needsKeyboardTrackerRefresh(
+            reported: lowerKeyboard, guide: upperKeyboard, window: window, safeBottom: 20))
+        #expect(!KeyboardToolbarScopeView.needsKeyboardTrackerRefresh(
+            reported: dockedKeyboard, guide: collapsed, window: window, safeBottom: 20))
+        #expect(!KeyboardToolbarScopeView.needsKeyboardTrackerRefresh(
+            reported: lowerKeyboard.offsetBy(dx: 0, dy: window.height), guide: collapsed, window: window, safeBottom: 20))
+        #expect(!KeyboardToolbarScopeView.needsKeyboardTrackerRefresh(
+            reported: .zero, guide: collapsed, window: window, safeBottom: 20))
         #expect(KeyboardToolbarScopeView.shouldPlaceBarAtTop(keyboard: lowerKeyboard, page: page, owner: owner))
         #expect(!KeyboardToolbarScopeView.shouldPlaceBarAtTop(keyboard: upperKeyboard, page: page, owner: owner))
+
+        let safe = CGRect(x: 127, y: 231.5, width: 580, height: 811)
+        let sheet = CGRect(x: 127, y: 167.5, width: 580, height: 875)
+        let overlapping = CGRect(x: 256, y: 187.5, width: 334, height: 334)
+        let expanded = CGRect(x: 127, y: 205.5, width: 580, height: 829)
+        let bottom = KeyboardToolbarScopeView.floatingPlacement(keyboard: overlapping, page: expanded, owner: sheet, safe: safe)
+        #expect(bottom.isFloating && !bottom.atTop)
+        #expect(bottom.heightLimit == safe.height)
+        #expect(KeyboardToolbarScopeView.floatingPlacement(
+            keyboard: lowerKeyboard, page: page, owner: owner, safe: page).heightLimit == nil)
+        #expect(KeyboardToolbarScopeView.floatingPlacement(
+            keyboard: overlapping, page: .zero, owner: sheet, safe: safe).atTop)
+        #expect(KeyboardToolbarScopeView.floatingPlacement(
+            keyboard: overlapping, page: expanded, owner: sheet, safe: .null).heightLimit == nil)
     }
 
     @Test func floatingKeyboardKeepsToolbarControlsOnTheUncoveredSide() {
@@ -189,6 +219,7 @@ struct KeyboardToolbarTests {
     @Test func resizingKeepsTheFocusedCaretBelowThePageChromeWithoutRefocusing() async throws {
         let fixture = KeyboardToolbarWindowFixture()
         defer { fixture.close() }
+        try await fixture.root.waitForAppearance()
         let scroll = UIScrollView(frame: fixture.localController.view.bounds)
         scroll.contentSize = CGSize(width: 400, height: 1000)
         fixture.localController.view.insertSubview(scroll, at: 0)
@@ -218,7 +249,7 @@ struct KeyboardToolbarTests {
 @MainActor
 private final class KeyboardToolbarWindowFixture {
     let window: UIWindow
-    let root = UIViewController()
+    let root = TestFixtures.WindowRoot()
     let localController = UIViewController()
     let otherController = UIViewController()
     let scope = KeyboardToolbarScopeView()

@@ -22,7 +22,6 @@ extension DashboardView {
                             todo: todo,
                             projectName: projectName(todo.projectId),
                             onToggle: {
-                                AppHaptics.success()
                                 toggleTodo(todo)
                             }
                         )
@@ -33,11 +32,22 @@ extension DashboardView {
     }
 
     private func toggleTodo(_ todo: SiteTodo) {
-        guard var updated = store.siteTodos.first(where: { $0.id == todo.id }) else { return }
-        updated.toggleCompletionForWorkflow()
-        if store.updateSiteTodo(updated) {
-            store.scheduleSave()
+        guard store.canEditBusinessData else { return }
+        let conflict = AppLocalization.string("记录已变化，请重新打开核对。")
+        guard let change = DashboardTodoChange(todo), change.apply(to: store) else {
+            todoNotice = .info(conflict)
+            return
         }
+        let message = change.updated.review?.status == .awaitingReview
+            ? AppLocalization.string("已提交复验") : AppLocalization.string(change.updated.isDone ? "待办已完成" : "待办已重开")
+        todoNotice = OperationToastNotice(
+            message: message,
+            actionTitle: AppLocalization.string("撤销"),
+            action: {
+                todoNotice = .info(change.undo(in: store) ? AppLocalization.string("已撤销") : conflict)
+            },
+            autoDismissDuration: .seconds(5)
+        )
     }
 
     var todayLogPanel: some View {
@@ -92,7 +102,7 @@ extension DashboardView {
                     }
                 }
             } else {
-                VStack(spacing: AppSpacing.tight * 0.75) {
+                LazyVStack(spacing: AppSpacing.tight * 0.75) {
                     ForEach(activities, id: \.id) { activity in
                         dashboardTimelineRow(activity)
                     }
@@ -113,7 +123,8 @@ extension DashboardView {
         }
         .buttonStyle(.plain)
         .simultaneousGesture(TapGesture().onEnded {
-            if let projectId = activity.projectId {
+            if let projectId = activity.projectId,
+               projectStore.projectsByID[projectId]?.status == .active {
                 selectedProjectIdRaw = projectId.uuidString
             }
         })
@@ -121,13 +132,24 @@ extension DashboardView {
 
     func dashboardTimelineDestination(for activity: TimelineActivity) -> DashboardDestination {
         guard let projectId = activity.projectId else {
-            return .projectList()
+            switch activity.type {
+            case .log:
+                return .dailyLog(initialProjectId: nil, focusedLogId: activityRecordID(activity, prefix: "log"))
+            case .todo:
+                return .siteTodo(initialProjectId: nil, focusedTodoId: activityRecordID(activity, prefix: "todo"))
+            case .note:
+                return .quickNote(focusedNoteId: activityRecordID(activity, prefix: "note"))
+            default:
+                return .projectList()
+            }
         }
         switch activity.type {
         case .log:
             return .dailyLog(initialProjectId: projectId, focusedLogId: activityRecordID(activity, prefix: "log"))
         case .todo:
             return .siteTodo(initialProjectId: projectId, focusedTodoId: activityRecordID(activity, prefix: "todo"))
+        case .note:
+            return .quickNote(focusedNoteId: activityRecordID(activity, prefix: "note"))
         default:
             return .projectDetail(projectId: projectId, initialMode: activity.type.projectDetailMode)
         }
@@ -199,15 +221,18 @@ extension DashboardView {
                                 .padding(.horizontal, AppSpacing.normal - 2)
                                 .padding(.vertical, AppSpacing.tight)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+                                    RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                                        .fill(Color.appSubCardBackground)
                                 )
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .stroke(Color(uiColor: .separator).opacity(0.10), lineWidth: 0.5)
+                                    RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                                        .stroke(
+                                            Color.appEngineeringStroke.opacity(AppTheme.current == .highContrast ? 1 : 0.65),
+                                            lineWidth: AppTheme.current == .highContrast ? 1 : 0.5
+                                        )
                                 )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.appCard)
                     }
                 }
             }
@@ -244,12 +269,12 @@ private struct DashboardOverdueItemLink: View {
                         .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: AppSpacing.tight)
-                    Text(item.dueDate.storageText)
+                    Text(Formatters.displayDateText(item.dueDate))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.appRisk)
                 }
             } else {
-                IssueRow(title: item.title, value: item.dueDate.storageText, color: .appRisk)
+                IssueRow(title: item.title, value: Formatters.displayDateText(item.dueDate), color: .appRisk)
             }
         }
         .buttonStyle(.plain)
@@ -265,6 +290,7 @@ private struct DashboardOverdueItemLink: View {
 }
 
 struct DashboardOverdueListView: View {
+    var projectID: UUID?
     @Environment(ProjectStore.self) private var projectStore
     @Environment(FinanceStore.self) private var financeStore
     @State private var summaryCache = DashboardSummaryCache()
@@ -277,12 +303,13 @@ struct DashboardOverdueListView: View {
 
     var body: some View {
         let currentSummary = summary
+        let items = projectID.map { id in currentSummary.overdueItems.filter { $0.projectID == id } } ?? currentSummary.overdueItems
         List {
             Section {
-                if currentSummary.overdueItems.isEmpty {
+                if items.isEmpty {
                     ContentUnavailableView(AppLocalization.string("暂无延期事项"), systemImage: "checkmark.circle")
                 } else {
-                    ForEach(currentSummary.overdueItems) { item in
+                    ForEach(items) { item in
                         DashboardOverdueItemLink(
                             item: item,
                             projectName: item.projectID.flatMap { currentSummary.projectNameByID[$0] },
@@ -291,12 +318,46 @@ struct DashboardOverdueListView: View {
                     }
                 }
             } header: {
-                Text(String(format: AppLocalization.string("共 %lld 项"), Int64(currentSummary.overdueItems.count)))
+                Text(String(format: AppLocalization.string("共 %lld 项"), Int64(items.count)))
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle(AppLocalization.string("延期提醒"))
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("dashboard-overdue-list")
+    }
+}
+
+/// Take the same precautions when completing and when undoing a todo.
+/// The review form is the only place that can resolve an outstanding review.
+@MainActor
+struct DashboardTodoChange {
+    private let original: SiteTodo
+    let updated: SiteTodo
+
+    init?(_ todo: SiteTodo) {
+        guard todo.review?.status != .awaitingReview else { return nil }
+        original = todo
+        var changed = todo
+        changed.toggleCompletionForWorkflow()
+        updated = changed
+    }
+
+    func apply(to store: DataStore) -> Bool {
+        replace(original, with: updated, in: store)
+    }
+
+    func undo(in store: DataStore) -> Bool {
+        replace(updated, with: original, in: store)
+    }
+
+    private func replace(_ expected: SiteTodo, with replacement: SiteTodo, in store: DataStore) -> Bool {
+        guard store.canEditBusinessData,
+              let live = store.siteTodos.first(where: { $0.id == expected.id }),
+              let snapshot = BusinessDraftStore.fingerprint(expected),
+              BusinessDraftStore.fingerprint(live) == snapshot,
+              store.updateSiteTodo(replacement) else { return false }
+        store.scheduleSave()
+        return true
     }
 }

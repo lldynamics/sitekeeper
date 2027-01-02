@@ -95,6 +95,7 @@ def display_path(path: Path) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export Sitekeeper privacy policy from versioned app resources.")
     parser.add_argument("--app-name-zh-Hans", default="工地掌柜")
+    parser.add_argument("--app-name-zh-Hant", default="工地掌櫃")
     parser.add_argument("--app-name-en", default="Sitekeeper")
     parser.add_argument("--support-email", default="support@chengjinfang.com")
     parser.add_argument("--website-root", type=Path, help="Optional apps-site repo root to receive HTML copies.")
@@ -108,16 +109,23 @@ def main() -> None:
 
     titles = {
         "zh-Hans": "隐私政策",
+        "zh-Hant": "隱私權政策",
         "en": "Privacy Policy",
     }
     last_updated_labels = {
         "zh-Hans": "最后更新",
+        "zh-Hant": "最後更新",
         "en": "Last updated",
+    }
+    app_names = {
+        "zh-Hans": args.app_name_zh_Hans,
+        "zh-Hant": args.app_name_zh_Hant,
+        "en": args.app_name_en,
     }
 
     for locale, entry in manifest["locales"].items():
         source = SOURCE_DIR / f"{entry['resource']}.{entry['fileExtension']}"
-        app_name = args.app_name_zh_Hans if locale == "zh-Hans" else args.app_name_en
+        app_name = app_names.get(locale, args.app_name_en)
         body = render_template(source.read_text(encoding="utf-8"), app_name, args.support_email)
         title = titles.get(locale, "Privacy Policy")
         last_updated_label = last_updated_labels.get(locale, "Last updated")
@@ -125,11 +133,12 @@ def main() -> None:
         write_or_check(DOCS_DIR / f"privacy-policy.{locale}.md", markdown, args.check, stale_paths)
 
         if args.website_root:
-            target = (
-                args.website_root / "sitekeeper" / "privacy" / "index.html"
-                if locale == "zh-Hans"
-                else args.website_root / "sitekeeper" / "privacy" / "en" / "index.html"
-            )
+            if locale == "zh-Hans":
+                target = args.website_root / "sitekeeper" / "privacy" / "index.html"
+            elif locale == "zh-Hant":
+                target = args.website_root / "sitekeeper" / "privacy" / "zh-hant" / "index.html"
+            else:
+                target = args.website_root / "sitekeeper" / "privacy" / "en" / "index.html"
             write_or_check(
                 target,
                 html_document(locale, title, last_updated_label, entry["lastUpdatedDisplay"], body),

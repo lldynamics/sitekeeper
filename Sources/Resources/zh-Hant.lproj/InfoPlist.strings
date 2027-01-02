@@ -1,0 +1,9 @@
+"CFBundleDisplayName" = "工地掌櫃";
+"NSCameraUsageDescription" = "用於掃描項目發票、收據、施工資料與隨手記拍照。";
+"NSContactsUsageDescription" = "用於從系統聯絡人匯入項目聯絡人，並支援電話與簡訊聯絡。";
+"NSFaceIDUsageDescription" = "用於在啟用隱私鎖時驗證身分並解鎖應用。";
+"NSLocationWhenInUseUsageDescription" = "用於在浮水印照片中帶入拍攝位置。";
+"NSMicrophoneUsageDescription" = "用於隨手記錄音，以及在隨手記、施工日誌、現場待辦與圖紙問題中聽寫。";
+"NSSpeechRecognitionUsageDescription" = "用於在隨手記、施工日誌、現場待辦與圖紙問題中將語音於本機轉寫為文字。";
+"NSPhotoLibraryUsageDescription" = "用於從相簿選擇項目照片、票據、施工資料與隨手記素材。";
+"NSPhotoLibraryAddUsageDescription" = "用於將浮水印現場照片儲存至系統相簿。";

@@ -9,8 +9,8 @@ enum ProjectDetailAssetActions {
         pageCount: Int,
         projectId: UUID,
         store: DataStore
-    ) -> String? {
-        ProjectDetailFinanceDocumentActions.saveScannedDocument(
+    ) async -> String? {
+        await ProjectDetailFinanceDocumentActions.saveScannedDocument(
             target: target,
             data: data,
             pageCount: pageCount,
@@ -23,7 +23,7 @@ enum ProjectDetailAssetActions {
         ProjectDetailFinanceDocumentActions.previewURL(for: document)
     }
 
-    static func saveDocumentEdit(_ document: ProjectDocument, store: DataStore) {
+    static func saveDocumentEdit(_ document: ProjectDocument, store: DataStore) -> Bool {
         ProjectDetailFinanceDocumentActions.saveDocumentEdit(document, store: store)
     }
 
@@ -33,8 +33,8 @@ enum ProjectDetailAssetActions {
         linkedFinancialRecordId: UUID?,
         ledgerSettings: ProjectDocumentImportLedgerSettings? = nil,
         store: DataStore
-    ) -> [String] {
-        ProjectDetailFinanceDocumentActions.importProjectDocuments(
+    ) async -> [String] {
+        await ProjectDetailFinanceDocumentActions.importProjectDocuments(
             urls,
             projectId: projectId,
             linkedFinancialRecordId: linkedFinancialRecordId,
@@ -60,8 +60,25 @@ enum ProjectDetailAssetActions {
     }
 
     static func saveDrawing(_ updated: ProjectDrawing, store: DataStore) {
-        if store.projectDrawings.contains(where: { $0.id == updated.id }) {
+        if let live = store.projectDrawings.first(where: { $0.id == updated.id && $0.projectId == updated.projectId }) {
             var value = updated
+            // The drawing editor can stay open while the canvas changes.
+            value.fileName = live.fileName
+            value.fileType = live.fileType
+            value.importedAt = live.importedAt
+            value.cadWorkspace = live.cadWorkspace
+            value.pdfWorkspace = live.pdfWorkspace
+            // Preserve new preview links without undoing an explicit unlink in the editor.
+            let pinned = Set(live.pdfWorkspace?.issuePins.map(\.todoID) ?? [])
+            let newPins = pinned.subtracting(updated.pdfWorkspace?.issuePins.map(\.todoID) ?? [])
+            var selected = Set(value.linkedTodoIDs)
+            for id in live.linkedTodoIDs where newPins.contains(id) && selected.insert(id).inserted {
+                value.linkedTodoIDs.append(id)
+            }
+            if !newPins.isEmpty {
+                if value.issueStatus == .none { value.issueStatus = live.issueStatus }
+                if value.issueNote.isEmpty { value.issueNote = live.issueNote }
+            }
             value.version = ProjectDetailDrawingHelper.normalizedVersion(value.version)
             if value.isCurrentVersion {
                 updateCurrentVersionFlags(for: value, store: store)
@@ -85,7 +102,7 @@ enum ProjectDetailAssetActions {
                 recordDrawingOpenFailure(
                     drawingID: drawing.id,
                     availabilityStatus: .missing,
-                    reason: ProjectDetailDrawingHelper.requiresExternalViewer(drawing.fileType) ? message : "",
+                    reason: ProjectDetailDrawingHelper.isCADDrawingFile(drawing.fileType) ? message : "",
                     store: store
                 )
             }
@@ -178,6 +195,8 @@ enum ProjectDetailAssetActions {
     }
 
     static func deleteDrawing(_ drawing: ProjectDrawing, store: DataStore) {
+        guard let current = store.projectDrawings.first(where: { $0.id == drawing.id }) else { return }
+        let retained = store.projectDrawings.filter { $0.id != current.id }.map(\.fileName)
         let deletion = store.removeProjectDrawings(
             ids: Set([drawing.id]),
             audit: DataStoreDeletionAuditContext(
@@ -186,7 +205,7 @@ enum ProjectDetailAssetActions {
                 source: "ProjectDetailView"
             ),
             deferredFileCleanup: DataStoreDeferredFileCleanup.drawingFiles(
-                [drawing.fileName],
+                [current.fileName].excludingFileAliases(in: retained),
                 summary: "projectDetail.drawings"
             ),
             recordsAuditImmediately: true
@@ -196,8 +215,9 @@ enum ProjectDetailAssetActions {
     }
 
     static func timelineDrawings(name: String, relatedDrawings: [ProjectDrawing]) -> [ProjectDrawing] {
-        relatedDrawings
-            .filter { $0.name == name }
+        let key = ProjectDetailDrawingHelper.normalizedDrawingNameKey(name)
+        return relatedDrawings
+            .filter { ProjectDetailDrawingHelper.normalizedDrawingNameKey($0.name) == key }
             .sorted { lhs, rhs in
                 let lv = ProjectDetailDrawingHelper.versionNumber(lhs.version) ?? 0
                 let rv = ProjectDetailDrawingHelper.versionNumber(rhs.version) ?? 0
@@ -209,10 +229,11 @@ enum ProjectDetailAssetActions {
     }
 
     static func updateCurrentVersionFlags(for drawing: ProjectDrawing, store: DataStore) {
+        let key = ProjectDetailDrawingHelper.normalizedDrawingNameKey(drawing.name)
         var drawings = store.projectDrawings
         for index in drawings.indices {
             if drawings[index].projectId == drawing.projectId,
-               drawings[index].name == drawing.name,
+               ProjectDetailDrawingHelper.normalizedDrawingNameKey(drawings[index].name) == key,
                drawings[index].id != drawing.id {
                 drawings[index].isCurrentVersion = false
             }

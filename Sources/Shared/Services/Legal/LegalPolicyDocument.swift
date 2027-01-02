@@ -45,7 +45,7 @@ enum LegalPolicyResourceLoader {
             version: manifest.version,
             localeIdentifier: localeKey,
             lastUpdatedDisplay: locale.lastUpdatedDisplay,
-            body: renderTemplate(body)
+            body: renderTemplate(body, locale: localeKey, bundle: bundle)
         )
     }
 
@@ -70,10 +70,20 @@ enum LegalPolicyResourceLoader {
             if available.contains(normalized) {
                 return normalized
             }
-            if normalized.hasPrefix("zh-Hans"), available.contains("zh-Hans") {
-                return "zh-Hans"
+            if normalized.hasPrefix("zh-Hant")
+                || normalized.hasPrefix("zh-TW")
+                || normalized.hasPrefix("zh-HK")
+                || normalized.hasPrefix("zh-MO") {
+                if available.contains("zh-Hant") {
+                    return "zh-Hant"
+                }
+                if available.contains("zh-Hans") {
+                    return "zh-Hans"
+                }
             }
-            if normalized.hasPrefix("zh-Hant"), available.contains("zh-Hans") {
+            if available.contains("zh-Hans"),
+               normalized == "zh" || normalized.hasPrefix("zh-Hans") ||
+               normalized.hasPrefix("zh-CN") || normalized.hasPrefix("zh-SG") {
                 return "zh-Hans"
             }
             if let base = normalized.split(separator: "-").first.map(String.init),
@@ -84,9 +94,10 @@ enum LegalPolicyResourceLoader {
         return available.contains(defaultLocale) ? defaultLocale : availableLocales.sorted().first
     }
 
-    private static func renderTemplate(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "{APP_NAME}", with: AppBrand.displayName)
+    private static func renderTemplate(_ text: String, locale: String, bundle: Bundle) -> String {
+        let brand = AppLocalization.string("app_brand_display_name", bundle: bundle, language: AppLanguage(rawValue: locale))
+        return text
+            .replacingOccurrences(of: "{APP_NAME}", with: brand)
             .replacingOccurrences(of: "{SUPPORT_EMAIL}", with: AppContact.supportEmail)
     }
 

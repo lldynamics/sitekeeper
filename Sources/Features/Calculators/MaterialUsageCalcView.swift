@@ -2,7 +2,7 @@ import SwiftUI
 
 struct MaterialUsageCalcView: View {
     @State private var materialName = ""
-    @State private var area = ""
+    @State private var area: String
     @State private var consumption = ""
     @State private var coats = "1"
     @State private var waste = "0"
@@ -11,6 +11,14 @@ struct MaterialUsageCalcView: View {
     @State private var resultModel: CalculationResult?
     @State private var didAttemptSubmit = false
     @FocusState private var isInputFocused: Bool
+
+    init(prefill: CADCalculatorPrefill? = nil) {
+        if let sq = prefill?.areaSquareMeters, sq > 0 {
+            _area = State(initialValue: String(format: "%.2f", sq))
+        } else {
+            _area = State(initialValue: "")
+        }
+    }
 
     private var positiveRule: CalculatorNumericFieldRule {
         CalculatorNumericFieldRule(
@@ -98,7 +106,11 @@ struct MaterialUsageCalcView: View {
                 CalculatorResultPanel(cardTitle: calculatorLoc("材料用量与损耗"), result: resultModel)
             }
         }
-        .onChange(of: inputSnapshot) { _, _ in resultModel = nil }
+        .liveCalculator(inputSnapshot, result: resultModel, focus: $isInputFocused, parameters: [
+            .choice(.usageUnit, $unit, "kg", choices: ["kg", "L"]),
+            .number(.usageCoats, $coats, "1", coatsRule),
+            .number(.usageWaste, $waste, "0", wasteRule)
+        ], calculate: calculate)
     }
 
     private func calculate() {
@@ -144,6 +156,11 @@ struct MaterialUsageCalcView: View {
             items.append(CalculationResult.item(calculatorLoc("整包数量"), NSDecimalNumber(decimal: packageCount).stringValue))
             items.append(CalculationResult.item(calculatorLoc("采购余量"), quantityText(DecimalMath.subtract(purchase, unroundedTotal))))
         }
+        presentPurchase(name: name, purchase: purchase, items: items)
+    }
+
+    private func presentPurchase(name: String, purchase: Decimal, items: [CalculationResult.ResultItem]) {
+        var items = items
         items.append(CalculationResult.item(calculatorLoc("建议采购量"), quantityText(purchase)))
         items.append(CalculationResult.item(
             calculatorLoc("采购口径"),

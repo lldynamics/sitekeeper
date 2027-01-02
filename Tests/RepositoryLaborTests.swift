@@ -57,6 +57,7 @@ struct RepositoryLaborTests {
         let query = RepositoryQuery(collection: .laborRecords)
         let before = try await repo.laborPage(query, after: nil, limit: 50)
         #expect(before.summary.total == nil && before.summary.knownSubtotal == 400)
+        #expect(before.summary.unsettledNet == nil)
         #expect(before.summary.unpricedCount == 1 && before.summary.unconfirmedUnitCount == 1)
         var legacy = RepositoryLaborDraft(record: snapshot.laborRecords[0])
         #expect(throws: RepositoryError.invalidLaborValues) { try legacy.command() }
@@ -68,7 +69,39 @@ struct RepositoryLaborTests {
         _ = try await repo.apply([free.command()], expectedRevision: 1)
         let after = try await repo.laborPage(query, after: nil, limit: 50)
         #expect(after.summary.total == 400 && after.summary.unconfirmedUnitCount == 0)
+        #expect(after.summary.unsettledNet == 400)
         #expect(try Data(contentsOf: fixture.source) == fixture.raw)
+    }
+
+    @Test(arguments: [false, true])
+    func unpaidNetIncludesSignedDeductionsAcrossPages(sqlite: Bool) async throws {
+        var snapshot = RepositoryTestFixture.sample()
+        var first = Self.item(workers: "1", hours: "1", rate: "100")
+        first.advanceDeduction = 130
+        var second = Self.item(workers: "1", hours: "1", rate: "80")
+        second.advanceDeduction = 10
+        snapshot.laborRecords = [first, second, Self.item(unit: .legacyUnspecified, settled: true)]
+        let fixture = try RepositoryTestFixture(snapshot: snapshot)
+        defer { fixture.cleanup() }
+        let repo = try await fixture.repository(sqlite: sqlite)
+        var query = RepositoryQuery(collection: .laborRecords)
+        let all = try await repo.laborPage(query, after: nil, limit: 1)
+        #expect(all.summary.confirmedGross == nil && all.summary.unsettledNet == 40)
+        query.laborSettled = false
+        let unpaid = try await repo.laborPage(query, after: nil, limit: 1)
+        #expect(unpaid.summary.confirmedGross == 180 && unpaid.summary.unsettledNet == 40)
+        first.advanceDeduction = 200
+        _ = try await repo.apply([.putLaborRecord(first)], expectedRevision: 0)
+        #expect(try await repo.laborPage(query, after: nil, limit: 1).summary.unsettledNet == -30)
+    }
+
+    @Test func unconfirmedUnitOrUnresolvedDeductionKeepsOnlyHistoricalGross() {
+        for (unit, deduction) in [(LaborWorkloadUnit.legacyUnspecified, ""), (.hour, "待核对")] {
+            var sum = RepositoryLaborAccumulator()
+            sum.add(RepositoryLaborFields(workers: "", hours: "8", unitRate: "50", workloadUnit: unit,
+                teamName: "", workType: "", isSettled: false, advanceDeduction: deduction))
+            #expect(sum.result().knownSubtotal == 400 && sum.result().unsettledNet == nil)
+        }
     }
 
     @Test(arguments: [false, true])

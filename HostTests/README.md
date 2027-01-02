@@ -8,11 +8,14 @@ python3 scripts/tests/run_unit_conversion_host_tests.py
 
 不裁剪、不复制算法，不需要模拟器或第三方依赖。使用正常 SwiftPM 沙箱，失败后停止，不自动换入口重试。
 
-共 9 项测试：直接复用 `Tests/UnitConverterTests.swift` 的原 5 项，新增 4 项对应
+共 12 项测试。主机和应用共用 Swift 6 的 `SitekeeperCalc`。直接复用 `Tests/UnitConversion/UnitConverterTests.swift` 的 8 项，另有 4 项对应
 `Tests/CalculationCoreTests.swift` 中的单位换算契约。原测试、UI、CI 和发布门禁均保留。
 
 | 原测试 | 主机断言 |
 | --- | --- |
+| `extremeValidFactorsCannotProduceAnInfiniteSuccess` | 极小换算系数导致溢出时返回非有限值错误 |
+| `yardAndMetreUseTheInternationalYard` | 国际码与米双向换算 |
+| `tileEstimateAvoidsBinaryFloatingPointOverRounding` | 按十进制面积向上取整，核对片数及箱数 |
 | `meterToFeet` | 1 米 → 3.28084 英尺，误差严格小于 0.001 |
 | `feetToMeter` | 1 英尺 → 0.3048 米，误差严格小于 0.001 |
 | `muToSquareMeter` | 1 亩 → 666.667 平方米，误差严格小于 0.01 |

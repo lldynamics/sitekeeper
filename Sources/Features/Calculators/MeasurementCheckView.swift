@@ -71,7 +71,7 @@ struct MeasurementCheckView: View {
             }
 
             Section {
-                if let errorMessage {
+                if didAttemptSubmit, let errorMessage {
                     Text(errorMessage)
                         .font(.callout)
                         .foregroundStyle(.appRisk)
@@ -95,10 +95,9 @@ struct MeasurementCheckView: View {
                 }
             }
         }
-        .onChange(of: inputSnapshot) { _, _ in
-            resultModel = nil
-            errorMessage = nil
-        }
+        .liveCalculator(inputSnapshot, result: resultModel, focus: $isInputFocused, parameters: [
+            .unit(.checkUnit, $unit, .millimeters)
+        ], calculate: calculate)
     }
 
     private func deletePoint(id: UUID) {
@@ -123,7 +122,7 @@ struct MeasurementCheckView: View {
             } label: {
                 Text(title)
             }
-            if (didAttemptSubmit || !text.wrappedValue.isEmpty),
+            if didAttemptSubmit || !text.wrappedValue.isEmpty,
                MeasurementCheckModel.signedDecimal(text.wrappedValue) == nil {
                 Text(calculatorLoc("请输入有效数值（可为负数）。"))
                     .font(.caption)
@@ -139,37 +138,8 @@ struct MeasurementCheckView: View {
             let summary = try MeasurementCheckModel.evaluate(
                 location: location, targetText: target, toleranceText: tolerance, unit: unit, points: points
             )
-            let percentage = CalculatorFormatting.decimal(
-                Double(summary.withinCount) / Double(summary.points.count) * 100, maxFractionDigits: 2
-            )
-            let summaryItems = [
-                CalculationResult.item(calculatorLoc("部位"), summary.location),
-                CalculationResult.item(calculatorLoc("用户目标值"), valueText(summary.target)),
-                CalculationResult.item(calculatorLoc("用户允许偏差"), "±\(valueText(summary.tolerance))"),
-                CalculationResult.item(
-                    calculatorLoc("范围内数量"),
-                    calculatorLocFormat("%lld / %lld（%@%%）", Int64(summary.withinCount), Int64(summary.points.count), percentage)
-                ),
-                CalculationResult.item(
-                    calculatorLoc("超出自设偏差数量"), String(summary.outsideCount),
-                    status: summary.outsideCount > 0 ? .warning : .normal
-                ),
-                CalculationResult.item(
-                    calculatorLoc("比较说明"),
-                    calculatorLoc("仅按你填写的目标值和允许偏差比较，不代表规范或验收合规结论。")
-                ),
-            ]
-            let pointItems = summary.points.enumerated().map { index, point in
-                CalculationResult.item(
-                    calculatorLocFormat("%lld. %@", Int64(index + 1), point.name),
-                    calculatorLocFormat(
-                        "读数 %@；差值 %@；%@",
-                        valueText(point.reading), signedValueText(point.difference),
-                        calculatorLoc(point.isWithinTolerance ? "在自设范围内" : "超出自设偏差")
-                    ),
-                    status: point.isWithinTolerance ? .normal : .warning
-                )
-            }
+            let summaryItems = measurementSummaryItems(summary)
+            let pointItems = measurementItems(summary)
             var result = CalculationResult(
                 headline: calculatorLocFormat(
                     "%lld 个测点，%lld 个在自设范围内，%lld 个超出",
@@ -195,6 +165,43 @@ struct MeasurementCheckView: View {
         } catch {
             errorMessage = calculatorLoc("无法比较这些读数，请核对输入。")
         }
+    }
+
+    private func measurementItems(_ summary: MeasurementCheckSummary) -> [CalculationResult.ResultItem] {
+        summary.points.enumerated().map { index, point in
+            CalculationResult.item(
+                calculatorLocFormat("%lld. %@", Int64(index + 1), point.name),
+                calculatorLocFormat(
+                    "读数 %@；差值 %@；%@",
+                    valueText(point.reading), signedValueText(point.difference),
+                    calculatorLoc(point.isWithinTolerance ? "在自设范围内" : "超出自设偏差")
+                ),
+                status: point.isWithinTolerance ? .normal : .warning
+            )
+        }
+    }
+
+    private func measurementSummaryItems(_ summary: MeasurementCheckSummary) -> [CalculationResult.ResultItem] {
+        let percentage = CalculatorFormatting.decimal(
+            Double(summary.withinCount) / Double(summary.points.count) * 100, maxFractionDigits: 2
+        )
+        return [
+            CalculationResult.item(calculatorLoc("部位"), summary.location),
+            CalculationResult.item(calculatorLoc("用户目标值"), valueText(summary.target)),
+            CalculationResult.item(calculatorLoc("用户允许偏差"), "±\(valueText(summary.tolerance))"),
+            CalculationResult.item(
+                calculatorLoc("范围内数量"),
+                calculatorLocFormat("%lld / %lld（%@%%）", Int64(summary.withinCount), Int64(summary.points.count), percentage)
+            ),
+            CalculationResult.item(
+                calculatorLoc("超出自设偏差数量"), String(summary.outsideCount),
+                status: summary.outsideCount > 0 ? .warning : .normal
+            ),
+            CalculationResult.item(
+                calculatorLoc("比较说明"),
+                calculatorLoc("仅按你填写的目标值和允许偏差比较，不代表规范或验收合规结论。")
+            ),
+        ]
     }
 
     private func valueText(_ value: Decimal) -> String {

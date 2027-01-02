@@ -2,6 +2,93 @@ import SwiftUI
 import UIKit
 import Foundation
 
+struct TodayFieldReportEntry: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let projects: [Project]
+    let selectedProjectID: UUID?
+    let identifier: String
+    @Binding var destination: UUID?
+    var onSelect: ((UUID) -> Void)?
+
+    // A deleted or otherwise unavailable selection must never resolve to a different project.
+    static func target(in projects: [Project], selectedID: UUID?) -> Project? {
+        if let selectedID { return projects.first { $0.id == selectedID } }
+        return projects.count == 1 ? projects.first : nil
+    }
+
+    var body: some View {
+        let project = Self.target(in: projects, selectedID: selectedProjectID)
+        let detail = project?.name ?? AppLocalization.string(projects.isEmpty ? "暂无项目" : "选择项目")
+        Group {
+            if project == nil && !projects.isEmpty {
+                Menu {
+                    ForEach(projects) { choice in
+                        Button {
+                            onSelect?(choice.id)
+                            destination = choice.id
+                        } label: {
+                            Text(choice.name)
+                            if !choice.location.isEmpty { Text(choice.location) }
+                        }
+                        .accessibilityIdentifier("\(identifier)-project-\(choice.id.uuidString)")
+                    }
+                } label: {
+                    label(detail: detail, symbol: "chevron.up.chevron.down")
+                }
+                .menuIndicator(.hidden)
+            } else {
+                Button {
+                    destination = project?.id
+                } label: {
+                    label(detail: detail, symbol: "chevron.right")
+                }
+                .disabled(project == nil)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(AppLocalization.string("fieldReport.today"))
+        .accessibilityValue(detail)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func label(detail: String, symbol: String) -> some View {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppSpacing.tight))
+            : AnyLayout(HStackLayout(spacing: AppSpacing.tight))
+        return HStack(spacing: AppSpacing.tight) {
+            layout {
+                Label(AppLocalization.string("fieldReport.today"), systemImage: "doc.text.image")
+                    .font(.headline)
+                    .layoutPriority(1)
+                if !stacked { Spacer(minLength: 0) }
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.secondary)
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: symbol).font(.subheadline.weight(.semibold))
+        }
+        .foregroundStyle(Color.appPrimaryAction)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+extension View {
+    func todayFieldReportDestination(_ destination: Binding<UUID?>, projects: [Project]) -> some View {
+        navigationDestination(item: destination) { id in
+            if let project = TodayFieldReportEntry.target(in: projects, selectedID: id) {
+                ProjectFieldReportView(project: project)
+            } else {
+                ContentUnavailableView(AppLocalization.string("暂无项目"), systemImage: "folder")
+            }
+        }
+    }
+}
+
 enum DailyLogMode: String, CaseIterable {
     case list
     case calendar
@@ -29,23 +116,23 @@ struct CalendarDayCell: View {
                 if let date {
                     Text("\(Calendar.current.component(.day, from: date))")
                         .font(.caption.weight(isSelected || isToday ? .bold : .regular))
-                        .foregroundStyle(isSelected ? .white : .primary)
+                        .foregroundStyle(isSelected ? Color.appOnPrimaryButton : Color.primary)
                     HStack(spacing: 2) {
                         if !logs.isEmpty {
                             Circle()
-                                .fill(isSelected ? Color.white : Color.appPrimaryAction)
+                                .fill(isSelected ? Color.appOnPrimaryButton : Color.appPrimaryAction)
                                 .frame(width: 5, height: 5)
                             if logs.contains(where: { !$0.photoAttachments.isEmpty }) {
                                 Image(systemName: "camera.fill")
                                     .font(.caption2.weight(.bold))
-                                    .foregroundStyle(isSelected ? .white : Color.appDoc)
+                                    .foregroundStyle(isSelected ? Color.appOnPrimaryButton : Color.appDoc)
                             }
                         }
                     }
                     .frame(height: 8)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 42)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 8)
                     .fill(backgroundColor)
@@ -66,7 +153,7 @@ struct CalendarDayCell: View {
 
     private var backgroundColor: Color {
         if date == nil { return .clear }
-        if isSelected { return .appPrimaryAction }
+        if isSelected { return .appPrimaryButtonFill }
         if !logs.isEmpty { return Color.appPrimarySurfaceSubtle }
         return Color(uiColor: .secondarySystemGroupedBackground)
     }
@@ -119,6 +206,7 @@ struct DailyLogSeedPhoto {
 
 struct PhotoWallItem: Identifiable {
     var id: UUID { photo.id }
+    var selectionKey: String { "\(logId.uuidString)-\(photo.id.uuidString)" }
     let logId: UUID
     let logDate: BusinessDateValue
     let projectId: UUID?

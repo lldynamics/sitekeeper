@@ -1,35 +1,5 @@
 import SwiftUI
 
-let constructionMethodDeleteUndoHint = AppLocalization.string("删除后可在提示中撤销，附件会延迟清理。")
-
-func constructionMethodShareText(_ method: ConstructionMethod) -> String {
-    let title = method.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? AppLocalization.string("未命名工艺") : method.title
-    let trade = method.trade.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? AppLocalization.string("未分类") : method.trade
-    let steps = method.procedureSteps.isEmpty ? AppLocalization.string("暂无") : method.procedureSteps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
-    let quality = method.qualityChecklist.isEmpty ? AppLocalization.string("暂无") : method.qualityChecklist.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
-    let safety = method.safetyChecklist.isEmpty ? AppLocalization.string("暂无") : method.safetyChecklist.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
-    let tutorial = method.tutorialBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? AppLocalization.string("暂无") : method.tutorialBody.trimmingCharacters(in: .whitespacesAndNewlines)
-    return """
-    \(title)
-    \(String(format: AppLocalization.string("专业：%@"), trade))
-    \(String(format: AppLocalization.string("版本：%@"), method.versionName.isEmpty ? "V1" : method.versionName))
-    \(String(format: AppLocalization.string("状态：%@"), method.publishStatus.displayName))
-    \(String(format: AppLocalization.string("更新：%@"), Formatters.displayDateText(method.updatedAt)))
-
-    \(AppLocalization.string("施工步骤："))
-    \(steps)
-
-    \(AppLocalization.string("质量检查项："))
-    \(quality)
-
-    \(AppLocalization.string("安全注意项："))
-    \(safety)
-
-    \(AppLocalization.string("完整教程："))
-    \(tutorial)
-    """
-}
-
 struct ConstructionMethodDetailInlineView: View {
     @Environment(DataStore.self) private var store
     let methodID: UUID
@@ -52,11 +22,11 @@ struct ConstructionMethodDetailInlineView: View {
                 )
                     .toolbar {
                         ToolbarItemGroup(placement: .topBarTrailing) {
-                            ShareLink(item: constructionMethodShareText(method)) {
-                                Label(AppLocalization.string("分享"), systemImage: "square.and.arrow.up")
-                            }
-                            Button(AppLocalization.string("编辑")) { editingMethod = method }
-                            Button(AppLocalization.string("删除"), role: .destructive) { showDeleteConfirm = true }
+                            methodActionToolbar(
+                                method: method,
+                                onEdit: { editingMethod = method },
+                                onDelete: { showDeleteConfirm = true }
+                            )
                         }
                     }
             } else {
@@ -126,16 +96,14 @@ struct ConstructionMethodDetailView: View {
                 }
                 if let method {
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        ShareLink(item: constructionMethodShareText(method)) {
-                            Label(AppLocalization.string("分享"), systemImage: "square.and.arrow.up")
-                        }
-                        Button(AppLocalization.string("编辑")) {
-                            onEdit(method)
-                            editingMethod = method
-                        }
-                        Button(AppLocalization.string("删除"), role: .destructive) {
-                            showDeleteConfirm = true
-                        }
+                        methodActionToolbar(
+                            method: method,
+                            onEdit: {
+                                onEdit(method)
+                                editingMethod = method
+                            },
+                            onDelete: { showDeleteConfirm = true }
+                        )
                     }
                 }
             }
@@ -181,17 +149,10 @@ struct ConstructionMethodDetailContent: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(method.title.isEmpty ? AppLocalization.string("未命名工艺") : method.title)
                         .font(.title3.weight(.semibold))
-                    HStack(spacing: 10) {
-                        Label(method.trade.isEmpty ? AppLocalization.string("未分类") : method.trade, systemImage: "tag")
-                        Label(method.versionName.isEmpty ? "V1" : method.versionName, systemImage: "number")
-                        Label(method.publishStatus.displayName, systemImage: method.publishStatus == .published ? "checkmark.seal.fill" : "doc.badge.clock")
-                        Label(String(format: AppLocalization.string("更新于 %@"), Formatters.displayDateText(method.updatedAt)), systemImage: "clock")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    if let sourceURL = URL(string: method.sourceURL), !method.sourceID.isEmpty {
+                    ConstructionMethodMetadataTags(method: method)
+                    if let sourceURL = ConstructionMethodLinks.webURL(method.sourceURL), let host = sourceURL.host, !method.sourceID.isEmpty {
                         Link(destination: sourceURL) {
-                            Label(AppLocalization.string("查看工程知识网站原文"), systemImage: "globe.asia.australia")
+                            Label(host, systemImage: "globe.asia.australia")
                                 .font(.caption.weight(.semibold))
                         }
                     }
@@ -237,6 +198,7 @@ struct ConstructionMethodDetailContent: View {
                 method: method,
                 action: action,
                 projects: store.projects,
+                suggestedProjectID: store.currentEntryProjectID,
                 onSave: createReference(_:projectId:)
             )
         }
@@ -313,9 +275,9 @@ private struct ConstructionMethodKnowledgeReferencesBlock: View {
                 Label(AppLocalization.string("来源与关联资料"), systemImage: "link")
                     .font(.headline)
 
-                if let sourceURL = normalizedURL(method.sourceURL) {
+                if let sourceURL = ConstructionMethodLinks.webURL(method.sourceURL), let host = sourceURL.host {
                     Link(destination: sourceURL) {
-                        Label(AppLocalization.string("来源网站原文"), systemImage: "globe.asia.australia")
+                        Label(host, systemImage: "globe.asia.australia")
                             .font(.callout.weight(.semibold))
                     }
                 }
@@ -340,7 +302,7 @@ private struct ConstructionMethodKnowledgeReferencesBlock: View {
                         Text(AppLocalization.string("相关规范"))
                             .font(.subheadline.weight(.semibold))
                         ForEach(standards, id: \.self) { value in
-                            if let url = normalizedURL(value) {
+                            if let url = ConstructionMethodLinks.webURL(value) {
                                 Link(destination: url) {
                                     Label(value, systemImage: "doc.text")
                                         .font(.callout)
@@ -386,7 +348,7 @@ private struct ConstructionMethodKnowledgeReferencesBlock: View {
                     let displayTitle = link.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? fallbackTitle
                         : link.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let url = normalizedURL(link.href) {
+                    if let url = ConstructionMethodLinks.webURL(link.href) {
                         Link(destination: url) {
                             Label(displayTitle, systemImage: icon)
                                 .font(.callout)
@@ -398,16 +360,6 @@ private struct ConstructionMethodKnowledgeReferencesBlock: View {
                 }
             }
         }
-    }
-
-    private func normalizedURL(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
-            return nil
-        }
-        return url
     }
 
     private func normalizedStandards(_ standards: [String]) -> [String] {

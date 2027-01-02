@@ -11,17 +11,19 @@ struct ToolRow: View {
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(color.opacity(0.12))
+                RoundedRectangle(cornerRadius: AppCornerRadius.small + 2, style: .continuous)
+                    .fill(color.opacity(0.13))
+                RoundedRectangle(cornerRadius: AppCornerRadius.small + 2, style: .continuous)
+                    .stroke(color.opacity(0.28), lineWidth: 1)
                 Image(systemName: icon)
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(color)
             }
-            .frame(width: 36, height: 36)
+            .frame(width: 38, height: 38)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.body.weight(.medium))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(.primary)
                 Text(desc)
                     .font(.caption)

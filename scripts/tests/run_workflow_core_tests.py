@@ -14,7 +14,7 @@ else:
 src=dest/'Sources/sitekeeper';test=dest/'Tests/CoreTests'
 src.mkdir(parents=True,exist_ok=True);test.mkdir(parents=True,exist_ok=True)
 files=list((root/'Sources/Shared/Models').rglob('*.swift'))
-files += [root/'Sources/Shared/Helpers'/name for name in ['DecimalFieldStorage.swift','DecimalValueObjects.swift','ExactDecimalCoefficient.swift','NumericInputSupport.swift','DataValueParser.swift','CodableEnumFallbacks.swift','BusinessDateValue.swift','Formatters.swift','AppPolicyAndBrand.swift']]
+files += [root/'Sources/Shared/Helpers'/name for name in ['DecimalFieldStorage.swift','DecimalValueObjects.swift','ExactDecimalCoefficient.swift','NumericInputSupport.swift','DataValueParser.swift','CodableEnumFallbacks.swift','BusinessDateValue.swift','Formatters.swift', 'Formatters+CurrencySpellout.swift','AppPolicyAndBrand.swift']]
 files += [root/name for name in ['Sources/Shared/Services/Finances/BusinessWorkflowStore.swift','Sources/Shared/Services/Finances/ProjectPaymentService.swift','Sources/Shared/Services/Projects/MaterialWarehouseWorkflow.swift','Sources/Shared/Services/Repository/RepositoryMaterialArithmetic.swift','Sources/Shared/Services/Backups/BackupSnapshot.swift','Sources/Shared/Services/Finances/ProjectPaymentMetrics.swift','Sources/Shared/Services/Finances/ProjectFinancialMetrics.swift','Sources/Shared/Services/Finances/BusinessWorkflowError.swift','Sources/Shared/Services/Persistence/DataStore/SnapshotSectionEncoder.swift','Sources/Shared/Helpers/RecordPage.swift']]
 manifest={}
 for index,p in enumerate(files):
@@ -24,6 +24,18 @@ for index,p in enumerate(files):
  (src/(str(index)+'_'+p.name)).write_bytes(data);manifest[str(p.relative_to(root))]={'source_sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'compiled_sha256':hashlib.sha256(data).hexdigest(),'extracted_prefix':data!=p.read_bytes()}
 # Exact model declarations extracted from iOS storage files. Device I/O is excluded.
 blocks=[]
+from backup_host_support import include_display_models, include_archive_error, include_cad_models
+include_display_models(root, manifest, blocks)
+# Exercise the production pagination rule here. The full PNG/ZIP round trip
+# remains in the iOS LargeDataOptimizationTests suite.
+renderer = root / "Sources/Features/Checklists/Materials/MaterialSheetExportRenderer.swift"
+text = renderer.read_text()
+start = text.index("    static let rowsPerImage")
+end = text.index("    static func writeImages(", start)
+blocks.append("enum MaterialSheetExportRenderer {\n" + text[start:end] + "}")
+manifest[str(renderer.relative_to(root))] = {"source_sha256": hashlib.sha256(renderer.read_bytes()).hexdigest(), "extracted": True}
+include_cad_models(root, manifest, blocks)
+include_archive_error(root, manifest, blocks)
 for name,token in [('Photos/PhotoStorage.swift','struct PhotoBackupFile:'),('Drawings/DrawingStorage.swift','struct DrawingBackupFile:'),('Documents/ProjectDocumentStorage.swift','struct ProjectDocumentBackupFile:'),('QuickNotes/QuickNoteAttachmentStorage.swift','struct QuickNoteAttachmentBackupFile:')]:
  p=root/'Sources/Shared/Services/Storage'/name;s=p.read_text();start=s.index(token);end=s.index('\n}',start)+2;blocks.append(s[start:end]);manifest[str(p.relative_to(root))]={'source_sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'extracted':True}
 p=root/'Sources/Shared/Services/Notifications/DueReminderPlanBuilder.swift';s=p.read_text();blocks.append(s[:s.index('extension DueReminderSnapshot')]);blocks.append(s[s.index('struct DueReminderPlan:'):]);manifest[str(p.relative_to(root))]={'source_sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'extracted':True}
@@ -35,7 +47,11 @@ for relative in ['Sources/Shared/Services/Drafts/BusinessDraftStore.swift','Sour
 (src/'PortableBoundarySupport.swift').write_text('import Foundation\n\n'+'\n\n'.join(blocks)+'''\n
 // Display adapters only; localization, UIKit, DataStore and disk transactions
 // are deliberately outside this host harness's acceptance scope.
-enum AppLocalization { static func string(_ key: String.LocalizationValue) -> String { String(localized: key) } }
+enum AppLocalization {
+    static func string(_ key: String.LocalizationValue, language: AppLanguage? = nil) -> String {
+        String(localized: key, locale: language?.preferredLocale ?? .current)
+    }
+}
 enum ReportBuilder { static func money(_ value: MoneyValue) -> String { value.wireText } }
 ''')
 for name in ['BusinessWorkflowOptimizationTests.swift','LargeDataOptimizationTests.swift','BusinessWorkflowServiceTests.swift']:

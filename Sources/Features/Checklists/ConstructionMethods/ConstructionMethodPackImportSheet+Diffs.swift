@@ -111,6 +111,17 @@ extension ConstructionMethodPackImportSheet {
         let mapped = pack.constructionMethod(existing: existing)
         var changes: [ImportFieldChange] = []
 
+        appendMetadataChanges(from: existing, to: mapped, changes: &changes)
+        appendChecklistChanges(from: existing, to: mapped, changes: &changes)
+        appendSourceChanges(from: existing, to: mapped, changes: &changes)
+
+        let kind: ImportDiffPreview.Kind = changes.isEmpty ? .unchanged : .updated
+        return ImportDiffPreview(pack: pack, kind: kind, changes: changes)
+    }
+
+    private func appendMetadataChanges(
+        from existing: ConstructionMethod, to mapped: ConstructionMethod, changes: inout [ImportFieldChange]
+    ) {
         appendStringChange(
             changes: &changes,
             key: "title",
@@ -139,6 +150,11 @@ extension ConstructionMethodPackImportSheet {
             before: existing.publishStatus.rawValue,
             after: mapped.publishStatus.rawValue
         )
+    }
+
+    private func appendChecklistChanges(
+        from existing: ConstructionMethod, to mapped: ConstructionMethod, changes: inout [ImportFieldChange]
+    ) {
         appendBodyChange(
             changes: &changes,
             key: "tutorialBody",
@@ -167,6 +183,11 @@ extension ConstructionMethodPackImportSheet {
             before: existing.safetyChecklist,
             after: mapped.safetyChecklist
         )
+    }
+
+    private func appendSourceChanges(
+        from existing: ConstructionMethod, to mapped: ConstructionMethod, changes: inout [ImportFieldChange]
+    ) {
         appendStringChange(
             changes: &changes,
             key: "sourceURL",
@@ -209,9 +230,6 @@ extension ConstructionMethodPackImportSheet {
             before: existing.relatedArticles,
             after: mapped.relatedArticles
         )
-
-        let kind: ImportDiffPreview.Kind = changes.isEmpty ? .unchanged : .updated
-        return ImportDiffPreview(pack: pack, kind: kind, changes: changes)
     }
 
     func appendStringChange(

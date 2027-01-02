@@ -7,7 +7,6 @@ struct ProjectBookkeepingView: View {
     let supplierProfiles: [SupplierProfile]
     let projectContacts: [ProjectContact]
     let projects: [Project]
-    let allFinancialRecords: [ProjectFinancialRecord]
     let allProjectDocuments: [ProjectDocument]
     let projectCustomerName: String
     let linkedDocuments: (ProjectFinancialRecord) -> [ProjectDocument]
@@ -29,23 +28,38 @@ struct ProjectBookkeepingView: View {
     @State private var endDate = Date()
 
     var body: some View {
-        let matching = filteredRecords
+        let receiptLinks = ProjectFinancialReceiptLinks(documents: allProjectDocuments)
+        let hasLinkedDocument = receiptLinks.containsDocument(for:)
+        let matching = filteredRecords(hasLinkedDocument: hasLinkedDocument)
+        let unattachedCount = ProjectFinancialMetrics.missingReceiptRecords(records, hasLinkedDocument: hasLinkedDocument).count
+        let unsettled = unsettledRecords
+        let directory = BookCounterpartyDirectory(records: records, supplierProfiles: supplierProfiles,
+            projectContacts: projectContacts.filter { $0.isLinked(to: projectID) }, projectCustomerName: projectCustomerName)
+        let counterparties = directory.counterpartySummaries(hasLinkedDocument: hasLinkedDocument)
         let ledgerPage = RecordPage(matching, index: ledgerPageIndex)
-        let unsettledPage = RecordPage(unsettledRecords, index: unsettledPageIndex)
-        let counterpartyPage = RecordPage(counterpartySummaries, index: counterpartyPageIndex)
+        let unsettledPage = RecordPage(unsettled, index: unsettledPageIndex)
+        let counterpartyPage = RecordPage(counterparties, index: counterpartyPageIndex)
+        let currentProject = projects.first(where: { $0.id == projectID })
+        let incomeTotal = totalIncome
+        let expenseTotal = totalExpense
+        let netTotal: MoneyValue? = {
+            guard let incomeTotal, let expenseTotal else { return nil }
+            let value = incomeTotal - expenseTotal
+            return value.isValid ? value : nil
+        }()
         Group {
-            if let project = projects.first(where: { $0.id == projectID }) {
+            if let project = currentProject {
                 let explanation = ProjectPaidAmountExplanation(project: project, records: records)
                 Section(AppLocalization.string("paid_explanation_title")) {
-                    LabeledContent(AppLocalization.string("paid_explanation_current"), value: ReportBuilder.money(explanation.effectivePaidAmount))
+                    LabeledContent(AppLocalization.string("paid_explanation_current"), value: AppPrivacyMask.displayMoney(explanation.effectivePaidAmount))
                     LabeledContent(AppLocalization.string("paid_explanation_source"), value: explanation.source.displayName)
                     LabeledContent(
                         AppLocalization.string("paid_explanation_manual"),
                         value: explanation.manualPaidAmount.isEmpty
                             ? AppLocalization.string("paid_explanation_manual_empty")
-                            : ReportBuilder.money(explanation.manualPaidAmount)
+                            : AppPrivacyMask.displayMoney(explanation.manualPaidAmount)
                     )
-                    LabeledContent(AppLocalization.string("paid_explanation_recorded"), value: ReportBuilder.money(explanation.recordedCollectionAmount))
+                    LabeledContent(AppLocalization.string("paid_explanation_recorded"), value: AppPrivacyMask.displayMoney(explanation.recordedCollectionAmount))
                     Text(AppLocalization.string("paid_explanation_rule"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -81,7 +95,7 @@ struct ProjectBookkeepingView: View {
                     Label(AppLocalization.string("分期收付款"), systemImage: "calendar.badge.clock")
                 }
                 .accessibilityIdentifier("project.payment-plans")
-                if let project = projects.first(where: { $0.id == projectID }) {
+                if let project = currentProject {
                     NavigationLink { ProjectWarehouseView(project: project) } label: {
                         Label(AppLocalization.string("项目仓库"), systemImage: "shippingbox")
                     }
@@ -92,9 +106,13 @@ struct ProjectBookkeepingView: View {
                 } label: {
                     Label(AppLocalization.string("记账"), systemImage: "plus.circle.fill")
                 }
-                LabeledContent(AppLocalization.string("正式收入"), value: strictAmountText(totalIncome))
-                LabeledContent(AppLocalization.string("正式支出"), value: strictAmountText(totalExpense))
-                LabeledContent(AppLocalization.string("正式净额"), value: strictAmountText(totalNet))
+                NavigationLink { BatchReceiptOCRQueueView(projectID: projectID) } label: {
+                    Label(AppLocalization.string("finance.batchOCR.entryTitle"), systemImage: "doc.viewfinder.fill")
+                }
+                .accessibilityIdentifier("project.batch-receipt-ocr")
+                LabeledContent(AppLocalization.string("正式收入"), value: strictAmountText(incomeTotal))
+                LabeledContent(AppLocalization.string("正式支出"), value: strictAmountText(expenseTotal))
+                LabeledContent(AppLocalization.string("正式净额"), value: strictAmountText(netTotal))
                 LabeledContent(AppLocalization.string("未附票据"), value: String(format: AppLocalization.string("%lld 笔"), Int64(unattachedCount)))
                 Text(AppLocalization.string("汇总、往来与缺票统计仅计入正式账目。"))
                     .font(.footnote)
@@ -102,20 +120,12 @@ struct ProjectBookkeepingView: View {
             }
 
             Section(AppLocalization.string("往来单位")) {
-                if counterpartySummaries.isEmpty {
+                if counterparties.isEmpty {
                     ProjectInlineEmptyState(AppLocalization.string("还没有往来单位"), systemImage: "person.2")
                 } else {
                     ForEach(counterpartyPage.items) { summary in
                         NavigationLink {
-                            BookCounterpartyDetailView(
-                                summary: summary,
-                                records: counterpartyRecords(for: summary.name),
-                                projectsByID: projectNameByID,
-                                suppliers: matchingSuppliers(for: summary.name),
-                                contacts: matchingContacts(for: summary.name),
-                                hasLinkedDocument: hasLinkedDocument(_:),
-                                onEdit: onEdit
-                            )
+                            LiveBookCounterpartyDetail(projectID: projectID, key: summary.id, onEdit: onEdit)
                         } label: {
                             BookCounterpartySummaryRow(summary: summary)
                         }
@@ -125,8 +135,8 @@ struct ProjectBookkeepingView: View {
                 }
             }
 
-            Section(String(format: AppLocalization.string("未结清 (%lld)"), Int64(unsettledRecords.count))) {
-                if unsettledRecords.isEmpty {
+            Section(String(format: AppLocalization.string("未结清 (%lld)"), Int64(unsettled.count))) {
+                if unsettled.isEmpty {
                     ProjectInlineEmptyState(AppLocalization.string("没有未结清记录"), systemImage: "checkmark.seal")
                 } else {
                     ForEach(unsettledPage.items) { record in
@@ -140,14 +150,14 @@ struct ProjectBookkeepingView: View {
                                     .foregroundStyle(Color.appWarning)
                             }
                             HStack(spacing: AppSpacing.tight) {
-                                Text(counterpartyDisplayName(record.counterparty))
+                                Text(directory.counterpartyDisplayName(record.counterparty))
                                 Text(record.normalizedDirection.displayName)
                                     .foregroundStyle(record.normalizedDirection == .income ? Color.appSuccess : .appRisk)
-                                Text(ReportBuilder.money(record.amount))
+                                Text(AppPrivacyMask.displayMoney(record.amount))
                             }
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                            BookCounterpartyMatchStrip(match: counterpartyMatch(for: record.counterparty))
+                            BookCounterpartyMatchStrip(match: directory.counterpartyMatch(for: record.counterparty))
                         }
                     }
                     RecordPageControls(index: unsettledPage.index, count: unsettledPage.count, selection: $unsettledPageIndex)
@@ -199,8 +209,8 @@ struct ProjectBookkeepingView: View {
                 }
             }
 
-            Section(String(format: AppLocalization.string("流水 (%lld)"), Int64(filteredRecords.count))) {
-                if filteredRecords.isEmpty {
+            Section(String(format: AppLocalization.string("流水 (%lld)"), Int64(matching.count))) {
+                if matching.isEmpty {
                     ProjectInlineEmptyState(
                         records.isEmpty ? AppLocalization.string("还没有账目") : AppLocalization.string("没有匹配账目"),
                         systemImage: "tray",
@@ -277,21 +287,26 @@ private struct ProjectCostBasisSection: View {
     }
 
     private func amountText(_ amount: MoneyValue?) -> String {
-        amount.map(ReportBuilder.money) ?? AppLocalization.string("cost_basis_unknown")
+        amount.map { AppPrivacyMask.displayMoney($0) } ?? AppLocalization.string("cost_basis_unknown")
     }
 }
 
 private extension ProjectBookkeepingView {
-    private var filteredRecords: [ProjectFinancialRecord] {
-        records.filter { record in
+    private func filteredRecords(hasLinkedDocument: (ProjectFinancialRecord) -> Bool) -> [ProjectFinancialRecord] {
+        let calendar = Calendar.current
+        let dayRange: Range<Date>? = if useDateRange {
+            calendar.startOfDay(for: min(startDate, endDate))
+                ..< ProjectDayContext(now: max(startDate, endDate), calendar: calendar).nextDayStart
+        } else {
+            nil
+        }
+        return records.filter { record in
             if !directionFilter.matches(record) { return false }
             if !categoryFilter.matches(record) { return false }
-            if !attachmentFilter.matches(record, linkedDocuments: linkedDocuments) { return false }
+            if !attachmentFilter.matches(record, hasLinkedDocument: hasLinkedDocument) { return false }
             if !outstandingFilter.matches(record) { return false }
-            if useDateRange {
-                guard let date = Formatters.date.date(from: record.date) else { return false }
-                let endOfDay = Calendar.current.date(bySettingHour: 23, minute: 59, second: 59, of: endDate) ?? endDate
-                if date < startDate || date > endOfDay { return false }
+            if let dayRange {
+                guard let date = record.date.date(in: calendar.timeZone), dayRange.contains(date) else { return false }
             }
             return true
         }
@@ -305,12 +320,6 @@ private extension ProjectBookkeepingView {
         strictLedgerTotal(records.filter { $0.isExpenseDirection })
     }
 
-    private var totalNet: MoneyValue? {
-        guard let income = totalIncome, let expense = totalExpense else { return nil }
-        let value = income - expense
-        return value.isValid ? value : nil
-    }
-
     private func strictLedgerTotal(_ candidates: [ProjectFinancialRecord]) -> MoneyValue? {
         var total = MoneyValue.zero
         for record in candidates where record.projectId == projectID && record.countsInBusinessMetrics {
@@ -322,73 +331,12 @@ private extension ProjectBookkeepingView {
     }
 
     private func strictAmountText(_ value: MoneyValue?) -> String {
-        value.map(ReportBuilder.money) ?? AppLocalization.string("cost_basis_unknown")
-    }
-
-    private var unattachedCount: Int {
-        ProjectFinancialMetrics.missingReceiptRecords(records) { linkedDocuments($0).isEmpty == false }.count
-    }
-
-    private var projectNameByID: [UUID: String] {
-        Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0.name) })
-    }
-
-    private var counterpartySummaries: [BookCounterpartySummary] {
-        let grouped = Dictionary(grouping: ProjectFinancialMetrics.businessRecords(records)) { record in
-            counterpartyDisplayName(record.counterparty)
-        }
-        let matchLookup = grouped.keys.reduce(into: [String: BookCounterpartyMatch]()) { result, name in
-            result[name] = counterpartyMatch(for: name)
-        }
-        return grouped.map { name, rows in
-            let income = rows
-                .filter { $0.normalizedDirection == .income }
-                .reduce(MoneyValue.zero) { $0 + $1.amount }
-            let expense = rows
-                .filter { $0.normalizedDirection == .expense }
-                .reduce(MoneyValue.zero) { $0 + $1.amount }
-            let unsettledRows = rows.filter(isUnsettled)
-            let unsettled = unsettledRows.count
-            let receivable = unsettledRows
-                .filter { $0.normalizedDirection == .income }
-                .reduce(MoneyValue.zero) { $0 + $1.amount }
-            let payable = unsettledRows
-                .filter { $0.normalizedDirection == .expense }
-                .reduce(MoneyValue.zero) { $0 + $1.amount }
-            let missingReceipts = rows.filter(isMissingReceipt).count
-            let match = matchLookup[name] ?? .none
-            return BookCounterpartySummary(
-                name: name,
-                incomeAmount: income,
-                expenseAmount: expense,
-                receivableAmount: receivable,
-                payableAmount: payable,
-                unsettledCount: unsettled,
-                missingReceiptCount: missingReceipts,
-                match: match,
-                kind: counterpartyKind(for: name, match: match)
-            )
-        }
-        .sorted { lhs, rhs in
-            if lhs.unsettledCount != rhs.unsettledCount {
-                return lhs.unsettledCount > rhs.unsettledCount
-            }
-            if lhs.missingReceiptCount != rhs.missingReceiptCount {
-                return lhs.missingReceiptCount > rhs.missingReceiptCount
-            }
-            if lhs.totalOutstandingAmount != rhs.totalOutstandingAmount {
-                return lhs.totalOutstandingAmount > rhs.totalOutstandingAmount
-            }
-            if lhs.turnoverAmount != rhs.turnoverAmount {
-                return lhs.turnoverAmount > rhs.turnoverAmount
-            }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
+        value.map { AppPrivacyMask.displayMoney($0) } ?? AppLocalization.string("cost_basis_unknown")
     }
 
     private var unsettledRecords: [ProjectFinancialRecord] {
         records
-            .filter(isUnsettled)
+            .filter(\.isUnsettledFinancial)
             .sorted {
                 if $0.dueDate != $1.dueDate { return $0.dueDate < $1.dueDate }
                 return $0.date > $1.date
@@ -404,10 +352,6 @@ private extension ProjectBookkeepingView {
         case .missingReceipt:
             return AppLocalization.string("缺票")
         }
-    }
-
-    private var unfilledCounterpartyName: String {
-        AppLocalization.string("未填写单位")
     }
 
     private func resetToDefaultFilters() {
@@ -435,104 +379,5 @@ private extension ProjectBookkeepingView {
             outstandingFilter = .all
             useDateRange = false
         }
-    }
-
-    private func isUnsettled(_ record: ProjectFinancialRecord) -> Bool {
-        record.normalizedStatus == .active
-            && !record.dueDate.isEmpty
-    }
-
-    private func isMissingReceipt(_ record: ProjectFinancialRecord) -> Bool {
-        record.countsInBusinessMetrics && record.requiresAttachment && linkedDocuments(record).isEmpty
-    }
-
-    private func hasLinkedDocument(_ record: ProjectFinancialRecord) -> Bool {
-        if !record.linkedDocumentIds.isEmpty {
-            return true
-        }
-        return allProjectDocuments.contains { $0.linkedFinancialRecordId == record.id }
-    }
-
-    private func counterpartyDisplayName(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? unfilledCounterpartyName : trimmed
-    }
-
-    private func counterpartyRecords(for name: String) -> [ProjectFinancialRecord] {
-        allFinancialRecords.filter { counterpartyDisplayName($0.counterparty) == name }
-    }
-
-    private func matchingSuppliers(for name: String) -> [SupplierProfile] {
-        let source = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty, source != unfilledCounterpartyName else { return [] }
-        return supplierProfiles
-            .filter { supplier in
-                isLooseCounterpartyMatch(source, supplier.name)
-                    || isLooseCounterpartyMatch(source, supplier.contact)
-            }
-            .sorted { lhs, rhs in
-                lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
-    }
-
-    private func matchingContacts(for name: String) -> [ProjectContact] {
-        let source = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty, source != unfilledCounterpartyName else { return [] }
-        return projectContacts
-            .filter { contact in
-                isLooseCounterpartyMatch(source, contact.company)
-                    || isLooseCounterpartyMatch(source, contact.name)
-            }
-            .sorted { lhs, rhs in
-                if lhs.role != rhs.role {
-                    return lhs.roleDisplayName.localizedStandardCompare(rhs.roleDisplayName) == .orderedAscending
-                }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
-    }
-
-    private func counterpartyMatch(for rawName: String) -> BookCounterpartyMatch {
-        let source = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty, source != unfilledCounterpartyName else {
-            return .none
-        }
-        let supplier = supplierProfiles.first { supplier in
-            isLooseCounterpartyMatch(source, supplier.name)
-        }
-        let contact = projectContacts.first { contact in
-            isLooseCounterpartyMatch(source, contact.company)
-                || isLooseCounterpartyMatch(source, contact.name)
-        }
-        return BookCounterpartyMatch(supplier: supplier, contact: contact)
-    }
-
-    private func counterpartyKind(for name: String, match: BookCounterpartyMatch) -> BookCounterpartyKind {
-        if match.supplier != nil {
-            return .supplier
-        }
-        if let contact = match.contact {
-            switch contact.normalizedRole {
-            case .supplier:
-                return .supplier
-            case .team:
-                return .team
-            case .customer, .owner:
-                return .customer
-            case .supervisor, .other:
-                return .other
-            }
-        }
-        let customer = projectCustomerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !customer.isEmpty, isLooseCounterpartyMatch(name, customer) {
-            return .customer
-        }
-        return .other
-    }
-
-    private func isLooseCounterpartyMatch(_ lhs: String, _ rhs: String) -> Bool {
-        let left = lhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let right = rhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !left.isEmpty, !right.isEmpty else { return false }
-        return left == right || left.contains(right) || right.contains(left)
     }
 }

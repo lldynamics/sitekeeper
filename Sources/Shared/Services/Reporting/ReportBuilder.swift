@@ -26,7 +26,8 @@ struct LaborWorkloadSummary: Equatable {
     }
 
     private func formatted(_ value: QuantityValue) -> String {
-        value.decimal.formatted(.number.precision(.fractionLength(0...2)))
+        guard let decimal = value.optionalDecimal else { return AppLocalization.string("数量待核对") }
+        return decimal.formatted(.number.precision(.fractionLength(0...4)))
     }
 }
 
@@ -85,6 +86,22 @@ enum ReportBuilder {
         item.quantity * item.unitPrice
     }
 
+    // Preserve raw arithmetic for editing and previews. Exported amounts have
+    // the same completeness requirements as the project's cost breakdown.
+    static func materialExportAmount(_ item: MaterialItem) -> MoneyValue {
+        guard item.quantity.isValid, !item.quantity.isNegative,
+              item.unitPrice.isValid, !item.unitPrice.isNegative else { return MoneyValue(.nan) }
+        return materialLineTotal(item)
+    }
+
+    static func laborExportAmount(_ record: LaborRecord) -> MoneyValue {
+        LaborSettlementWorkflowService.lineGross(record)
+    }
+
+    static func costDisplay(_ value: MoneyValue, currencyDisplayMode: ExportCurrencyDisplayMode) -> String {
+        value.isValid ? money(value, currencyDisplayMode: currencyDisplayMode) : loc("金额待核对")
+    }
+
     static func laborHours(_ record: LaborRecord) -> QuantityValue {
         record.totalWorkload
     }
@@ -95,14 +112,15 @@ enum ReportBuilder {
         var unconfirmedValue = QuantityValue.zero
         var unconfirmedCount = 0
         for record in records {
+            let workload = record.hours.isValid ? record.totalWorkload : QuantityValue(.nan)
             switch record.workloadUnit {
             case .legacyUnspecified:
-                unconfirmedValue = unconfirmedValue + record.totalWorkload
+                unconfirmedValue = unconfirmedValue + workload
                 unconfirmedCount += 1
             case .hour:
-                hours = hours + record.totalWorkload
+                hours = hours + workload
             case .workday:
-                workdays = workdays + record.totalWorkload
+                workdays = workdays + workload
             }
         }
         return LaborWorkloadSummary(
@@ -115,6 +133,14 @@ enum ReportBuilder {
 
     static func laborLineTotal(_ record: LaborRecord) -> MoneyValue {
         record.totalWorkload * record.unitRate
+    }
+
+    static func laborAdvanceDeduction(_ record: LaborRecord) -> MoneyValue {
+        LaborSettlementWorkflowService.lineDeduction(record)
+    }
+
+    static func laborNetPayable(_ record: LaborRecord) -> MoneyValue {
+        MoneyValue(LaborSettlementWorkflowService.lineNetDecimal(record) ?? .nan)
     }
 
     static func quoteGrandTotal(_ item: QuoteItem) -> MoneyValue {
@@ -131,14 +157,15 @@ enum ReportBuilder {
 
     static func amountDisplay(
         _ value: MoneyValue,
-        currencyDisplayMode: ExportCurrencyDisplayMode = .defaultMode
+        currencyDisplayMode: ExportCurrencyDisplayMode = AppCurrency.current
     ) -> String {
-        guard value.isValid || value.isEmpty else { return "—" }
+        guard !value.isEmpty else { return "" }
+        guard value.isValid else { return "—" }
         return currencyDisplayMode.format(decimal: value.decimal)
     }
 
     static func money(_ value: MoneyValue) -> String {
-        amountDisplay(value)
+        AppCurrency.display(value)
     }
 
     static func money(
@@ -149,33 +176,50 @@ enum ReportBuilder {
     }
 
     static func amountDisplay(value: MoneyValue, currencyDisplayMode: ExportCurrencyDisplayMode) -> String {
+        guard !value.isEmpty else { return "" }
         guard value.isValid else { return value.wireText }
         return currencyDisplayMode.format(decimal: value.decimal)
     }
 
     static func csv(_ values: [any CustomStringConvertible]) -> String {
-        values.map { value in
-            let escaped = spreadsheetText(value.description).replacingOccurrences(of: "\"", with: "\"\"")
-            return "\"\(escaped)\""
-        }.joined(separator: ",")
+        var row = ""
+        for value in values {
+            if !row.isEmpty { row.append(",") }
+            let field = spreadsheetText(value.description)
+            row.append("\"")
+            if field.utf8.contains(0x22) {
+                row += field.replacingOccurrences(of: "\"", with: "\"\"")
+            } else {
+                row += field
+            }
+            row.append("\"")
+        }
+        return row
     }
+
+    private static let ignoredPrefix = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+    private static let plainNumber = try? NSRegularExpression(
+        pattern: #"\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z"#
+    )
 
     /// CSV quoting alone does not stop spreadsheet formula evaluation. Preserve plain
     /// numbers (including negative amount_raw values), and force formula-like text to text.
     static func spreadsheetText(_ raw: String) -> String {
-        let ignoredPrefix = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+        if let first = raw.unicodeScalars.first, "\t\r\n".unicodeScalars.contains(first) { return "'" + raw }
         let significant = raw.unicodeScalars.drop(while: { ignoredPrefix.contains($0) })
-        guard let first = significant.first, "=+-@".unicodeScalars.contains(first) else { return raw }
-        let numberPattern = #"\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z"#
-        if raw.range(of: numberPattern, options: .regularExpression) != nil { return raw }
+        guard let first = significant.first, "=+-@|".unicodeScalars.contains(first) else { return raw }
+        let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        if plainNumber?.firstMatch(in: raw, range: range) != nil { return raw }
         return "'" + raw
     }
 
     static func escapeHTML(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
+        // Preserve Foundation's Unicode replacement semantics for special characters.
+        var result = text
+        if text.utf8.contains(0x26) { result = result.replacingOccurrences(of: "&", with: "&amp;") }
+        if text.utf8.contains(0x3C) { result = result.replacingOccurrences(of: "<", with: "&lt;") }
+        if text.utf8.contains(0x3E) { result = result.replacingOccurrences(of: ">", with: "&gt;") }
+        if text.utf8.contains(0x22) { result = result.replacingOccurrences(of: "\"", with: "&quot;") }
+        return result
     }
 }

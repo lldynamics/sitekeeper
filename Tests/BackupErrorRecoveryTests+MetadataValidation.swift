@@ -86,6 +86,18 @@ extension BackupErrorRecoveryTests {
         }
     }
 
+    @Test func archiveChecksWireVersionBeforeMigrationAndRejectsNestedAttachment() throws {
+        let manifest = try BackupArchiveService.decodeManifest(from: BackupImportExportTestSupport.manifestData())
+        let metadata = Data(#"{"schemaVersion":2}"#.utf8)
+        #expect(throws: BackupArchiveError.self) {
+            try BackupArchiveService.decodeJSONSnapshot(from: metadata, manifest: manifest)
+        }
+        var contents = BackupArchiveReadContents()
+        #expect(throws: BackupArchiveError.self) {
+            try contents.accept(path: "files/photos/subfolder/one.jpg", readData: { Data() }, includeEmbeddedData: false)
+        }
+    }
+
     @Test func backupArchiveDecoderRejectsOldSchemaVersion() throws {
         let snapshot = BackupSnapshot(
             materialItems: [],

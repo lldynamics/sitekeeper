@@ -79,9 +79,36 @@ require_pattern "Drawing availability default test" "Tests/DrawingFileAvailabili
 require_pattern "ReportBuilder drawing status export test" "Tests/ReportBuilderTests.swift" "file_availability_status_key"
 
 require_pattern "Android backup contract sync rule" "docs/android-port-roadmap.md" 'When `BackupSnapshot.currentSchemaVersion`, manifest rules, or backup paths change'
+require_pattern "Android backup metadata path" "docs/android-port-roadmap.md" 'data/backup.json'
 require_pattern "Android drawing metadata collection" "docs/android-port-roadmap.md" '| `projectDrawings` | `ProjectDrawing` | Room table + file storage |'
 require_pattern "Android drawing file collection" "docs/android-port-roadmap.md" '| `drawingFiles` | `DrawingBackupFile` | backup package only |'
 require_pattern "Android ProjectDrawing availability field" "docs/android-port-roadmap.md" '`fileAvailabilityStatus`'
 require_pattern "Android ProjectDrawing external failure field" "docs/android-port-roadmap.md" '`externalOpenFailureReason`'
 
-echo "[backup-contract-boundary] PASS: backup schema, drawing file contract, exports, tests, and Android sync notes remain aligned."
+require_pattern "Metadata v3 contract" "contracts/backup/backup-contract.md" '128 MiB'
+require_pattern "Swift metadata ceiling" "Sources/Shared/Services/Backups/BackupArchiveLimits.swift" 'maximumMetadataBytes: UInt64 = 128 * 1024 * 1024'
+require_pattern "Swift metadata structure budget" "Sources/Shared/Services/Backups/BackupArchiveService+Validation.swift" 'min(8_000_000, max(200_000, data.count / 8))'
+# Android is developed separately. Enforce its wire limits here against the
+# canonical spec and the Swift implementation, without requiring another checkout.
+contract="contracts/backup/backup-contract.md"
+require_pattern "Shared metadata ceiling in bytes" "$contract" '`128 MiB` (`134,217,728`)'
+require_pattern "Shared metadata structure budget" "$contract" 'min(8,000,000, max(200,000, floor(bytes / 8))) units with a depth limit of 48'
+require_pattern "Shared metadata path" "$contract" '**MUST equal `"data/backup.json"`**'
+
+require_pattern "Swift drawing workspace" "Sources/Shared/Models/Projects/ProjectDomainDrawingTypes.swift" 'cadWorkspace'
+require_pattern "Swift issue anchor" "Sources/Shared/Models/Projects/ProjectModels.swift" 'cadAnchor'
+python3 - <<'PYTHON'
+import json, zipfile
+with zipfile.ZipFile("contracts/backup/fixtures/v3-cad.zip") as archive:
+    snapshot = json.loads(archive.read("data/backup.json"))
+    manifest = json.loads(archive.read("manifest.json"))
+    drawing = snapshot["projectDrawings"][0]
+    anchor = snapshot["siteTodos"][0]["cadAnchor"]
+    workspace = drawing["cadWorkspace"]
+    if not (manifest["schemaVersion"] == snapshot["schemaVersion"] == 3
+            and anchor["drawingID"] == drawing["id"] and workspace["markups"][0]["points"]
+            and workspace["scales"] and archive.read("files/drawings/" + drawing["fileName"])):
+        raise SystemExit("Invalid CAD backup fixture")
+PYTHON
+
+echo "[backup-contract-boundary] PASS: Swift backup checks, shared limits, drawing fields, and sync notes are aligned."

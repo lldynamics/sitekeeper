@@ -1,6 +1,92 @@
 import SwiftUI
 import UIKit
 
+struct ConstructionMethodMetadataTags: View {
+    let method: ConstructionMethod
+
+    var body: some View {
+        let trade = method.trade.isEmpty ? AppLocalization.string("未分类") : method.trade
+        let version = method.versionName.isEmpty ? "V1" : method.versionName
+        let statusTint: Color = method.publishStatus == .published ? .appSuccess : .appWarning
+        let updatedText = String(format: AppLocalization.string("更新于 %@"), Formatters.displayDateText(method.updatedAt))
+        let pills = HStack(spacing: 8) {
+            tagPill(trade, systemImage: "tag", tint: .appDoc)
+            tagPill(version, systemImage: "number", tint: .secondary)
+            tagPill(
+                method.publishStatus.displayName,
+                systemImage: method.publishStatus == .published ? "checkmark.seal.fill" : "doc.badge.clock",
+                tint: statusTint
+            )
+        }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                pills
+                Label(updatedText, systemImage: "clock").font(.caption2).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                pills
+                Label(updatedText, systemImage: "clock").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func tagPill(_ text: String, systemImage: String, tint: Color) -> some View {
+        Label(text, systemImage: systemImage)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(tint.opacity(0.12), in: Capsule())
+    }
+}
+
+@MainActor
+@ViewBuilder
+func methodActionToolbar(
+    method: ConstructionMethod,
+    onEdit: @escaping () -> Void,
+    onDelete: @escaping () -> Void
+) -> some View {
+    Button(AppLocalization.string("编辑"), action: onEdit)
+    Menu {
+        ShareLink(item: constructionMethodShareText(method)) {
+            Label(AppLocalization.string("分享"), systemImage: "square.and.arrow.up")
+        }
+        Button(role: .destructive, action: onDelete) {
+            Label(AppLocalization.string("删除"), systemImage: "trash")
+        }
+    } label: {
+        Image(systemName: "ellipsis.circle").visibleIconStyle()
+    }
+    .buttonStyle(.appIcon())
+    .accessibilityLabel(AppLocalization.string("更多操作"))
+}
+
+enum ConstructionMethodLinks {
+    static func webURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              allows(url) else { return nil }
+        return url
+    }
+
+    private static func allows(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              url.user == nil, url.password == nil else { return false }
+        return true
+    }
+
+    static func rendered(_ text: String) -> AttributedString {
+        guard var markdown = try? AttributedString(markdown: text) else { return AttributedString(text) }
+        let runs = markdown.runs.map { ($0[AttributeScopes.FoundationAttributes.LinkAttribute.self], $0.range) }
+        for (url, range) in runs {
+            guard let url, !allows(url) else { continue }
+            markdown[range][AttributeScopes.FoundationAttributes.LinkAttribute.self] = nil
+        }
+        return markdown
+    }
+}
+
 struct ConstructionMethodTutorialBlock: View {
     let tutorialBody: String
     let attachments: [QuickNoteAttachment]
@@ -11,10 +97,7 @@ struct ConstructionMethodTutorialBlock: View {
     }
 
     private var renderedBody: AttributedString {
-        if let markdown = try? AttributedString(markdown: normalizedBody) {
-            return markdown
-        }
-        return AttributedString(normalizedBody)
+        ConstructionMethodLinks.rendered(normalizedBody)
     }
 
     var body: some View {
@@ -61,11 +144,7 @@ private struct ConstructionMethodAttachmentCarousel: View {
                         ZStack(alignment: .bottomTrailing) {
                             RoundedRectangle(cornerRadius: 12)
                                 .fill(Color(.secondarySystemBackground))
-                            if let image = previewImage(for: attachment) {
-                                Image(uiImage: image)
-                                    .resizable()
-                                    .scaledToFill()
-                            } else {
+                            QuickNoteAttachmentThumbnail(attachment: attachment, maxPointSize: 220) {
                                 Image(systemName: attachment.attachmentKind.systemImage)
                                     .font(.title3)
                                     .foregroundStyle(.secondary)
@@ -84,18 +163,6 @@ private struct ConstructionMethodAttachmentCarousel: View {
                     .buttonStyle(.plain)
                 }
             }
-        }
-    }
-
-    private func previewImage(for attachment: QuickNoteAttachment) -> UIImage? {
-        switch attachment.attachmentKind {
-        case .photo, .drawing:
-            guard let data = QuickNoteAttachmentStorage.data(for: attachment.fileName) else { return nil }
-            return UIImage(data: data)
-        case .video:
-            return QuickNoteAttachmentStorage.videoThumbnail(for: attachment.fileName)
-        case .audio, .file:
-            return nil
         }
     }
 }
@@ -124,12 +191,12 @@ struct ConstructionMethodDetailBlock: View {
         checkedIndexes.intersection(Set(sanitizedLines.indices)).count
     }
 
-    private var pendingIndexes: [Int] {
-        sanitizedLines.indices.filter { !checkedIndexes.contains($0) }
+    private var pendingLines: [NumberedLine] {
+        numberedLines.filter { !checkedIndexes.contains($0.number - 1) }
     }
 
-    private var completedIndexes: [Int] {
-        sanitizedLines.indices.filter { checkedIndexes.contains($0) }
+    private var completedLines: [NumberedLine] {
+        numberedLines.filter { checkedIndexes.contains($0.number - 1) }
     }
 
     private var numberedLines: [NumberedLine] {
@@ -152,13 +219,36 @@ struct ConstructionMethodDetailBlock: View {
                     .font(.headline)
                 Spacer()
                 if isCheckable, !sanitizedLines.isEmpty {
+                    let isAllDone = completedCount == sanitizedLines.count
                     Text("\(completedCount)/\(sanitizedLines.count)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Button(AppLocalization.string("重置")) { checkedIndexes.removeAll() }
-                        .font(.caption2)
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(isAllDone ? Color.appSuccess : .secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(isAllDone ? Color.appSuccess.opacity(0.14) : Color(uiColor: .tertiarySystemFill))
+                        )
+                    if completedCount > 0 {
+                        Button {
+                            AppHaptics.impact(.light)
+                            checkedIndexes.removeAll()
+                        } label: {
+                            Text(AppLocalization.string("重置"))
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                        }
                         .buttonStyle(.plain)
+                        .foregroundStyle(Color.appPrimaryAction)
+                    }
                 }
+            }
+            if isCheckable, !sanitizedLines.isEmpty {
+                ProgressView(value: Double(completedCount), total: Double(sanitizedLines.count))
+                    .tint(completedCount == sanitizedLines.count ? Color.appSuccess : Color.appPrimaryAction)
             }
             if sanitizedLines.isEmpty {
                 Text(AppLocalization.string("未填写"))
@@ -167,21 +257,21 @@ struct ConstructionMethodDetailBlock: View {
             } else {
                 if isCheckable {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(pendingIndexes, id: \.self) { index in
-                            checkableLineRow(index: index, line: sanitizedLines[index], isChecked: false)
+                        ForEach(pendingLines) { line in
+                            checkableLineRow(index: line.number - 1, line: line.text, isChecked: false)
                         }
                         if showOnlyPendingItems {
-                            if !completedIndexes.isEmpty {
-                                Text(String(format: AppLocalization.string("已隐藏 %lld 项已完成内容"), Int64(completedIndexes.count)))
+                            if !completedLines.isEmpty {
+                                Text(String(format: AppLocalization.string("已隐藏 %lld 项已完成内容"), Int64(completedLines.count)))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
                         } else {
-                            if !completedIndexes.isEmpty {
-                                DisclosureGroup(String(format: AppLocalization.string("已完成 %lld 项"), Int64(completedIndexes.count)), isExpanded: $showCompletedItems) {
+                            if !completedLines.isEmpty {
+                                DisclosureGroup(String(format: AppLocalization.string("已完成 %lld 项"), Int64(completedLines.count)), isExpanded: $showCompletedItems) {
                                     VStack(alignment: .leading, spacing: 6) {
-                                        ForEach(completedIndexes, id: \.self) { index in
-                                            checkableLineRow(index: index, line: sanitizedLines[index], isChecked: true)
+                                        ForEach(completedLines) { line in
+                                            checkableLineRow(index: line.number - 1, line: line.text, isChecked: true)
                                         }
                                     }
                                     .padding(.top, 6)
@@ -225,21 +315,25 @@ struct ConstructionMethodDetailBlock: View {
 
     @ViewBuilder
     private func checkableLineRow(index: Int, line: String, isChecked: Bool) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Button {
-                toggleChecked(index)
-            } label: {
+        Button {
+            AppHaptics.impact(.light)
+            toggleChecked(index)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
                 Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
-                    .font(.body)
+                    .font(.title3)
+                    .foregroundStyle(isChecked ? Color.appSuccess : .secondary)
+                Text(line)
+                    .font(.callout)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .strikethrough(isChecked, color: .secondary)
+                    .foregroundStyle(isChecked ? .secondary : .primary)
             }
-            .buttonStyle(.plain)
-            .padding(.top, 1)
-            Text(line)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .strikethrough(isChecked, color: .secondary)
-                .foregroundStyle(isChecked ? .secondary : .primary)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .font(.callout)
+        .buttonStyle(.plain)
     }
 }
 
@@ -253,11 +347,7 @@ struct ConstructionMethodAttachmentMiniStrip: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 8)
                             .fill(Color(.secondarySystemBackground))
-                        if let image = previewImage(for: attachment) {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
+                        QuickNoteAttachmentThumbnail(attachment: attachment, maxPointSize: 52) {
                             Image(systemName: attachment.attachmentKind.systemImage)
                                 .foregroundStyle(.secondary)
                         }
@@ -279,18 +369,6 @@ struct ConstructionMethodAttachmentMiniStrip: View {
                 }
             }
             .padding(.top, 2)
-        }
-    }
-
-    private func previewImage(for attachment: QuickNoteAttachment) -> UIImage? {
-        switch attachment.attachmentKind {
-        case .photo, .drawing:
-            guard let data = QuickNoteAttachmentStorage.data(for: attachment.fileName) else { return nil }
-            return UIImage(data: data)
-        case .video:
-            return QuickNoteAttachmentStorage.videoThumbnail(for: attachment.fileName)
-        case .audio, .file:
-            return nil
         }
     }
 }

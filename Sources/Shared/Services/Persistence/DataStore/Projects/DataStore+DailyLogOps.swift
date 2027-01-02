@@ -3,22 +3,16 @@ import Foundation
 @MainActor
 extension DataStore {
     func appendDailyLog(_ log: DailyLog) {
-        replaceDailyLogs(dailyLogs + [log])
+        projectStore.appendDailyLogIncremental(log)
     }
 
     func insertDailyLogAtTop(_ log: DailyLog) {
-        var logs = dailyLogs
-        logs.insert(log, at: 0)
-        replaceDailyLogs(logs)
+        projectStore.insertDailyLogAtTopIncremental(log)
     }
 
     @discardableResult
     func updateDailyLog(_ log: DailyLog) -> Bool {
-        var current = dailyLogs
-        guard let index = current.firstIndex(where: { $0.id == log.id }) else { return false }
-        current[index] = log
-        replaceDailyLogs(current)
-        return true
+        projectStore.updateDailyLogIncremental(log)
     }
 
     @discardableResult
@@ -73,11 +67,12 @@ extension DataStore {
     }
 
     func mergeDailyLogsByID(_ logs: [DailyLog]) {
-        replaceDailyLogs(mergedProjectActivityElementsByID(dailyLogs, with: logs))
+        replaceDailyLogs(mergedUniqueByID(dailyLogs, with: logs))
     }
 
     func restoreDailyLogs(from deletion: DataStoreRemovalResult<DailyLog>) {
         replaceDailyLogs(deletion.restoredItems(current: dailyLogs, id: \.id))
+        restoreDrawingLinks(deletion.drawingLinks, at: \.linkedLogIDs)
     }
 
     @discardableResult
@@ -87,7 +82,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<DailyLog> {
-        removeProjectActivityElements(
+        var result = removeElements(
             from: dailyLogs,
             ids: ids,
             id: \.id,
@@ -96,5 +91,19 @@ extension DataStore {
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
         )
+        if !result.isEmpty {
+            let removedIDs = Set(result.removed.map(\.id))
+            var drawings = projectDrawings
+            var didChange = false
+            for index in drawings.indices where drawings[index].linkedLogIDs.contains(where: removedIDs.contains) {
+                result.drawingLinks[drawings[index].id] = drawings[index].linkedLogIDs.filter(removedIDs.contains)
+                drawings[index].linkedLogIDs.removeAll { removedIDs.contains($0) }
+                didChange = true
+            }
+            if didChange {
+                replaceProjectDrawings(drawings)
+            }
+        }
+        return result
     }
 }

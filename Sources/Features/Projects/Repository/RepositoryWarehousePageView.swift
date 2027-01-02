@@ -7,8 +7,7 @@ struct RepositoryWarehousePageView: View {
     @State private var searchText = ""
     @State private var order = RepositoryOrder.newestFirst
     @State private var movementType: WarehouseMovementType?
-    @State private var editor: RepositoryWarehouseDestination?
-    @Environment(\.scenePhase) private var scenePhase
+    @State private var editor: RepositoryEditorDestination?
 
     init(session: RepositoryWorkspaceSession, projectID: UUID) {
         self.session = session
@@ -37,7 +36,7 @@ struct RepositoryWarehousePageView: View {
             }
             Section {
                 ForEach(page.items, id: \.id) { item in
-                    Button { editor = RepositoryWarehouseDestination(recordID: item.id) } label: {
+                    Button { editor = RepositoryEditorDestination(recordID: item.id) } label: {
                         RepositoryWarehouseRow(item: item)
                     }
                     .buttonStyle(.plain).accessibilityIdentifier("repository-warehouse-record-\(item.id)")
@@ -49,21 +48,14 @@ struct RepositoryWarehousePageView: View {
         .safeAreaInset(edge: .bottom) { RepositoryPageNavigation(page: page) }
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索材料、规格、往来或备注"))
         .toolbar {
-            Button(AppLocalization.string("新增出入库记录")) { editor = RepositoryWarehouseDestination(recordID: nil) }
+            Button(AppLocalization.string("新增出入库记录")) { editor = RepositoryEditorDestination(recordID: nil) }
                 .accessibilityIdentifier("repository-warehouse-create")
         }
         .sheet(item: $editor) { destination in RepositoryWarehouseEditorView(session: session, projectID: projectID, id: destination.recordID) }
-        .task(id: query) { await page.reset(to: query) }
-        .onChange(of: session.changeID) { _, _ in Task { await page.reset(to: query) } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await page.reset(to: query) } } }
-        .refreshable { await page.reset(to: query) }
-        .onDisappear { page.cancel() }
+        .repositoryPageRefresh(query: query, changeID: session.changeID, cancel: page.cancel) {
+            await page.reset(to: $0)
+        }
     }
-}
-
-private struct RepositoryWarehouseDestination: Identifiable {
-    let id = UUID()
-    let recordID: UUID?
 }
 
 private struct RepositoryWarehouseRow: View {

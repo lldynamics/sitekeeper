@@ -30,6 +30,7 @@ struct ProjectLogSectionView<LogRow: View>: View {
 }
 
 struct ProjectQuoteSectionView: View {
+    @AppStorage(UserPreferenceKeys.privacyMaskAmountsEnabled) private var privacyMaskAmountsEnabled = false
     let items: [QuoteItem]
     let onAdd: () -> Void
     let onEdit: (QuoteItem) -> Void
@@ -57,15 +58,17 @@ struct ProjectQuoteSectionView: View {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(item.name).font(.callout.weight(.medium))
-                                Text("¥\(item.unitPrice) × \(item.quantity) \(item.unit)")
+                                Text(AppPrivacyMask.money("\(ExportCurrencyDisplayMode.preferred.currencySymbol)\(item.unitPrice)", masked: privacyMaskAmountsEnabled) + " × \(item.quantity) \(item.unit)")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                    .monospacedDigit()
                                 FlowTagLine(tags: quoteTags(for: item))
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 5) {
-                                Text(ReportBuilder.money(ReportBuilder.quoteGrandTotal(item)))
+                                Text(AppPrivacyMask.money(ReportBuilder.money(ReportBuilder.quoteGrandTotal(item)), masked: privacyMaskAmountsEnabled))
                                     .font(.caption.weight(.medium))
+                                    .monospacedDigit()
                                     .foregroundStyle(Color.appFinance)
                                 Text(item.status.displayName)
                                     .font(.caption2.weight(.semibold))
@@ -86,7 +89,7 @@ struct ProjectQuoteSectionView: View {
         [
             item.versionName,
             item.customerConfirmedDate.isEmpty ? "" : String(format: AppLocalization.string("确认 %@"), item.customerConfirmedDate.storageText),
-            item.contractAmount.isEmpty ? "" : String(format: AppLocalization.string("转合同 %@"), ReportBuilder.money(item.contractAmount))
+            item.contractAmount.isEmpty ? "" : String(format: AppLocalization.string("转合同 %@"), AppPrivacyMask.money(ReportBuilder.money(item.contractAmount), masked: privacyMaskAmountsEnabled))
         ]
         .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
@@ -101,7 +104,9 @@ struct ProjectQuoteSectionView: View {
 }
 
 struct ProjectLaborSectionView: View {
+    @AppStorage(UserPreferenceKeys.privacyMaskAmountsEnabled) private var privacyMaskAmountsEnabled = false
     let items: [LaborRecord]
+    let workload: LaborWorkloadSummary
     let onAdd: () -> Void
     let onEdit: (LaborRecord) -> Void
     @State private var teamFilter = "__all_teams__"
@@ -110,7 +115,8 @@ struct ProjectLaborSectionView: View {
     private let allTeamFilter = "__all_teams__"
 
     private var filteredItems: [LaborRecord] {
-        items.filter { item in
+        guard teamFilter != allTeamFilter || settlementFilter != .all else { return items }
+        return items.filter { item in
             let teamMatches = teamFilter == allTeamFilter || item.teamName == teamFilter
             let settlementMatches: Bool = {
                 switch settlementFilter {
@@ -157,10 +163,13 @@ struct ProjectLaborSectionView: View {
                         }
                     }
                 }
-                if filteredItems.isEmpty {
+                let visible = filteredItems
+                if visible.isEmpty {
                     ProjectInlineEmptyState(AppLocalization.string("没有匹配人工"), systemImage: "line.3.horizontal.decrease.circle")
                 } else {
-                    ForEach(filteredItems) { item in
+                    let summary = visible.count == items.count ? workload : ReportBuilder.laborWorkloadSummary(visible)
+                    LabeledContent(AppLocalization.string("工作量"), value: summary.displayText)
+                    ForEach(visible) { item in
                         Button {
                             onEdit(item)
                         } label: {
@@ -168,7 +177,7 @@ struct ProjectLaborSectionView: View {
                                 HStack {
                                     Text(item.date).font(.callout.weight(.medium))
                                     Spacer()
-                                    Text("\(item.workers) \(AppLocalization.string("人")) · \(item.hours) \(item.workloadUnit.displayName)")
+                                    Text(laborQuantity(for: item))
                                         .font(.caption.weight(.semibold))
                                 }
                                 FlowTagLine(tags: laborTags(for: item))
@@ -187,13 +196,24 @@ struct ProjectLaborSectionView: View {
         }
     }
 
+    private func laborQuantity(for item: LaborRecord) -> String {
+        let workers: QuantityValue = item.workers.isEmpty ? 1 : item.workers
+        guard workers.isValid, item.hours.isValid else { return AppLocalization.string("数量待核对") }
+        return "\(workers) \(AppLocalization.string("人")) · \(item.hours) \(item.workloadUnit.displayName)"
+    }
+
     private func laborTags(for item: LaborRecord) -> [String] {
         var tags = [String]()
         if !item.workType.isEmpty { tags.append(item.workType) }
         if !item.teamName.isEmpty { tags.append(item.teamName) }
-        if item.unitRate.isPositive {
-            tags.append(String(format: AppLocalization.string("单价 %@"), ReportBuilder.money(item.unitRate)))
-            tags.append(String(format: AppLocalization.string("金额 %@"), ReportBuilder.money(ReportBuilder.laborLineTotal(item))))
+        if item.unitRate.isValid {
+            tags.append(String(format: AppLocalization.string("单价 %@"), AppPrivacyMask.money(ReportBuilder.money(item.unitRate), masked: privacyMaskAmountsEnabled)))
+        }
+        let gross = LaborSettlementWorkflowService.lineGross(item)
+        if gross.isValid {
+            tags.append(String(format: AppLocalization.string("金额 %@"), AppPrivacyMask.money(ReportBuilder.money(gross), masked: privacyMaskAmountsEnabled)))
+        } else {
+            tags.append(AppLocalization.string("金额待核对"))
         }
         tags.append(item.isSettled ? AppLocalization.string("已结算") : AppLocalization.string("未结算"))
         return tags
@@ -221,7 +241,7 @@ struct ProjectProgressSectionView: View {
                             HStack {
                                 Text(task.title).font(.callout.weight(.medium))
                                 Spacer()
-                                Text("\(Int(task.clampedCompletion * 100))%")
+                                Text("\(task.completionPercent)%")
                                     .font(.caption.weight(.semibold))
                             }
                             ProgressView(value: task.clampedCompletion)

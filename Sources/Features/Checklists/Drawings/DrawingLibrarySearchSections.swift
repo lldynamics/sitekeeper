@@ -11,24 +11,15 @@ struct DrawingLibrarySearchSections: View {
     let onScan: () -> Void
 
     var body: some View {
-        Section(AppLocalization.string("项目筛选")) {
-            Picker(AppLocalization.string("查看范围"), selection: $selectedProjectID) {
-                Text(AppLocalization.string("全部项目")).tag(nil as UUID?)
-                ForEach(projects) { project in
-                    Text(project.name).tag(project.id as UUID?)
+        Section(AppLocalization.string("快速查找")) {
+            if projects.count > 1 {
+                Picker(AppLocalization.string("查看范围"), selection: $selectedProjectID) {
+                    Text(AppLocalization.string("全部项目")).tag(nil as UUID?)
+                    ForEach(projects) { project in
+                        Text(project.name).tag(project.id as UUID?)
+                    }
                 }
             }
-        }
-
-        Section(AppLocalization.string("图纸能力边界")) {
-            InlineNotice(
-                title: AppLocalization.string("图纸台账 + 外部打开"),
-                message: AppLocalization.string("App 管理 DWG / DXF / PDF 原件、版本、当前版和交付导出；DWG/DXF 原件通过外部专业看图软件打开，PDF 使用系统预览。"),
-                tone: .info
-            )
-        }
-
-        Section(AppLocalization.string("快速查找")) {
             InlineSearchPanel(
                 text: $searchText,
                 prompt: AppLocalization.string("搜索名称、图号、专业、楼层、项目"),
@@ -40,7 +31,18 @@ struct DrawingLibrarySearchSections: View {
             if !listModel.normalizedSearchText.isEmpty {
                 Text(String(format: AppLocalization.string("匹配 %lld 张图纸"), Int64(listModel.filteredDrawings.count)))
                     .font(.caption)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
+            }
+        }
+
+        if listModel.count(for: .all) == 0 {
+            Section(AppLocalization.string("图纸能力边界")) {
+                InlineNotice(
+                    title: AppLocalization.string("drawing.capability.title"),
+                    message: AppLocalization.string("drawing.capability.message"),
+                    tone: .info
+                )
             }
         }
 
@@ -65,9 +67,10 @@ struct DrawingLibrarySearchSections: View {
                     .foregroundStyle(.secondary)
             }
             Button {
+                AppHaptics.impact(.light)
                 onScan()
             } label: {
-                Label(AppLocalization.string("扫描原件状态"), systemImage: "checkmark.folder.fill")
+                Label(AppLocalization.string("扫描原件状态"), systemImage: AppSymbol.scanOriginals)
             }
         }
     }

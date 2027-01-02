@@ -5,6 +5,8 @@ import Foundation
 @MainActor
 struct LiveBackupImportWorkflowOperations: BackupImportWorkflowOperations {
     let store: DataStore
+    var approvedVersion: UUID?
+    var previewRemovalCount: Int?
     let selectedImportMode: @MainActor () -> ImportMode
 
     func readMetadata(
@@ -31,16 +33,27 @@ struct LiveBackupImportWorkflowOperations: BackupImportWorkflowOperations {
         return preview.snapshot
     }
 
-    func captureContext(importedMetadata: BackupSnapshot) -> BackupImportWorkflowContext<BackupSnapshot> {
+    func captureContext(importedMetadata: BackupSnapshot) async -> BackupImportWorkflowContext<BackupSnapshot> {
         let previous = store.makeSnapshot(includePhotoFiles: false)
         let mode = selectedImportMode()
-        let impact = mode == .overwrite
-            ? BackupImportCoordinator.overwrittenLocalFiles(previous: previous, imported: importedMetadata)
-            : BackupFileImpactSummary()
+        let version = approvedVersion ?? store.dataVersion
+        // The preview already scanned the original files off the main actor. The
+        // commit still rechecks the approved data version before applying anything.
+        var removalCount = 0
+        if mode == .overwrite {
+            if let previewRemovalCount {
+                removalCount = previewRemovalCount
+            } else {
+                removalCount = await Task.detached(priority: .userInitiated) {
+                    BackupImportCoordinator.overwrittenLocalFiles(previous: previous, imported: importedMetadata).totalCount
+                }.value
+            }
+        }
         return BackupImportWorkflowContext(
             previousMetadata: previous,
             mode: mode == .overwrite ? .overwrite : .merge,
-            overwrittenFileCount: impact.totalCount
+            overwrittenFileCount: removalCount,
+            version: version
         )
     }
 
@@ -86,6 +99,7 @@ struct LiveBackupImportWorkflowOperations: BackupImportWorkflowOperations {
             restoreTransaction: files,
             importedSnapshot: importedMetadata,
             previousSnapshot: context.previousMetadata,
+            approvedVersion: context.version,
             importMode: context.mode == .overwrite ? .overwrite : .merge,
             store: store,
             sourceFileName: sourceFileName,
@@ -96,9 +110,22 @@ struct LiveBackupImportWorkflowOperations: BackupImportWorkflowOperations {
 
     func cleanupOverwrittenFiles(
         context: BackupImportWorkflowContext<BackupSnapshot>,
-        importedMetadata: BackupSnapshot
-    ) {
-        BackupImportCoordinator.cleanupOverwrittenFiles(previous: context.previousMetadata, imported: importedMetadata)
+        importedMetadata _: BackupSnapshot
+    ) async {
+        guard store.canEditBusinessData else { return }
+        // Keep edits blocked until disposal finishes, and consult the actual
+        // committed names (including aliases resolved against local files).
+        store.isApplyingBackup = true
+        defer {
+            store.isApplyingBackup = false
+            if store.hasUnpersistedMutations && store.loadState == .ready { store.scheduleSave() }
+        }
+        let previous = context.previousMetadata
+        let imported = store.makeSnapshot(includePhotoFiles: false)
+        // Post-commit housekeeping must survive cancellation of the presenting view.
+        await Task.detached(priority: .utility) {
+            _ = BackupImportCoordinator.cleanupOverwrittenFiles(previous: previous, imported: imported)
+        }.value
     }
 
     func isCancellation(_ error: Error) -> Bool {

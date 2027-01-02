@@ -75,6 +75,7 @@ enum ProjectDeliveryGuideValidation {
     }
 
     static func logCoverageDetail(for data: ProjectDeliveryGuideData) -> String {
+        if data.isBeforeStart { return AppLocalization.string("开工前") }
         if data.missingLogDateCount == 0 {
             if data.expectedLogDateCount > 0 {
                 return String(
@@ -101,21 +102,16 @@ enum ProjectDeliveryGuideValidation {
         )
     }
 
+    @MainActor
     static func unsettledFinancialDetail(for data: ProjectDeliveryGuideData) -> String {
         guard data.unsettledFinancialCount > 0 else {
             return AppLocalization.string("没有未结清账目")
         }
-        if data.unsettledFinancialAmount > 0 {
-            return String(
-                format: AppLocalization.string("还有 %lld 笔，合计 %@"),
-                Int64(data.unsettledFinancialCount),
-                ReportBuilder.money(data.unsettledFinancialAmount)
-            )
+        func total(_ value: MoneyValue) -> String {
+            value.isValid ? AppPrivacyMask.displayMoney(value) : AppLocalization.string("待确认")
         }
-        return String(
-            format: AppLocalization.string("还有 %lld 笔未结清"),
-            Int64(data.unsettledFinancialCount)
-        )
+        return String(format: AppLocalization.string("delivery_open_balances"), Int64(data.unsettledFinancialCount),
+                      total(data.unsettledIncome), total(data.unsettledExpense))
     }
 
     static func drawingCurrentVersionDetail(for data: ProjectDeliveryGuideData) -> String {

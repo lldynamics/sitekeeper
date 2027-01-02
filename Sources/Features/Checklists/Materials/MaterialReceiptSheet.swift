@@ -18,25 +18,32 @@ struct MaterialReceiptSheet: View {
             Form {
                 Section(material.name) {
                     let progress = MaterialWarehouseWorkflow.progress(material: material, movements: store.projectWarehouseMovements)
-                    LabeledContent(AppLocalization.string("计划数量"), value: quantityText(progress.planned))
-                    LabeledContent(AppLocalization.string("material_follow_up_received"), value: quantityText(progress.received))
-                    LabeledContent(AppLocalization.string("待到货"), value: quantityText(progress.remaining))
+                    LabeledContent(AppLocalization.string("计划数量"), value: quantityText(progress.planned)).monospacedDigit()
+                    LabeledContent(AppLocalization.string("material_follow_up_received"), value: quantityText(progress.received)).monospacedDigit()
+                    LabeledContent(AppLocalization.string("待到货"), value: quantityText(progress.remaining)).monospacedDigit()
                     if let reason = progress.reviewReason {
                         Label(reason.displayName, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.appWarning)
                     }
                     Text(AppLocalization.string("到货生成入库记录，计划数量保持不变。可在入库详情中生成记账草稿。"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section(AppLocalization.string("本次到货")) {
-                    TextField(AppLocalization.string("到货数量"), text: $quantity).keyboardType(.decimalPad)
+                    TextField(AppLocalization.string("到货数量"), text: $quantity)
+                        .keyboardType(.decimalPad)
+                        .monospacedDigit()
                         .accessibilityIdentifier("material.receipt.quantity")
-                    TextField(AppLocalization.string("单价"), text: $unitPrice).keyboardType(.decimalPad)
+                    TextField(AppLocalization.string("单价"), text: $unitPrice)
+                        .keyboardType(.decimalPad)
+                        .monospacedDigit()
                     DatePicker(AppLocalization.string("日期"), selection: $date, displayedComponents: .date)
                     TextField(AppLocalization.string("经手人"), text: $handler)
                     TextField(AppLocalization.string("备注"), text: $note, axis: .vertical)
                 }
                 if let errorMessage { Section { Text(errorMessage).foregroundStyle(Color.appRisk) } }
+            }
+            .appKeyboardToolbar {
+                KeyboardDismissToolbar { AppKeyboard.dismiss() }
             }
             .navigationTitle(AppLocalization.string("到货入库"))
             .navigationBarTitleDisplayMode(.inline)

@@ -16,6 +16,10 @@ struct MaterialSheetEditableItemRow: View {
     var body: some View {
         VStack(spacing: 0) {
             rowHeader
+            if MaterialSheetLogicHelpers.hasInvalidAmount(item) {
+                Label(AppLocalization.string("金额待核对"), systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(Color.appRisk)
+            }
             if isExpanded {
                 Divider().padding(.vertical, 6)
                 expandedFields
@@ -39,6 +43,7 @@ struct MaterialSheetEditableItemRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(verbatim: "\(item.quantity) \(item.unit)")
                         .font(.callout.weight(.semibold))
+                        .monospacedDigit()
                         .foregroundStyle(Color.appPrimaryAction)
                         .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(usesStackedFields ? .leading : .trailing)
@@ -53,7 +58,7 @@ struct MaterialSheetEditableItemRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(isExpanded ? "双击收起编辑项" : "双击展开编辑项")
+        .accessibilityHint(isExpanded ? AppLocalization.string("双击收起编辑项") : AppLocalization.string("双击展开编辑项"))
     }
 
     private var expandedFields: some View {
@@ -117,17 +122,43 @@ struct MaterialSheetEditableItemRow: View {
     }
 
     private var materialDescription: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
             Text(item.name)
                 .font(.body.weight(.medium))
                 .foregroundStyle(.primary)
             if !item.specification.isEmpty {
-                Text(item.specification)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(item.specification).font(.caption).foregroundStyle(.secondary)
+            }
+            if !item.sourceDescription.isEmpty {
+                Text(verbatim: item.sourceDescription).font(.caption).foregroundStyle(.secondary)
+            }
+            if !isExpanded {
+                collapsedMetaBadges
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var collapsedMetaBadges: some View {
+        let price = item.unitPrice.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasPrice = !price.isEmpty
+        if hasPrice || item.hasAttachment {
+            HStack(spacing: 8) {
+                if hasPrice {
+                    let symbol = ExportCurrencyDisplayMode.preferred.currencySymbol
+                    Text("\(AppLocalization.string("单价")) \(AppPrivacyMask.displayMoney("\(symbol)\(price)"))")
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                if item.hasAttachment {
+                    Label(AppLocalization.string("照片"), systemImage: "paperclip")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.appDoc)
+                }
+            }
+        }
     }
 
     private var photoAttachments: some View {
@@ -135,7 +166,7 @@ struct MaterialSheetEditableItemRow: View {
         return fieldLayout {
             PhotosPicker(selection: photoSelection, maxSelectionCount: 1, matching: .images) {
                 Label(
-                    hasAttachment ? "已添加照片" : "添加照片",
+                    hasAttachment ? AppLocalization.string("已添加照片") : AppLocalization.string("添加照片"),
                     systemImage: hasAttachment ? "photo.fill" : "photo.badge.plus"
                 )
                 .font(.caption)
@@ -146,7 +177,7 @@ struct MaterialSheetEditableItemRow: View {
 
             if hasAttachment {
                 HStack(alignment: .top, spacing: 8) {
-                    Text(item.attachmentFileName ?? "附件")
+                    Text(item.attachmentFileName ?? AppLocalization.string("附件"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -190,7 +221,7 @@ struct MaterialSheetEditableItemRow: View {
             Button {
                 item.unitPrice = suggestedPrice
             } label: {
-                Text("¥\(suggestedPrice)")
+                Text(AppPrivacyMask.displayMoney("\(ExportCurrencyDisplayMode.preferred.currencySymbol)\(suggestedPrice)"))
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
@@ -217,7 +248,7 @@ struct MaterialSheetDraftSelectorSection: View {
         Section(AppLocalization.string("材料单草稿")) {
             if activeDrafts.isEmpty {
                 ContentUnavailableView(
-                    "暂无材料单",
+                    AppLocalization.string("暂无材料单"),
                     systemImage: "doc.badge.plus",
                     description: Text(AppLocalization.string("可从材料库点击 + 直接创建，或先在这里新建一个。"))
                 )
@@ -238,8 +269,8 @@ struct MaterialSheetDraftSelectorSection: View {
                 if let selectedDraft {
                     let updatedAt = Formatters.displayDateText(selectedDraft.updatedAt)
                     let count = selectedDraft.items.count
-                    let projectLabel = selectedDraft.projectId.flatMap(projectName) ?? "无归属项目"
-                    Text(String(format: AppLocalization.string("%@ · %d 项 · 更新于 %@"), projectLabel, count, updatedAt))
+                    let projectLabel = selectedDraft.projectId.flatMap(projectName) ?? AppLocalization.string("无归属项目")
+                    Text(String(format: AppLocalization.string("%@ · %lld 项 · 更新于 %@"), projectLabel, Int64(count), updatedAt))
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -255,12 +286,34 @@ struct MaterialSheetDraftSelectorSection: View {
                     }
                 }
 
-                Button(action: onCreateDraft) {
-                    Label(AppLocalization.string("新建材料单"), systemImage: "plus")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Button(action: onCreateDraft) {
+                            Label(AppLocalization.string("新建材料单"), systemImage: "plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        Button(action: onFocusMaterialSearch) {
+                            Label(AppLocalization.string("添加材料"), systemImage: "magnifyingglass")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    VStack(spacing: 6) {
+                        Button(action: onCreateDraft) {
+                            Label(AppLocalization.string("新建材料单"), systemImage: "plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        Button(action: onFocusMaterialSearch) {
+                            Label(AppLocalization.string("添加材料"), systemImage: "magnifyingglass")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 }
-                Button(action: onFocusMaterialSearch) {
-                    Label(AppLocalization.string("添加材料"), systemImage: "magnifyingglass")
-                }
+                .controlSize(.small)
+                .padding(.vertical, 2)
             }
         }
     }
@@ -271,9 +324,9 @@ struct MaterialSheetSearchSection: View {
     var isMaterialSearchFocused: FocusState<Bool>.Binding
     let hasSearchResults: Bool
     let priceSuggestions: [MaterialPriceEntry]
-    let librarySuggestions: [CommonMaterial]
+    let librarySuggestions: [MaterialSheetSuggestion]
     let librarySearchRow: (MaterialPriceEntry) -> AnyView
-    let presetSearchRow: (CommonMaterial) -> AnyView
+    let presetSearchRow: (MaterialSheetSuggestion) -> AnyView
 
     var body: some View {
         Section(AppLocalization.string("添加材料")) {
@@ -283,11 +336,24 @@ struct MaterialSheetSearchSection: View {
                 TextField(AppLocalization.string("搜索材料库"), text: $searchText)
                     .submitLabel(.search)
                     .focused(isMaterialSearchFocused)
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, -10)
+                    .accessibilityLabel(AppLocalization.string("清空搜索"))
+                }
             }
             if !searchText.isEmpty {
                 if !hasSearchResults {
                     ContentUnavailableView(
-                        "材料库没有匹配项",
+                        AppLocalization.string("材料库没有匹配项"),
                         systemImage: "shippingbox",
                         description: Text(AppLocalization.string("请先到材料库新增自定义材料，再加入材料单。"))
                     )

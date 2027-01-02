@@ -10,7 +10,10 @@ struct ProjectDocumentMatchSuggestionsView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Color.appWarning)
             ForEach(matches) { match in
-                HStack(alignment: .top, spacing: AppSpacing.tight) {
+                if match.id != matches.first?.id {
+                    Divider()
+                }
+                HStack(alignment: .center, spacing: AppSpacing.tight) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(match.document.title)
                             .font(.caption.weight(.semibold))
@@ -18,16 +21,22 @@ struct ProjectDocumentMatchSuggestionsView: View {
                         Text("\(Formatters.displayDateText(match.record.date)) · \(match.record.counterparty.isEmpty ? AppLocalization.string("未填写单位") : match.record.counterparty)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        Text(String(format: AppLocalization.string("建议关联 %@"), ReportBuilder.money(match.record.amount)))
+                        Text(String(format: AppLocalization.string("建议关联 %@"), AppPrivacyMask.displayMoney(match.record.amount)))
                             .font(.caption2)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(AppLocalization.string("关联")) {
+                    Button {
+                        AppHaptics.impact(.light)
                         onLink(match.document.id, match.record.id)
+                    } label: {
+                        Text(AppLocalization.string("关联"))
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 34)
                     }
                     .buttonStyle(.appProminent())
-                    .font(.caption2.weight(.semibold))
                 }
             }
         }
@@ -78,7 +87,7 @@ struct ProjectDocumentStageRecommendationCard: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(Color.appPrimaryAction)
 
-            Text(missingCategories.map(\.displayName).joined(separator: "、"))
+            Text(missingCategories.map(\.displayName).joined(separator: AppLocalization.string("、")))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 

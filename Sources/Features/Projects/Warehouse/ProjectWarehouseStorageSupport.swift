@@ -29,11 +29,11 @@ struct ProjectWarehouseVideoTransfer: Transferable {
                     source: "ProjectWarehouseVideoTransfer.transferRepresentation"
                 )
             )
-            try FileManager.default.copyItem(at: source, to: tempURL)
+            let copiedBytes = try FileOps.copyImportedFile(from: source, to: tempURL, maximumBytes: maxVideoBytes)
             return ProjectWarehouseVideoTransfer(
                 fileURL: tempURL,
                 originalName: source.lastPathComponent,
-                byteSize: sourceSize
+                byteSize: copiedBytes
             )
         }
     }
@@ -230,7 +230,7 @@ enum ProjectWarehouseAttachmentImporter {
         }
     }
 
-    private static func cleanupTemporaryFileIfNeeded(_ attachment: ProjectWarehouseAttachmentDraft) {
+    static func cleanupTemporaryFileIfNeeded(_ attachment: ProjectWarehouseAttachmentDraft) {
         guard case .fileURL(let url, let cleanupAfterImport) = attachment.payload, cleanupAfterImport else { return }
         do {
             _ = try FileOps.removeIfExists(
@@ -374,7 +374,7 @@ struct WarehouseStockLine: Identifiable {
 
 @MainActor
 enum WarehouseStockCalculator {
-    static func stockLines(for projectId: UUID, movements: [ProjectWarehouseMovement]) -> [WarehouseStockLine] {
+    nonisolated static func stockLines(for projectId: UUID, movements: [ProjectWarehouseMovement]) -> [WarehouseStockLine] {
         let related = movements.filter { $0.projectId == projectId }
         var groups: [String: (name: String, spec: String, unit: String, quantity: QuantityValue)] = [:]
         for movement in related {
@@ -414,9 +414,12 @@ enum WarehouseStockCalculator {
 
     static func quantityText(_ value: QuantityValue) -> String {
         guard let number = value.optionalDecimal else { return value.isEmpty ? "—" : value.wireText }
-        let formatter = NumberFormatter()
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = 3
-        return formatter.string(from: NSDecimalNumber(decimal: number)) ?? "\(value)"
+        return Formatters.decimalString(
+            NSDecimalNumber(decimal: number),
+            locale: .current,
+            usesGroupingSeparator: false,
+            minFraction: 0,
+            maxFraction: 3
+        ) ?? "\(value)"
     }
 }

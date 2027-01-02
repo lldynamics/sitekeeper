@@ -64,6 +64,7 @@ struct PendingMaterialAppendContext: Identifiable {
     let defaultBrand: String
     let defaultSupplier: String
     let defaultUnitPrice: String
+    var source: MaterialSheetSource?
 
     var displayName: String {
         let trimmedSpec = specification.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -71,6 +72,22 @@ struct PendingMaterialAppendContext: Identifiable {
             return name
         }
         return "\(name) \(trimmedSpec)"
+    }
+}
+
+extension PendingMaterialAppendContext {
+    init(_ item: CommonMaterial, price: MaterialPriceEntry?) {
+        self.init(name: item.name, specification: item.specification, unit: item.unit,
+                  key: MaterialIdentity.selectionKey(item), defaultBrand: price?.brand ?? "",
+                  defaultSupplier: price?.supplier ?? "", defaultUnitPrice: price?.referencePrice.wireText ?? "",
+                  source: .preset(item, price: price))
+    }
+
+    init(_ item: UserMaterial, price: MaterialPriceEntry?) {
+        self.init(name: item.name, specification: item.specification, unit: item.unit,
+                  key: MaterialIdentity.selectionKey(item), defaultBrand: price?.brand ?? "",
+                  defaultSupplier: price?.supplier ?? "", defaultUnitPrice: price?.referencePrice.wireText ?? "",
+                  source: .custom(item, price: price))
     }
 }
 
@@ -98,6 +115,7 @@ struct MaterialLibraryAppendState {
     var recentlyAddedDraftTitle = ""
     var recentlyAddedItemCount = 0
     var showOpenMaterialSheetPrompt = false
+    var deferredOpenMaterialSheetPrompt = false
     var navigateToMaterialSheet = false
     var deferredOperationMessage: String?
 }

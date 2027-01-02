@@ -1,67 +1,10 @@
 import Foundation
 import Darwin
+import os
 
 /// Write-ahead recovery record. On-disk entries contain only a fixed storage family and
 /// leaf names; a journal can never supply an absolute destination or metadata path.
 final class BackupArchiveRestoreJournal {
-    enum Family: String, Codable, CaseIterable {
-        case photos, drawings, documents, attachments
-
-        var stageDirectory: String {
-            switch self {
-            case .photos: "photos"
-            case .drawings: "drawings"
-            case .documents: "project-documents"
-            case .attachments: "quick-note-attachments"
-            }
-        }
-
-        func target(_ name: String) -> URL {
-            switch self {
-            case .photos: PhotoStorage.fileURL(for: name)
-            case .drawings: DrawingStorage.fileURL(for: name)
-            case .documents: ProjectDocumentStorage.fileURL(for: name)
-            case .attachments: QuickNoteAttachmentStorage.fileURL(for: name)
-            }
-        }
-
-        func destinations(_ policy: BackupEmbeddedFileRestorePolicy) -> [String: String]? {
-            switch self {
-            case .photos: policy.photoFileDestinations
-            case .drawings: policy.drawingFileDestinations
-            case .documents: policy.documentFileDestinations
-            case .attachments: policy.quickNoteAttachmentFileDestinations
-            }
-        }
-    }
-
-    enum Phase: String, Codable { case prepared, filesCommitted, rollingBack, finished }
-    struct Entry: Codable {
-        let family: Family
-        let source: String
-        let destination: String
-        let originalExisted: Bool
-    }
-
-    struct Record: Codable {
-        let version: Int
-        let hasMetadata: Bool
-        let originalMetadataExisted: Bool
-        var phase: Phase
-        let entries: [Entry]
-    }
-
-    struct RecoveryPendingError: LocalizedError {
-        let directory: URL
-        let underlying: Error
-        var errorDescription: String? {
-            String(format: AppLocalization.string("备份恢复尚未完成，恢复包已保留在 %@。请重试读取。"), directory.path)
-                + " " + underlying.localizedDescription
-        }
-    }
-
-    enum FaultPoint: Equatable { case prepared, beforeReplace(Int), afterReplace(Int), filesCommitted, beforeRollback(Int), beforeFinalize, beforeCleanup, beforeJournal }
-    typealias FaultInjector = (FaultPoint) throws -> Void
 
     let root: URL
     private let storeURL: URL
@@ -88,6 +31,8 @@ final class BackupArchiveRestoreJournal {
         storeURL: URL,
         metadataAfter: Data?,
         policy: BackupEmbeddedFileRestorePolicy,
+        originalMetadataPreservations: Int = 0,
+        availableSpace: (URL) throws -> Int = FileOps.availableImportBytes(in:),
         fault: FaultInjector? = nil
     ) throws -> BackupArchiveRestoreJournal {
         // Attachment-only helper sessions may be alive concurrently. Only the serialized
@@ -103,20 +48,81 @@ final class BackupArchiveRestoreJournal {
         var prepared = false
         defer { if !prepared { try? manager.removeItem(at: root) } }
         let originalExists = manager.fileExists(atPath: storeURL.path)
+        var space = try availableSpace(parent)
+        var rollbackScratch = 0
+        func reserve(_ bytes: Int) throws {
+            // Include allocation rounding for collections of small or empty files.
+            let overhead = 16 * 1024
+            guard bytes >= 0, space >= overhead, bytes <= space - overhead else {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            space -= bytes + overhead
+        }
         if let metadataAfter {
             try validateLocation(storeURL)
             if originalExists {
-                try manager.copyItem(at: storeURL, to: root.appendingPathComponent("before.json"))
+                let originalBytes = try fileBytes(storeURL)
+                try reserve(originalBytes)
+                for _ in 0..<max(0, originalMetadataPreservations) { try reserve(originalBytes) }
+                rollbackScratch = originalBytes
             }
-            try metadataAfter.write(to: root.appendingPathComponent("after.json"), options: .atomic)
+            // Journal and the temporary file used to atomically persist the store.
+            try reserve(metadataAfter.count)
+            try reserve(metadataAfter.count)
+        }
+        let entries = try stagedEntries(
+            at: stageRoot, policy: policy, reserve: reserve, rollbackScratch: &rollbackScratch
+        )
+        try reserve(rollbackScratch)
+        try writeRollbackFiles(
+            root: root, storeURL: storeURL, originalExists: originalExists, metadataAfter: metadataAfter, entries: entries
+        )
+        // Moving within the sandbox preserves streaming staging without duplicating a large archive.
+        try manager.moveItem(at: stageRoot, to: root.appendingPathComponent("stage", isDirectory: true))
+        let record = Record(version: 1, hasMetadata: metadataAfter != nil,
+                            originalMetadataExisted: originalExists, phase: .prepared, entries: entries)
+        let journal = BackupArchiveRestoreJournal(root: root, storeURL: storeURL, record: record)
+        try fault?(.beforeJournal)
+        try journal.writeRecord()
+        prepared = true
+        return journal
+    }
+
+    private static func writeRollbackFiles(
+        root: URL, storeURL: URL, originalExists: Bool, metadataAfter: Data?, entries: [Entry]
+    ) throws {
+        let manager = FileManager.default
+        if let metadataAfter {
+            if originalExists {
+                let before = root.appendingPathComponent("before.json")
+                try manager.copyItem(at: storeURL, to: before)
+                try synchronizeFile(before)
+            }
+            let after = root.appendingPathComponent("after.json")
+            try metadataAfter.write(to: after, options: .atomic)
+            try synchronizeFile(after)
         }
         let rollbackRoot = root.appendingPathComponent("rollback", isDirectory: true)
         try manager.createDirectory(at: rollbackRoot, withIntermediateDirectories: false)
+        for (index, entry) in entries.enumerated() where entry.originalExisted {
+            let target = entry.family.target(entry.destination)
+            let rollback = rollbackRoot.appendingPathComponent("\(index).bak")
+            try manager.copyItem(at: target, to: rollback)
+            try synchronizeFile(rollback)
+        }
+    }
+
+    private static func stagedEntries(
+        at stageRoot: URL, policy: BackupEmbeddedFileRestorePolicy,
+        reserve: (Int) throws -> Void, rollbackScratch: inout Int
+    ) throws -> [Entry] {
+        let manager = FileManager.default
         var entries: [Entry] = []
         for family in Family.allCases {
             let stage = stageRoot.appendingPathComponent(family.stageDirectory, isDirectory: true)
             let mapping = family.destinations(policy)
             var destinationsByKey: [String: String] = [:]
+            var usedDestinations = Set<String>()
             for (source, destination) in mapping ?? [:] {
                 let key = AttachmentStoragePath.comparisonKey(source)
                 if let existing = destinationsByKey[key], existing != destination {
@@ -131,28 +137,33 @@ final class BackupArchiveRestoreJournal {
                     ?? (mapping == nil ? name : nil) else { continue }
                 try validateLeaf(name)
                 try validateLeaf(destination)
+                guard usedDestinations.insert(AttachmentStoragePath.comparisonKey(destination)).inserted else {
+                    throw BackupArchiveError.invalidBackup
+                }
                 try AttachmentStoragePath.validateFile(source)
                 let target = family.target(destination)
                 try AttachmentStoragePath.validateFile(target)
                 let existed = manager.fileExists(atPath: target.path)
                 if existed && !policy.overwritesExistingFiles { continue }
+                try reserve(fileBytes(source))
                 if existed {
-                    try manager.copyItem(at: target, to: rollbackRoot.appendingPathComponent("\(entries.count).bak"))
+                    let originalBytes = try fileBytes(target)
+                    try reserve(originalBytes)
+                    rollbackScratch = max(rollbackScratch, originalBytes)
                 }
                 entries.append(Entry(family: family, source: name, destination: destination, originalExisted: existed))
             }
+            // Recheck the actual staged inventory. Preview alone cannot authorize a
+            // replacement when an archive is changed or truncated before commit.
+            if policy.overwritesExistingFiles, mapping != nil, usedDestinations.count != destinationsByKey.count {
+                throw BackupArchiveError.invalidBackup
+            }
         }
-        // Moving within the sandbox preserves streaming staging without duplicating a large archive.
-        try manager.moveItem(at: stageRoot, to: root.appendingPathComponent("stage", isDirectory: true))
-        let record = Record(version: 1, hasMetadata: metadataAfter != nil,
-                            originalMetadataExisted: originalExists, phase: .prepared, entries: entries)
-        let journal = BackupArchiveRestoreJournal(root: root, storeURL: storeURL, record: record)
-        try fault?(.beforeJournal)
-        try journal.writeRecord()
-        prepared = true
-        return journal
+        return entries
     }
+}
 
+extension BackupArchiveRestoreJournal {
     @discardableResult
     func commitFiles(fault: FaultInjector? = nil) throws -> BackupEmbeddedRestoreCounts {
         invalidateMemoryThumbnails()
@@ -162,13 +173,12 @@ final class BackupArchiveRestoreJournal {
             try fault?(.beforeReplace(index))
             let source = root.appendingPathComponent("stage").appendingPathComponent(entry.family.stageDirectory)
                 .appendingPathComponent(entry.source)
-            try Self.atomicCopy(source, to: entry.family.target(entry.destination))
+            try Self.atomicCopy(source, to: entry.family.target(entry.destination), preserveSpace: true)
             try fault?(.afterReplace(index))
         }
         record.phase = .filesCommitted
         try writeRecord()
         try fault?(.filesCommitted)
-        refreshThumbnails()
         return BackupEmbeddedRestoreCounts(
             photoFileCount: record.entries.filter { $0.family == .photos }.count,
             drawingFileCount: record.entries.filter { $0.family == .drawings }.count,
@@ -194,8 +204,18 @@ final class BackupArchiveRestoreJournal {
             try AttachmentStoragePath.validateFile(target)
             if entry.originalExisted {
                 try Self.atomicCopy(root.appendingPathComponent("rollback/\(index).bak"), to: target)
-            } else if FileManager.default.fileExists(atPath: target.path) {
-                try FileManager.default.removeItem(at: target)
+            } else {
+                if FileManager.default.fileExists(atPath: target.path) {
+                    try FileManager.default.removeItem(at: target)
+                }
+                if entry.family == .photos {
+                    let leaf = URL(fileURLWithPath: entry.destination).lastPathComponent
+                    if let thumbnailURL = try? PhotoStorage.validatedThumbnailFileURL(for: leaf),
+                       FileManager.default.fileExists(atPath: thumbnailURL.path) {
+                        try? FileManager.default.removeItem(at: thumbnailURL)
+                    }
+                    PhotoCache.shared.invalidate(fileName: leaf)
+                }
             }
         }
         if record.hasMetadata {
@@ -208,7 +228,6 @@ final class BackupArchiveRestoreJournal {
                 }
             }
         }
-        refreshThumbnails()
         try finish()
     }
 
@@ -222,6 +241,7 @@ final class BackupArchiveRestoreJournal {
             record.phase = previousPhase
             throw error
         }
+        refreshThumbnails()
         // Only terminal cleanup is best-effort. A failed terminal write must block future saves.
         do {
             try fault?(.beforeCleanup)
@@ -244,7 +264,12 @@ final class BackupArchiveRestoreJournal {
         try validateLocation(parent)
         guard FileManager.default.fileExists(atPath: parent.path) else { return }
         for root in try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil) {
-            guard UUID(uuidString: root.lastPathComponent) != nil else { throw recoveryError() }
+            guard UUID(uuidString: root.lastPathComponent) != nil else {
+                // Ignore unrelated files, never discard an unrecognized transaction directory.
+                let info = try root.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                if info.isRegularFile == true, info.isSymbolicLink != true { continue }
+                throw recoveryError()
+            }
             try validateLocation(root)
             let recordURL = root.appendingPathComponent("journal.json")
             try validateLocation(recordURL)
@@ -263,6 +288,7 @@ final class BackupArchiveRestoreJournal {
             }
             let journal = BackupArchiveRestoreJournal(root: root, storeURL: storeURL, record: record)
             if record.phase == .finished {
+                journal.refreshThumbnails()
                 try FileManager.default.removeItem(at: root)
             } else if try journal.metadataWasCommitted() {
                 try journal.finish()
@@ -274,7 +300,9 @@ final class BackupArchiveRestoreJournal {
 
     private func metadataWasCommitted() throws -> Bool {
         guard record.phase == .filesCommitted else { return false }
-        guard record.hasMetadata else { return true }
+        // Attachment-only sessions commit only when finish() persists .finished.
+        // An interruption before then has the same effect as releasing the session.
+        guard record.hasMetadata else { return false }
         try Self.validateLocation(storeURL)
         let after = root.appendingPathComponent("after.json")
         try Self.validateLocation(after)
@@ -285,8 +313,15 @@ final class BackupArchiveRestoreJournal {
     private func writeRecord() throws {
         let target = root.appendingPathComponent("journal.json")
         try Self.validateLocation(target)
-        try JSONEncoder().encode(record).write(to: target, options: .atomic)
+        try BackupArchiveSecurity.writeProtectedAtomically(JSONEncoder().encode(record), to: target)
+        try Self.synchronizeFile(target)
+    }
+
+    private static func synchronizeFile(_ target: URL) throws {
         BackupArchiveSecurity.applyDataProtection(to: target)
+        let handle = try FileHandle(forWritingTo: target)
+        defer { try? handle.close() }
+        if fcntl(handle.fileDescriptor, F_FULLFSYNC) == -1 { try handle.synchronize() }
     }
 }
 
@@ -298,7 +333,8 @@ private extension BackupArchiveRestoreJournal {
     }
 
     private func refreshThumbnails() {
-        PhotoStorage.regenerateThumbnails(for: record.entries.filter { $0.family == .photos }.map(\.destination))
+        PhotoStorage.regenerateThumbnails(for: record.entries.filter { $0.family == .photos }.map(\.destination),
+                                          preserveRestoreSpace: true)
     }
 
     private static func validateLeaf(_ name: String) throws {
@@ -321,15 +357,25 @@ private extension BackupArchiveRestoreJournal {
         }
     }
 
-    private static func atomicCopy(_ source: URL, to destination: URL) throws {
+    private static func fileBytes(_ url: URL) throws -> Int {
+        let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard info.isRegularFile == true, let size = info.fileSize else { throw recoveryError() }
+        return size
+    }
+
+    private static func atomicCopy(_ source: URL, to destination: URL, preserveSpace: Bool = false) throws {
         try AttachmentStoragePath.validateFile(source)
         try AttachmentStoragePath.validateFile(destination)
         let manager = FileManager.default
         try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         let temporary = destination.deletingLastPathComponent().appendingPathComponent(".restore-\(UUID().uuidString)")
         defer { try? manager.removeItem(at: temporary) }
-        try manager.copyItem(at: source, to: temporary)
-        BackupArchiveSecurity.applyDataProtection(to: temporary)
+        if preserveSpace {
+            try FileOps.copyImportedFile(from: source, to: temporary, maximumBytes: fileBytes(source))
+        } else {
+            try manager.copyItem(at: source, to: temporary)
+        }
+        try synchronizeFile(temporary)
         guard rename(temporary.path, destination.path) == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }

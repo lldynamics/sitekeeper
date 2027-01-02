@@ -6,6 +6,11 @@ cd "$ROOT_DIR"
 
 scripts/release/check_file_deletion_policy.sh
 scripts/release/check_datastore_write_policy.sh
+scripts/release/check_backup_contract_boundary.sh
+scripts/release/check_drawing_release_boundary.sh
 scripts/release/check_dynamic_type_policy.sh
+scripts/release/check_userdefaults_policy.sh
+scripts/release/check_swiftui_identity_policy.sh
+scripts/release/check_unchecked_sendable_policy.sh
 scripts/dev/check_swift_format.sh --staged
 scripts/dev/check_swift_lint.sh --staged

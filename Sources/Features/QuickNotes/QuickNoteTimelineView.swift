@@ -2,7 +2,7 @@ import SwiftUI
 
 struct QuickNoteTimelineView: View {
     let notes: [QuickNote]
-    let projects: [Project]
+    let projectsByID: [UUID: Project]
     var confirmedSavedNoteId: UUID? = nil
     var usesWorkspaceCards = false
     let onEdit: (QuickNote) -> Void
@@ -23,18 +23,26 @@ struct QuickNoteTimelineView: View {
         let today = calendar.startOfDay(for: Date())
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
 
+        let formatter = Formatters.dateFormatter(timeZone: calendar.timeZone)
+        let todayKey = formatter.string(from: today)
+        let yesterdayKey = formatter.string(from: yesterday)
+        // Keep the lookup local to this render so a time-zone change cannot reuse old days.
+        var keys: [BusinessDateValue: String] = [:]
         let grouped = Dictionary(grouping: notes) { note -> String in
-            guard let date = Formatters.parseDateOrDateTime(note.createdAt) else {
+            if let key = keys[note.createdAt] { return key }
+            guard let date = note.createdAt.date(in: calendar.timeZone) else {
                 return "invalid-\(note.id.uuidString)"
             }
-            return Formatters.date.string(from: date)
+            let key = formatter.string(from: date)
+            if keys.count < 512 { keys[note.createdAt] = key }
+            return key
         }
 
         return grouped.map { dateStr, items -> DayGroup in
             let title: String
-            if dateStr == Formatters.date.string(from: today) {
+            if dateStr == todayKey {
                 title = AppLocalization.string("quick_note_timeline_today")
-            } else if dateStr == Formatters.date.string(from: yesterday) {
+            } else if dateStr == yesterdayKey {
                 title = AppLocalization.string("quick_note_timeline_yesterday")
             } else if dateStr.hasPrefix("invalid-") {
                 title = AppLocalization.string("quick_note_timeline_unknown_date")
@@ -97,7 +105,7 @@ struct QuickNoteTimelineView: View {
 
     private func projectName(_ id: UUID?) -> String {
         guard let id else { return "" }
-        return projects.first(where: { $0.id == id })?.name ?? ""
+        return projectsByID[id]?.name ?? ""
     }
 }
 
@@ -129,16 +137,10 @@ private struct QuickNoteTimelineRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 5) {
-            HStack(alignment: .bottom, spacing: 8) {
-                Spacer(minLength: usesWorkspaceCard ? 0 : 36)
-                messageBubble
-            }
-            metaLine
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onEdit)
+        messageBubble
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onEdit)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             Button {
                 onConvert()
@@ -183,7 +185,37 @@ private struct QuickNoteTimelineRow: View {
     }
 
     private var messageBubble: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(
+                    hasProject ? projectName : AppLocalization.string("quick_note_composer_no_project_option"),
+                    systemImage: "building.2"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(hasProject ? Color.appPrimaryAction : Color.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule()
+                        .fill(hasProject ? Color.appPrimarySurfaceSubtle : Color.appSubCardBackground)
+                )
+                .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 6) {
+                    if isSaveConfirmed {
+                        Label(AppLocalization.string("quick_note_saved_status"), systemImage: "checkmark")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.appSuccess)
+                    }
+                    Text(timeText)
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Text(QuickNoteText.displayContent(for: note))
                 .font(.body)
                 .foregroundStyle(.primary)
@@ -205,61 +237,57 @@ private struct QuickNoteTimelineRow: View {
                     }
                 }
             }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: usesWorkspaceCard ? .infinity : 560, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.appStrokeSeparator, lineWidth: 0.5)
-        )
-    }
 
-    private var metaLine: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                Text(timeText)
-                if isSaveConfirmed {
-                    Label(AppLocalization.string("quick_note_saved_status"), systemImage: "checkmark")
-                        .foregroundStyle(Color.appPrimaryAction)
+            let markers = QuickNoteConversionMarkerStore.markers(for: note.id)
+            if !markers.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(markers, id: \.rawValue) { kind in
+                        Text(kind.badgeTitle)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.appSuccess)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.appSuccessSurfaceSubtle, in: Capsule())
+                    }
                 }
             }
+
+            Divider()
+                .overlay(Color.appEngineeringStroke.opacity(0.6))
 
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: 10) {
-                    projectAndAttachmentDetails
+                    if !note.attachments.isEmpty {
+                        Text(QuickNoteText.attachmentSummary(note.attachments))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Spacer(minLength: 8)
                     organizeButton
                 }
-                VStack(alignment: .trailing, spacing: 4) {
-                    projectAndAttachmentDetails
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 4) {
+                    if !note.attachments.isEmpty {
+                        Text(QuickNoteText.attachmentSummary(note.attachments))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     organizeButton
                 }
             }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: 560, alignment: .trailing)
-    }
-
-    private var projectAndAttachmentDetails: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Label(
-                hasProject ? projectName : AppLocalization.string("quick_note_composer_no_project_option"),
-                systemImage: "building.2"
-            )
-            .fixedSize(horizontal: false, vertical: true)
-            if !note.attachments.isEmpty {
-                Text(QuickNoteText.attachmentSummary(note.attachments))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
+        .padding(.horizontal, AppSpacing.normal + 2)
+        .padding(.vertical, AppSpacing.normal)
+        .frame(maxWidth: usesWorkspaceCard ? .infinity : 640, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: AppCornerRadius.card, style: .continuous)
+                .fill(Color.appCardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: AppCornerRadius.card, style: .continuous)
+                .stroke(Color.appEngineeringStroke, lineWidth: 1)
+        )
     }
 
     private var organizeButton: some View {
@@ -267,9 +295,13 @@ private struct QuickNoteTimelineRow: View {
             Label(AppLocalization.string("quick_note_organize_button"), systemImage: "arrow.triangle.branch")
                 .font(.caption.weight(.semibold))
                 .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.appPrimarySurfaceSubtle, in: Capsule())
                 .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.appCard)
         .foregroundStyle(Color.appPrimaryAction)
         .accessibilityLabel(AppLocalization.string("quick_note_organize_button"))
         .accessibilityHint(AppLocalization.string("quick_note_timeline_convert_accessibility_hint"))

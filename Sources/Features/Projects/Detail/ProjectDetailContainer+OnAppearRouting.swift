@@ -2,6 +2,7 @@ import SwiftUI
 
 extension ProjectDetailContainer {
     func handleOnAppear(snapshot: ProjectDetailSnapshot) {
+        let needsFocus = focus != nil && !didOpenFocusedItem
         let routing = ProjectDetailOnAppearRouter.resolve(
             autoOpenFinancialAdd: autoOpenFinancialAdd,
             didAutoOpenFinancialAdd: didAutoOpenFinancialAdd,
@@ -11,10 +12,10 @@ extension ProjectDetailContainer {
             didAutoOpenDeliveryGuide: didAutoOpenDeliveryGuide,
             focus: focus,
             didOpenFocusedItem: didOpenFocusedItem,
-            financialRecords: snapshot.relatedFinancialRecords,
-            documents: snapshot.relatedDocuments,
-            contacts: snapshot.relatedContacts,
-            drawings: snapshot.relatedDrawings
+            financialRecords: needsFocus ? snapshot.relatedFinancialRecords : [],
+            documents: needsFocus ? snapshot.relatedDocuments : [],
+            contacts: needsFocus ? snapshot.relatedContacts : [],
+            drawings: needsFocus ? snapshot.relatedDrawings : []
         )
         if routing.shouldOpenFinancialAdd {
             didAutoOpenFinancialAdd = true

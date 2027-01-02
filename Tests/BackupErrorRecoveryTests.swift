@@ -3,6 +3,7 @@ import Foundation
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct BackupErrorRecoveryTests {
     @Test func backupPreparedEmbeddedFileRestoreCancelKeepsStorageUnchanged() throws {
         let projectId = UUID()
@@ -98,16 +99,7 @@ struct BackupErrorRecoveryTests {
         let oldData = Data([0x11, 0x22, 0x33, 0x44])
         _ = try QuickNoteAttachmentStorage.saveDataOrThrow(newData, fileName: quickNoteFile)
 
-        let snapshot = BackupSnapshot(
-            materialItems: [],
-            quoteItems: [],
-            laborRecords: [],
-            projects: [Project(id: projectId, name: "导入取消回滚项目", location: "现场", status: .active)],
-            dailyLogs: [],
-            historyRecords: [],
-            quickNotes: [QuickNote(projectId: projectId, attachments: [QuickNoteAttachment(kind: .file, fileName: quickNoteFile)])],
-            templates: []
-        )
+        let snapshot = cancellationSnapshot(projectId: projectId, quickNoteFile: quickNoteFile)
         let archive = try BackupArchiveService.makeArchive(from: snapshot)
         defer {
             QuickNoteAttachmentStorage.delete(fileName: quickNoteFile)
@@ -148,6 +140,19 @@ struct BackupErrorRecoveryTests {
                 named: quickNoteFile,
                 containingPathFragment: "backup-restore-"
             ).isEmpty
+        )
+    }
+
+    private func cancellationSnapshot(projectId: UUID, quickNoteFile: String) -> BackupSnapshot {
+        return BackupSnapshot(
+            materialItems: [],
+            quoteItems: [],
+            laborRecords: [],
+            projects: [Project(id: projectId, name: "导入取消回滚项目", location: "现场", status: .active)],
+            dailyLogs: [],
+            historyRecords: [],
+            quickNotes: [QuickNote(projectId: projectId, attachments: [QuickNoteAttachment(kind: .file, fileName: quickNoteFile)])],
+            templates: []
         )
     }
 
@@ -315,5 +320,41 @@ extension BackupErrorRecoveryTests {
         } catch {
             Issue.record("收到意外错误：\(error.localizedDescription)")
         }
+    }
+}
+
+extension BackupErrorRecoveryTests {
+    @Test(arguments: [ImportMode.merge, .overwrite])
+    func backupImportPersistsExactJournalBytes(mode: ImportMode) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("import-journal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DataStore(storageDirectory: root)
+        await store.awaitInitialLoad()
+        store.appendProject(Project(name: "Local", location: ""))
+        try await store.flushSaveOrThrow()
+        let incoming = TestFixtures.projectSnapshot(projectName: "Incoming")
+        let archive = try BackupArchiveService.makeArchive(from: incoming)
+        defer { try? FileManager.default.removeItem(at: archive.fileURL) }
+        let transaction = try BackupArchiveService.prepareEmbeddedFileRestore(from: archive.fileURL)
+        let journals = BackupArchiveRestoreJournal.transactionsRoot(for: store.storeURL)
+        var prepared: Data?
+        _ = try await BackupImportCoordinator.commitAndPersistImport(
+            restoreTransaction: transaction, importedSnapshot: incoming,
+            previousSnapshot: store.makeSnapshot(includePhotoFiles: false),
+            importMode: mode, store: store, sourceFileName: archive.fileURL.lastPathComponent
+        ) {
+            #expect(store.isApplyingBackup)
+            let active = try? FileManager.default.contentsOfDirectory(at: journals, includingPropertiesForKeys: nil)
+            if let folder = active?.first {
+                prepared = try? Data(contentsOf: folder.appendingPathComponent("after.json"))
+            }
+        }
+        let expected = try #require(prepared)
+        #expect(try Data(contentsOf: store.storeURL) == expected)
+        let committed = try JSONDecoder().decode(BackupSnapshot.self, from: expected)
+        #expect(committed.projects.map(\.name).sorted() == (mode == .merge ? ["Incoming", "Local"] : ["Incoming"]))
+        #expect(!store.isApplyingBackup)
+        #expect(try FileManager.default.contentsOfDirectory(at: journals, includingPropertiesForKeys: nil).isEmpty)
     }
 }

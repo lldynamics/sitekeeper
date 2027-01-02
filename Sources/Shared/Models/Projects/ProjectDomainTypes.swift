@@ -232,8 +232,18 @@ struct ProgressTask: Identifiable, Codable, Sendable {
     var dueDate: BusinessDateValue
     var completion: Double
     var note: String
+    var linkedPaymentInstallmentID: UUID? = nil
 
-    init(id: UUID = UUID(), projectId: UUID, title: String, startDate: BusinessDateValue, dueDate: BusinessDateValue, completion: Double, note: String) {
+    init(
+        id: UUID = UUID(),
+        projectId: UUID,
+        title: String,
+        startDate: BusinessDateValue,
+        dueDate: BusinessDateValue,
+        completion: Double,
+        note: String,
+        linkedPaymentInstallmentID: UUID? = nil
+    ) {
         self.id = id
         self.projectId = projectId
         self.title = title
@@ -241,10 +251,15 @@ struct ProgressTask: Identifiable, Codable, Sendable {
         self.dueDate = dueDate
         self.completion = completion
         self.note = note
+        self.linkedPaymentInstallmentID = linkedPaymentInstallmentID
     }
 
     var clampedCompletion: Double {
-        min(max(completion, 0), 1)
+        completion.isFinite ? min(max(completion, 0), 1) : 0
+    }
+
+    var completionPercent: Int {
+        Int((clampedCompletion * 100).rounded())
     }
 }
 

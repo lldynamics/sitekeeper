@@ -11,7 +11,9 @@ extension BackupView {
             showsUITestRoundTrip: false,
             isUITestRoundTripReady: false,
             isBusy: isBusy,
+            hasMissingFiles: !estimateState.backupEstimate.missingFiles.isEmpty,
             onExport: exportBackupZIP,
+            onShowIncremental: { showIncrementalBackup = true },
             onDismissGuide: { hasSeenBackupGuide = true },
             onShowImporter: { showImporter = true },
             onInjectUITestPreview: injectUITestPreview,
@@ -28,7 +30,9 @@ extension BackupView {
             showsUITestRoundTrip: isUITestRoundTripEnabled,
             isUITestRoundTripReady: isUITestRoundTripBackupReady,
             isBusy: isBusy,
+            hasMissingFiles: !estimateState.backupEstimate.missingFiles.isEmpty,
             onExport: exportBackupZIP,
+            onShowIncremental: { showIncrementalBackup = true },
             onDismissGuide: { hasSeenBackupGuide = true },
             onShowImporter: { showImporter = true },
             onInjectUITestPreview: injectUITestPreview,
@@ -45,7 +49,7 @@ extension BackupView {
                     BackupMicroGuideRow(
                         icon: "exclamationmark.triangle.fill",
                         color: .appWarning,
-                        title: String(format: AppLocalization.string("检测到 %d 个原文件缺失"), estimateState.backupEstimate.missingFiles.count),
+                        title: String(format: AppLocalization.string("检测到 %lld 个原文件缺失"), Int64(estimateState.backupEstimate.missingFiles.count)),
                         detail: AppLocalization.string("建议先到项目文件页抽查缺件，再导出正式备份。")
                     )
                     NavigationLink {

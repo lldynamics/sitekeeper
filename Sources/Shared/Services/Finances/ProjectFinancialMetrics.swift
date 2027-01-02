@@ -46,9 +46,17 @@ enum ProjectFinancialMetrics {
         _ records: [ProjectFinancialRecord],
         hasLinkedDocument: (ProjectFinancialRecord) -> Bool
     ) -> [ProjectFinancialRecord] {
-        businessRecords(records).filter { record in
-            record.requiresAttachment && !hasLinkedDocument(record)
+        records.filter { record in
+            record.countsInBusinessMetrics && record.requiresAttachment && !hasLinkedDocument(record)
         }
+    }
+
+    static func missingReceiptRecords(
+        _ records: [ProjectFinancialRecord],
+        documents: [ProjectDocument]
+    ) -> [ProjectFinancialRecord] {
+        let links = ProjectFinancialReceiptLinks(documents: documents)
+        return missingReceiptRecords(records, hasLinkedDocument: links.containsDocument(for:))
     }
 
     static func summary(_ records: [ProjectFinancialRecord]) -> ProjectFinancialSummary {
@@ -134,6 +142,27 @@ enum ProjectFinancialMetrics {
     }
 }
 
+struct ProjectFinancialReceiptLinks {
+    private var projectsByDocumentID: [UUID: UUID] = [:]
+    private var linkedRecordsByProjectID: [UUID: Set<UUID>] = [:]
+
+    init(documents: [ProjectDocument] = []) {
+        for document in documents { add(document) }
+    }
+
+    mutating func add(_ document: ProjectDocument) {
+        projectsByDocumentID[document.id] = document.projectId
+        if let recordID = document.linkedFinancialRecordId {
+            linkedRecordsByProjectID[document.projectId, default: []].insert(recordID)
+        }
+    }
+
+    func containsDocument(for record: ProjectFinancialRecord) -> Bool {
+        linkedRecordsByProjectID[record.projectId]?.contains(record.id) == true
+            || record.linkedDocumentIds.contains { projectsByDocumentID[$0] == record.projectId }
+    }
+}
+
 enum ProjectFinancialDuplicateReason: String, CaseIterable {
     case invoiceNumber
     case amountAndDate
@@ -171,7 +200,9 @@ enum ProjectFinancialDuplicateDetector {
         let draftAmount = draft.amount
 
         return records.compactMap { record -> ProjectFinancialDuplicateWarning? in
-            guard record.projectId == draft.projectId, record.id != ignoredID else { return nil }
+            guard record.projectId == draft.projectId,
+                  record.id != ignoredID,
+                  record.normalizedStatus != .archived else { return nil }
             var reasons: [ProjectFinancialDuplicateReason] = []
 
             let recordInvoice = normalizedInvoiceNumber(record.invoiceNumber)

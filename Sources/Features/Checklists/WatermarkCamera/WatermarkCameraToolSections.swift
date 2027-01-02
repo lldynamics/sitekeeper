@@ -46,7 +46,7 @@ struct WatermarkInfoSection: View {
     @Binding var tag: String
     @Binding var photographer: String
     @Binding var locationText: String
-    let locationStatusText: String
+    let locationStatusText: (Date) -> String
     var isRequesting: Bool = false
     let requestLocation: () -> Void
 
@@ -67,10 +67,13 @@ struct WatermarkInfoSection: View {
                 .disabled(isRequesting)
                 .accessibilityLabel(isRequesting ? AppLocalization.string("正在定位") : AppLocalization.string("获取当前位置"))
             }
-            if !locationStatusText.isEmpty {
-                Text(locationStatusText)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                let statusText = locationStatusText(timeline.date)
+                if !statusText.isEmpty {
+                    Text(statusText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
         } header: {
             Label(AppLocalization.string("wm_camera_info_section_title"), systemImage: "info.circle")
@@ -89,7 +92,7 @@ private struct WatermarkTemplateChip: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(isSelected ? Color.appPrimaryAction : Color(uiColor: .secondarySystemBackground))
-            .foregroundStyle(isSelected ? .white : .primary)
+            .foregroundStyle(isSelected ? Color.appOnPrimaryAction : .primary)
             .clipShape(Capsule())
     }
 }

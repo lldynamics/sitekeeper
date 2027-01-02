@@ -28,7 +28,7 @@ struct RepositoryWarehouseEditorView: View {
                 TextField(AppLocalization.string("材料名称"), text: $editor.draft.record.materialName).accessibilityIdentifier("repository-warehouse-name")
                 TextField(AppLocalization.string("规格/型号"), text: $editor.draft.record.specification).accessibilityIdentifier("repository-warehouse-specification")
                 TextField(AppLocalization.string("单位"), text: $editor.draft.record.unit).accessibilityIdentifier("repository-warehouse-unit")
-                TextField(AppLocalization.string("数量"), text: $editor.draft.quantityText).keyboardType(.decimalPad).accessibilityIdentifier("repository-warehouse-quantity")
+                TextField(AppLocalization.string("数量"), text: $editor.draft.quantityText).formNumericKeyboard().accessibilityIdentifier("repository-warehouse-quantity")
                 if !editor.draft.quantityText.isEmpty, RepositoryMoney.input(editor.draft.quantityText) == nil {
                     Text(AppLocalization.string("请输入大于零的有效数量，使用小数点且最多保留 38 位有效数字。"))
                         .font(.caption).foregroundStyle(.red).accessibilityIdentifier("repository-warehouse-quantity-error")

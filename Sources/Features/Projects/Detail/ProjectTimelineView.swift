@@ -33,6 +33,81 @@ struct ProjectTimelineItem: Identifiable {
     }
 }
 
+/// Keep domain values only. Localized and privacy-sensitive labels are built at display time.
+struct TimelineRecords {
+    var logs: [DailyLog] = []
+    var progress: [ProgressTask] = []
+    var materials: [MaterialItem] = []
+    var quotes: [QuoteItem] = []
+    var labor: [LaborRecord] = []
+    var financialRecords: [ProjectFinancialRecord] = []
+    var documents: [ProjectDocument] = []
+    var warehouseMovements: [ProjectWarehouseMovement] = []
+    var quickNotes: [QuickNote] = []
+    var siteTodos: [SiteTodo] = []
+    var drawings: [ProjectDrawing] = []
+
+    private struct Entry {
+        let instant: Date
+        let date: BusinessDateValue
+        let id: String
+        let append: (inout TimelineRecords) -> Void
+
+        func precedes(_ other: Entry) -> Bool {
+            if instant != other.instant { return instant > other.instant }
+            if date != other.date { return date > other.date }
+            return id > other.id
+        }
+    }
+    /// The preview must use the exact tie breakers of the full timeline, including
+    /// legacy dates, mixed instants/civil days and the type prefix in the ID.
+    func recent(_ limit: Int, timeZone: TimeZone = .current) -> Self {
+        guard limit > 0 else { return Self() }
+        var best: [Entry] = []
+        var days: [CalendarDay: Date] = [:]
+        func add<T: Identifiable>(_ key: WritableKeyPath<Self, [T]>, _ prefix: String,
+                                  date: (T) -> BusinessDateValue) where T.ID == UUID {
+            let rows = self[keyPath: key]
+            for index in rows.indices {
+                let value = date(rows[index])
+                let instant: Date
+                if !value.includesTime, let day = value.calendarDay(in: timeZone) {
+                    if let cached = days[day] {
+                        instant = cached
+                    } else {
+                        instant = day.date(in: timeZone) ?? .distantPast
+                        if days.count < 512 { days[day] = instant }
+                    }
+                } else {
+                    instant = value.date(in: timeZone) ?? .distantPast
+                }
+                if best.count == limit, let last = best.last, instant < last.instant { continue }
+                let entry = Entry(instant: instant, date: value, id: prefix + "-" + rows[index].id.uuidString) {
+                    $0[keyPath: key].append(rows[index])
+                }
+                if best.count == limit, let last = best.last, !entry.precedes(last) { continue }
+                let position = best.firstIndex(where: entry.precedes) ?? best.count
+                best.insert(entry, at: position)
+                if best.count > limit { best.removeLast() }
+            }
+        }
+        add(\.logs, "log") { $0.date }
+        add(\.progress, "progress") { $0.dueDate.isEmpty ? $0.startDate : $0.dueDate }
+        add(\.materials, "material") { $0.arrivalDate }
+        add(\.quotes, "quote") { $0.customerConfirmedDate }
+        add(\.labor, "labor") { $0.date }
+        add(\.financialRecords, "finance") { $0.date }
+        add(\.documents, "document") { $0.createdAt }
+        add(\.warehouseMovements, "warehouse") { $0.date }
+        add(\.quickNotes, "note") { $0.createdAt }
+        add(\.siteTodos, "todo") { $0.completedAt ?? $0.dueDate }
+        add(\.drawings, "drawing") { $0.importedAt }
+        var result = Self()
+        for entry in best { entry.append(&result) }
+        return result
+    }
+}
+
 enum ProjectTimelineBuilder {
     static func makeItems(
         logs: [DailyLog],
@@ -45,23 +120,28 @@ enum ProjectTimelineBuilder {
         warehouseMovements: [ProjectWarehouseMovement],
         quickNotes: [QuickNote],
         siteTodos: [SiteTodo],
-        drawings: [ProjectDrawing]
+        drawings: [ProjectDrawing],
+        limit: Int? = nil
     ) -> [ProjectTimelineItem] {
+        let records = TimelineRecords(
+            logs: logs, progress: progress, materials: materials, quotes: quotes, labor: labor,
+            financialRecords: financialRecords, documents: documents, warehouseMovements: warehouseMovements,
+            quickNotes: quickNotes, siteTodos: siteTodos, drawings: drawings
+        )
+        let input = limit.map { records.recent($0) } ?? records
         var items: [ProjectTimelineItem] = []
 
-        items += workTimelineItems(logs: logs, progress: progress, siteTodos: siteTodos)
-        items += financeTimelineItems(materials: materials, quotes: quotes, labor: labor)
-        items += assetsTimelineItems(drawings: drawings, documents: documents)
-        items += notesTimelineItems(quickNotes)
-        items += ledgerTimelineItems(financialRecords: financialRecords, warehouseMovements: warehouseMovements)
+        items += workTimelineItems(logs: input.logs, progress: input.progress, siteTodos: input.siteTodos)
+        items += financeTimelineItems(materials: input.materials, quotes: input.quotes, labor: input.labor)
+        items += assetsTimelineItems(drawings: input.drawings, documents: input.documents)
+        items += notesTimelineItems(input.quickNotes)
+        items += ledgerTimelineItems(financialRecords: input.financialRecords, warehouseMovements: input.warehouseMovements)
 
-        return items.sorted { lhs, rhs in
-            let lhsDate = timelineDate(lhs.date)
-            let rhsDate = timelineDate(rhs.date)
-            if lhsDate != rhsDate { return lhsDate > rhsDate }
-            if lhs.date != rhs.date { return lhs.date > rhs.date }
-            return lhs.id > rhs.id
-        }
+        return items.map { (item: $0, instant: timelineDate($0.date)) }.sorted { lhs, rhs in
+            if lhs.instant != rhs.instant { return lhs.instant > rhs.instant }
+            if lhs.item.date != rhs.item.date { return lhs.item.date > rhs.item.date }
+            return lhs.item.id > rhs.item.id
+        }.map(\.item)
     }
 
     private static func workTimelineItems(logs: [DailyLog], progress: [ProgressTask], siteTodos: [SiteTodo]) -> [ProjectTimelineItem] {
@@ -90,7 +170,7 @@ enum ProjectTimelineBuilder {
                 date: $0.dueDate.isEmpty ? $0.startDate : $0.dueDate,
                 type: AppLocalization.string("进度"),
                 title: $0.title,
-                subtitle: "\(Int($0.clampedCompletion * 100))% · \($0.startDate)-\($0.dueDate)",
+                subtitle: "\($0.completionPercent)% · \($0.startDate)-\($0.dueDate)",
                 systemImage: "checklist.checked",
                 tint: .appPrimaryAction,
                 targetMode: .records
@@ -139,7 +219,7 @@ enum ProjectTimelineBuilder {
                 date: $0.customerConfirmedDate,
                 type: AppLocalization.string("预结算"),
                 title: $0.name,
-                subtitle: "\($0.status.displayName) · \(ReportBuilder.money(ReportBuilder.quoteGrandTotal($0)))",
+                subtitle: "\($0.status.displayName) · \(AppPrivacyMask.money(ReportBuilder.quoteGrandTotal($0)))",
                 systemImage: "doc.text.fill",
                 tint: .appPrimaryAction,
                 targetMode: .finance
@@ -152,7 +232,7 @@ enum ProjectTimelineBuilder {
                 date: $0.date,
                 type: AppLocalization.string("人工"),
                 title: $0.workType.isEmpty ? AppLocalization.string("人工记录") : $0.workType,
-                subtitle: "\($0.workers) \(AppLocalization.string("人")) · \($0.hours) \($0.workloadUnit.displayName) · \(ReportBuilder.money(ReportBuilder.laborLineTotal($0)))",
+                subtitle: "\($0.workers) \(AppLocalization.string("人")) · \($0.hours) \($0.workloadUnit.displayName) · \(AppPrivacyMask.money(ReportBuilder.laborLineTotal($0)))",
                 systemImage: "person.2.fill",
                 tint: .appSuccess,
                 targetMode: .finance
@@ -213,9 +293,9 @@ enum ProjectTimelineBuilder {
                 id: "finance-\($0.id.uuidString)",
                 date: $0.date,
                 type: AppLocalization.string("记账"),
-                title: "\($0.normalizedDirection.displayName) \(ReportBuilder.money($0.amount))",
+                title: "\($0.normalizedDirection.displayName) \(AppPrivacyMask.money($0.amount))",
                 subtitle: [$0.normalizedCategory.displayName, $0.normalizedStatus.displayName, $0.counterparty].filter { !$0.isEmpty }.joined(separator: " · "),
-                systemImage: "receipt.fill",
+                systemImage: AppSymbol.receiptFilled,
                 tint: $0.normalizedDirection == .income ? .appSuccess : .appRisk,
                 targetMode: .finance
             )
@@ -247,192 +327,5 @@ enum ProjectTimelineBuilder {
             format: AppLocalization.string("关联工艺 %lld 条"),
             Int64(count)
         )
-    }
-}
-
-struct ProjectTimelineView: View {
-    let items: [ProjectTimelineItem]
-    var onSelect: ((ProjectTimelineItem) -> Void)?
-
-    var body: some View {
-        ForEach(items) { item in
-            if let onSelect {
-                Button {
-                    onSelect(item)
-                } label: {
-                    row(item, showsChevron: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint(String(format: AppLocalization.string("打开%@"), item.targetMode.displayName))
-            } else {
-                row(item, showsChevron: false)
-            }
-        }
-    }
-
-    private func row(_ item: ProjectTimelineItem, showsChevron: Bool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: item.systemImage)
-                .foregroundStyle(item.tint)
-                .frame(width: 22)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(item.type)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(item.tint)
-                    Text(item.date.isEmpty ? AppLocalization.string("未填写日期") : Formatters.displayDateText(item.date))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Text(item.title)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                if !item.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(item.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                }
-            }
-            .padding(.vertical, 4)
-            Spacer(minLength: 8)
-            if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 8)
-            }
-        }
-        .contentShape(Rectangle())
-    }
-}
-
-struct ProjectTimelineSectionView: View {
-    let items: [ProjectTimelineItem]
-    let showsFilters: Bool
-    let previewLimit: Int?
-    var onSelect: ((ProjectTimelineItem) -> Void)?
-    @State private var typeFilter = ProjectTimelineTypeFilter.all
-    @State private var rangeFilter: ProjectTimelineRangeFilter = .all
-    @State private var showsAllItems = false
-
-    init(
-        items: [ProjectTimelineItem],
-        showsFilters: Bool = true,
-        previewLimit: Int? = nil,
-        onSelect: ((ProjectTimelineItem) -> Void)? = nil
-    ) {
-        self.items = items
-        self.showsFilters = showsFilters
-        self.previewLimit = previewLimit
-        self.onSelect = onSelect
-    }
-
-    private var typeOptions: [String] {
-        [ProjectTimelineTypeFilter.all] + Array(Set(items.map(\.type))).sorted()
-    }
-
-    private var filteredItems: [ProjectTimelineItem] {
-        items.filter { item in
-            let typeMatches = typeFilter == ProjectTimelineTypeFilter.all || item.type == typeFilter
-            return typeMatches && rangeFilter.matches(item)
-        }
-    }
-
-    private var visibleItems: [ProjectTimelineItem] {
-        guard let previewLimit, previewLimit > 0, !showsAllItems else {
-            return filteredItems
-        }
-        return Array(filteredItems.prefix(previewLimit))
-    }
-
-    private var canToggleExpand: Bool {
-        guard let previewLimit, previewLimit > 0 else { return false }
-        return filteredItems.count > previewLimit
-    }
-
-    var body: some View {
-        Group {
-            if showsFilters {
-                ProjectDetailAnchoredSection(AppLocalization.string("时间线筛选"), anchor: .timeline) {
-                    Picker(AppLocalization.string("类型"), selection: $typeFilter) {
-                        ForEach(typeOptions, id: \.self) { type in
-                            Text(type).tag(type)
-                        }
-                    }
-
-                    Picker(AppLocalization.string("时间"), selection: $rangeFilter) {
-                        ForEach(ProjectTimelineRangeFilter.allCases, id: \.self) { range in
-                            Text(range.displayName).tag(range)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
-
-            Section(String(format: AppLocalization.string("项目时间线 (%lld)"), Int64(filteredItems.count))) {
-                if items.isEmpty {
-                    ContentUnavailableView(
-                        AppLocalization.string("还没有项目动态"),
-                        systemImage: "timeline.selection",
-                        description: Text(AppLocalization.string("写日志、导入资料、记账或更新进度后，会自动汇总到这里。"))
-                    )
-                } else if filteredItems.isEmpty {
-                    ContentUnavailableView(
-                        AppLocalization.string("没有匹配动态"),
-                        systemImage: "line.3.horizontal.decrease.circle",
-                        description: Text(AppLocalization.string("调整类型或时间筛选后再查看。"))
-                    )
-                } else {
-                    ProjectTimelineView(items: visibleItems, onSelect: onSelect)
-                    if canToggleExpand {
-                        Button {
-                            showsAllItems.toggle()
-                        } label: {
-                            Label(
-                                showsAllItems ? AppLocalization.string("收起时间线") : AppLocalization.string("查看全部时间线"),
-                                systemImage: showsAllItems ? "chevron.up.circle" : "chevron.down.circle"
-                            )
-                            .font(.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.appPrimaryAction)
-                    }
-                }
-            }
-        }
-        .onChange(of: typeFilter) { _, _ in
-            showsAllItems = false
-        }
-        .onChange(of: rangeFilter) { _, _ in
-            showsAllItems = false
-        }
-    }
-}
-
-private enum ProjectTimelineTypeFilter {
-    static var all: String { AppLocalization.string("全部") }
-}
-
-private enum ProjectTimelineRangeFilter: String, CaseIterable {
-    case all
-    case sevenDays
-    case thirtyDays
-
-    var displayName: String {
-        switch self {
-        case .all: AppLocalization.string("全部")
-        case .sevenDays: AppLocalization.string("7天")
-        case .thirtyDays: AppLocalization.string("30天")
-        }
-    }
-
-    func matches(_ item: ProjectTimelineItem) -> Bool {
-        guard self != .all else { return true }
-        guard let date = Formatters.parseDateOrDateTime(item.date) else { return false }
-        let days: Int = self == .sevenDays ? 7 : 30
-        let start = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? .distantPast
-        return date >= Calendar.current.startOfDay(for: start)
     }
 }

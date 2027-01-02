@@ -20,7 +20,7 @@ struct DrawingLibraryEmptyState: View {
             AppActionableEmptyState(
                 title: AppLocalization.string("暂无图纸"),
                 systemImage: "doc.viewfinder",
-                message: AppLocalization.string("先导入 DWG / DXF / PDF 图纸原件，App 负责台账、版本、当前版和交付导出；DWG/DXF 通过外部专业看图软件打开。")
+                message: AppLocalization.string("drawing.empty.message")
             ) {
                 Button(action: onImport) {
                     Label(AppLocalization.string("导入图纸"), systemImage: "square.and.arrow.down")

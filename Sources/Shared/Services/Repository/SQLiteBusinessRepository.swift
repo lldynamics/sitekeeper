@@ -8,8 +8,8 @@ actor SQLiteBusinessRepository: BusinessRepository {
 
     init(candidateDirectory: URL, statementObserver: (@Sendable (String) -> Void)? = nil) throws {
         let lease = try RepositoryWorkspaceLease(root: candidateDirectory.deletingLastPathComponent())
-        let manifest = try JSONDecoder().decode(SQLiteCandidateManifest.self, from: Data(contentsOf: candidateDirectory.appendingPathComponent("candidate.json")))
-        guard manifest.version == 1, manifest.phase == .ready else { throw RepositoryError.invalidCandidate }
+        let manifest = try CandidateFiles.manifest(in: candidateDirectory)
+        guard manifest.phase == .ready else { throw RepositoryError.invalidCandidate }
         pool = try SQLiteRepositorySchema.makePool(at: candidateDirectory.appendingPathComponent("candidate.sqlite"), create: false, statementObserver: statementObserver)
         try pool.read { db in try SQLiteRepositorySchema.requireReady(db) }
         try SQLiteRepositorySchema.create(in: pool)
@@ -127,23 +127,100 @@ actor SQLiteBusinessRepository: BusinessRepository {
             let revision = try Int.fetchOne(db, sql: "SELECT revision FROM repository_state") ?? 0
             guard revision == expectedRevision else { throw RepositoryError.staleRevision }
             guard !commands.isEmpty else { return revision }
-            var changed: [RepositoryRecord] = []
+            var changed: [String: RepositoryRecord] = [:]
+            var dirtyFinanceProjects = Set<String?>()
+            var dirtyLaborProjects = Set<String?>()
             for command in commands {
                 let write = try command.prepare { try SQLiteRepositoryRows.payload($0, id: $1, in: db) }
                 switch write {
                 case .put(var row):
+                    try Self.markDirtyProject(
+                        collection: row.collection, id: row.id, newProjectID: row.projectID,
+                        finance: &dirtyFinanceProjects, labor: &dirtyLaborProjects, in: db
+                    )
                     row.position = try Int.fetchOne(db, sql: "SELECT coalesce(max(position), -1) + 1 FROM \(row.collection.rawValue)") ?? 0
                     try SQLiteRepositoryRows.put(row, in: db)
-                    changed.append(row)
+                    changed[row.collection.rawValue + "/" + row.id] = row
                 case .remove(let collection, let id):
+                    changed.removeValue(forKey: collection.rawValue + "/" + id)
+                    try Self.markDirtyProject(
+                        collection: collection, id: id, newProjectID: nil, includeNew: false,
+                        finance: &dirtyFinanceProjects, labor: &dirtyLaborProjects, in: db
+                    )
                     try db.execute(sql: "DELETE FROM \(collection.rawValue) WHERE id = ?", arguments: [id])
                     try db.execute(sql: "DELETE FROM record_keys WHERE collection = ? AND id = ?", arguments: [collection.rawValue, id])
+                    try SQLiteRepositorySearchIndex.deleteFTS(collection: collection, id: id, in: db)
                 }
             }
-            for row in changed { try SQLiteRepositoryRows.relate(row, in: db) }
-            for row in changed { try SQLiteRepositoryRows.validateIncoming(to: row, in: db) }
+            for row in changed.values { try SQLiteRepositoryRows.relate(row, in: db) }
+            for row in changed.values { try SQLiteRepositoryRows.validateIncoming(to: row, in: db) }
+            for projectID in dirtyFinanceProjects {
+                try SQLiteRepositorySearchIndex.refreshFinanceRollup(projectID: projectID, in: db)
+            }
+            for projectID in dirtyLaborProjects {
+                try SQLiteRepositorySearchIndex.refreshLaborRollup(projectID: projectID, in: db)
+            }
             try db.execute(sql: "UPDATE repository_state SET revision = revision + 1 WHERE singleton = 1")
             return revision + 1
+        }
+    }
+
+    private static func markDirtyProject(
+        collection: RepositoryCollection,
+        id: String,
+        newProjectID: String?,
+        includeNew: Bool = true,
+        finance: inout Set<String?>,
+        labor: inout Set<String?>,
+        in db: Database
+    ) throws {
+        guard collection == .projectFinancialRecords || collection == .laborRecords else { return }
+        if let existing = try Row.fetchOne(db, sql: "SELECT project_id FROM \(collection.rawValue) WHERE id = ?", arguments: [id]) {
+            let prev: String? = existing["project_id"]
+            if collection == .projectFinancialRecords { finance.insert(prev) } else { labor.insert(prev) }
+        }
+        guard includeNew else { return }
+        if collection == .projectFinancialRecords { finance.insert(newProjectID) } else { labor.insert(newProjectID) }
+    }
+
+    func fullTextSearch(
+        keyword: String,
+        projectID: UUID? = nil,
+        collections: Set<RepositoryCollection>? = nil,
+        limit: Int = 50
+    ) async throws -> [RepositoryFTSSearchHit] {
+        try await pool.read { db in
+            try SQLiteRepositorySchema.requireReady(db)
+            return try SQLiteRepositorySearchIndex.search(
+                keyword: keyword,
+                projectID: projectID,
+                collections: collections,
+                limit: limit,
+                in: db
+            )
+        }
+    }
+
+    func financialRollup(
+        project: RepositoryProjectFilter = .all,
+        status: ProjectFinancialStatus? = nil,
+        direction: ProjectFinancialDirection? = nil
+    ) async throws -> RepositoryFinancialSummary {
+        try await pool.read { db in
+            try SQLiteRepositorySchema.requireReady(db)
+            return try SQLiteRepositorySearchIndex.readFinanceRollup(
+                project: project,
+                status: status,
+                direction: direction,
+                in: db
+            )
+        }
+    }
+
+    func laborRollup(project: RepositoryProjectFilter = .all) async throws -> RepositoryLaborRollup {
+        try await pool.read { db in
+            try SQLiteRepositorySchema.requireReady(db)
+            return try SQLiteRepositorySearchIndex.readLaborRollup(project: project, in: db)
         }
     }
 

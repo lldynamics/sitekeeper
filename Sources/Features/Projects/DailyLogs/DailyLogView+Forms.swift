@@ -8,6 +8,8 @@ extension DailyLogView {
             title: AppLocalization.string("写日志"),
             isPrimaryActionDisabled: !canSaveLog,
             onCancel: {
+                guard !photoImportSession.processingCapture else { return }
+                dictation.stop()
                 persistComposerDraft()
                 if draftError == nil || !draftLoaded { closeComposer() }
             },
@@ -16,16 +18,42 @@ extension DailyLogView {
             }
         ) {
                 draftStatusSection
-                Button(AppLocalization.string("丢弃草稿"), role: .destructive) { showDiscardLogDraft = true }
-                    .accessibilityIdentifier("daily-log-discard-draft")
+                if composer.hasDraftContent || draftError != nil || store.dailyLogs.contains(where: { $0.id == draftRecordID }) {
+                    Button(AppLocalization.string("丢弃草稿"), role: .destructive) { showDiscardLogDraft = true }
+                        .accessibilityIdentifier("daily-log-discard-draft")
+                        .disabled(dictation.isBusy)
+                }
+                if let previous = previousProjectLog {
+                    Section {
+                        Button {
+                            composer.reuse(previous)
+                            AppHaptics.impact()
+                        } label: {
+                            Label(AppLocalization.string("沿用该工程上一条日志"), systemImage: "doc.on.doc")
+                        }
+                        .accessibilityIdentifier("daily-log-reuse-previous")
+                        .disabled(!draftLoaded || dictation.isBusy || (!composer.content.isEmpty && !composer.workers.isEmpty && !composer.confirmer.isEmpty))
+                    } footer: {
+                        Text(AppLocalization.string("仅补齐空白的施工内容、人数和确认人。"))
+                    }
+                }
                 Section(AppLocalization.string("基础信息")) {
                     DatePicker(AppLocalization.string("日期"), selection: $composer.date.daySelection, displayedComponents: .date)
                     weatherField(selection: $composer.weather)
                     TextField(AppLocalization.string("人数"), text: $composer.workers)
-                    Picker(AppLocalization.string("选择工程"), selection: $composer.projectId) {
-                        Text(AppLocalization.string("无归属")).tag(nil as UUID?)
-                        ForEach(store.projects) { p in Text(p.name).tag(p.id as UUID?) }
+                        .keyboardType(.decimalPad)
+                    if isWorkersInputInvalid(composer.workers) {
+                        Text(AppLocalization.string("dailylog.workers.invalidHint"))
+                            .font(.caption)
+                            .foregroundStyle(Color.appRisk)
                     }
+                    DraftProjectPicker(
+                        label: AppLocalization.string("选择工程"), unassigned: AppLocalization.string("无归属"),
+                        projects: store.projects, selected: composer.projectId, hasContent: composer.hasDraftContent,
+                        canCopy: { !businessDraftStore.hasDraft(.daily(projectID: $0)) },
+                        select: switchComposerDraftScope
+                    )
+                    .disabled(!draftLoaded || dictation.isBusy || photoImportSession.isImporting)
                 }
                 Section(AppLocalization.string("施工内容")) {
                     Menu(AppLocalization.string("套用内容模板")) {
@@ -43,6 +71,7 @@ extension DailyLogView {
                     TextField(AppLocalization.string("内容"), text: $composer.content, axis: .vertical)
                         .lineLimit(3...6)
                         .accessibilityIdentifier("daily-log-compose-content")
+                        .dictationInput(dictation, field: "log-content", title: AppLocalization.string("内容"), text: $composer.content)
                 }
                 Section(AppLocalization.string("安全与材料")) {
                     Menu(AppLocalization.string("套用安全模板")) {
@@ -52,6 +81,7 @@ extension DailyLogView {
                     }
                     TextField(AppLocalization.string("安全事项"), text: $composer.safety, axis: .vertical)
                         .lineLimit(2...4)
+                        .dictationInput(dictation, field: "log-safety", title: AppLocalization.string("安全事项"), text: $composer.safety)
                     Menu(AppLocalization.string("套用材料模板")) {
                         ForEach(materialTemplates, id: \.self) { tpl in
                             Button(tpl) { composer.materials = tpl }
@@ -59,6 +89,7 @@ extension DailyLogView {
                     }
                     TextField(AppLocalization.string("材料进场"), text: $composer.materials, axis: .vertical)
                         .lineLimit(2...4)
+                        .dictationInput(dictation, field: "log-materials", title: AppLocalization.string("材料进场"), text: $composer.materials)
                 }
                 Section(AppLocalization.string("计划与质量")) {
                     Button {
@@ -68,13 +99,17 @@ extension DailyLogView {
                     }
                     TextField(AppLocalization.string("明日计划"), text: $composer.tomorrowPlan, axis: .vertical)
                         .lineLimit(2...4)
+                        .dictationInput(dictation, field: "log-tomorrowPlan", title: AppLocalization.string("明日计划"), text: $composer.tomorrowPlan)
                     TextField(AppLocalization.string("质量问题"), text: $composer.qualityIssue, axis: .vertical)
                         .lineLimit(2...4)
+                        .dictationInput(dictation, field: "log-qualityIssue", title: AppLocalization.string("质量问题"), text: $composer.qualityIssue)
                     TextField(AppLocalization.string("整改记录"), text: $composer.rectification, axis: .vertical)
                         .lineLimit(2...4)
+                        .dictationInput(dictation, field: "log-rectification", title: AppLocalization.string("整改记录"), text: $composer.rectification)
                     TextField(AppLocalization.string("现场确认人"), text: $composer.confirmer)
+                        .dictationInput(dictation, field: "log-confirmer", title: AppLocalization.string("现场确认人"), text: $composer.confirmer, singleLine: true)
                 }
-                constructionMethodLinkSection(selection: $composer.linkedMethodIDs)
+                ConstructionMethodPickerSection(methods: store.constructionMethods, selection: $composer.linkedMethodIDs)
                 DailyLogWatermarkPhotoSection(
                     cameraPhotoTag: $composer.cameraPhotoTag,
                     selectedPhotos: $composer.selectedPhotos,
@@ -82,9 +117,12 @@ extension DailyLogView {
                     isImporting: photoImportSession.isImporting,
                     onOpenCamera: { composer.showLogCamera = true }
                 )
+                .disabled(dictation.isBusy)
         }
         .disabled(isSavingLog)
-        .interactiveDismissDisabled(isSavingLog || draftError != nil)
+        .interactiveDismissDisabled(isSavingLog || draftError != nil || dictation.isBusy || photoImportSession.processingCapture)
+        .onChange(of: draftScenePhase) { _, phase in if phase == .background { dictation.stop() } }
+        .onDisappear { dictation.stop() }
         .confirmationDialog(AppLocalization.string("丢弃草稿？"), isPresented: $showDiscardLogDraft, titleVisibility: .visible) {
             Button(AppLocalization.string("丢弃草稿"), role: .destructive) { discardComposerDraft() }
         }
@@ -104,75 +142,114 @@ extension DailyLogView {
         }
     }
 
-    var editLogForm: some View {
+    func canSaveEditedLog(_ session: DailyLogEditSession) -> Bool {
+        session.isReady && !isSavingLog && !dictation.isBusy
+            && !session.fields.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !isWorkersInputInvalid(session.fields.workers)
+    }
+
+    func editLogForm(_ session: DailyLogEditSession) -> some View {
         AppBusinessFormSheet(
             title: AppLocalization.string("编辑日志"),
-            isPrimaryActionDisabled: isSavingLog || pendingEditorDraft != nil || editor.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            isPrimaryActionDisabled: !canSaveEditedLog(session),
             onCancel: {
+                dictation.stop()
+                guard session === editSession else { return }
                 persistEditorDraft()
-                if draftError == nil || !editorDraftReady { showEdit = false }
+                if session.errorMessage == nil || !session.isReady { editSession = nil }
             },
             onPrimaryAction: {
-                saveEditedLog()
+                saveEditedLog(session)
             }
         ) {
-                draftStatusSection
-                if let pendingEditorDraft {
-                    Section(AppLocalization.string("发现未完成的编辑草稿")) {
-                        Text(AppLocalization.string("恢复草稿只会填入表单；请核对当前记录后再保存。"))
-                        Button(AppLocalization.string("恢复草稿")) {
-                            editor = pendingEditorDraft
-                            if let text = pendingEditorDraft.dateText { editor.date = BusinessDateValue(legacyText: text) }
-                            editor.baseRecord = store.dailyLogs.first(where: { $0.id == editor.logId }).flatMap { BusinessDraftStore.fingerprint($0) }
-                            self.pendingEditorDraft = nil
-                            editorDraftReady = true
-                        }
-                        Button(AppLocalization.string("丢弃草稿"), role: .destructive) {
-                            do {
-                                if let id = editor.logId { try businessDraftStore.discard(key: .dailyEdit(id)) }
-                                self.pendingEditorDraft = nil
-                                editorDraftReady = true
-                            } catch { draftError = error.localizedDescription }
-                        }
-                    }
-                }
-                Section(AppLocalization.string("基础信息")) {
-                    DatePicker(AppLocalization.string("日期"), selection: $editor.date.daySelection, displayedComponents: .date)
-                    weatherField(selection: $editor.weather)
-                    TextField(AppLocalization.string("人数"), text: $editor.workers)
-                    Picker(AppLocalization.string("选择工程"), selection: $editor.projectId) {
-                        Text(AppLocalization.string("无归属")).tag(nil as UUID?)
-                        ForEach(store.projects) { p in Text(p.name).tag(p.id as UUID?) }
-                    }
-                }
-                Section(AppLocalization.string("施工内容")) {
-                    TextField(AppLocalization.string("内容"), text: $editor.content, axis: .vertical)
-                        .lineLimit(3...6)
-                }
-                Section(AppLocalization.string("安全与材料")) {
-                    TextField(AppLocalization.string("安全事项"), text: $editor.safety, axis: .vertical)
-                        .lineLimit(2...4)
-                    TextField(AppLocalization.string("材料进场"), text: $editor.materials, axis: .vertical)
-                        .lineLimit(2...4)
-                }
-                Section(AppLocalization.string("计划与质量")) {
-                    Button {
-                        editor.tomorrowPlan = generateTomorrowPlanFromTodos(for: editor.projectId)
-                    } label: {
-                        Label(AppLocalization.string("从今日待办生成明日计划"), systemImage: "wand.and.stars")
-                    }
-                    TextField(AppLocalization.string("明日计划"), text: $editor.tomorrowPlan, axis: .vertical)
-                        .lineLimit(2...4)
-                    TextField(AppLocalization.string("质量问题"), text: $editor.qualityIssue, axis: .vertical)
-                        .lineLimit(2...4)
-                    TextField(AppLocalization.string("整改记录"), text: $editor.rectification, axis: .vertical)
-                        .lineLimit(2...4)
-                    TextField(AppLocalization.string("现场确认人"), text: $editor.confirmer)
-                }
-                constructionMethodLinkSection(selection: $editor.linkedMethodIDs)
+            editDraftStatus(session)
+            editBasicInformation(session)
+            editConstructionDetails(session)
         }
         .disabled(isSavingLog)
-        .interactiveDismissDisabled(isSavingLog || draftError != nil)
+        .interactiveDismissDisabled(isSavingLog || session.errorMessage != nil || dictation.isBusy)
+        .onChange(of: draftScenePhase) { _, phase in if phase == .background { dictation.stop() } }
+        .onDisappear { dictation.stop() }
+    }
+
+    @ViewBuilder
+    private func editDraftStatus(_ session: DailyLogEditSession) -> some View {
+        Section {
+            if let editorDraftError = session.errorMessage {
+                Text(editorDraftError).foregroundStyle(Color.appRisk)
+            } else {
+                Text(AppLocalization.string("自动保留草稿，关闭后可继续填写。")).foregroundStyle(.secondary)
+            }
+            if isSavingLog { ProgressView(AppLocalization.string("正在保存，请稍候…")) }
+        }
+        if session.hasPendingDraft {
+            Section(AppLocalization.string("发现未完成的编辑草稿")) {
+                Text(AppLocalization.string("恢复草稿只会填入表单；请核对当前记录后再保存。"))
+                Button(AppLocalization.string("恢复草稿")) {
+                    session.restoreDraft(from: store.dailyLogs)
+                }
+                Button(AppLocalization.string("丢弃草稿"), role: .destructive) {
+                    session.discardDraft()
+                }
+            }
+        }
+    }
+
+    private func editBasicInformation(_ session: DailyLogEditSession) -> some View {
+        @Bindable var editor = session
+        return Section(AppLocalization.string("基础信息")) {
+            DatePicker(AppLocalization.string("日期"), selection: $editor.fields.date.daySelection, displayedComponents: .date)
+            weatherField(selection: $editor.fields.weather)
+            TextField(AppLocalization.string("人数"), text: $editor.fields.workers)
+                .keyboardType(.decimalPad)
+            if isWorkersInputInvalid(editor.fields.workers) {
+                Text(AppLocalization.string("dailylog.workers.invalidHint"))
+                    .font(.caption)
+                    .foregroundStyle(Color.appRisk)
+            }
+            Picker(AppLocalization.string("选择工程"), selection: $editor.fields.projectId) {
+                Text(AppLocalization.string("无归属")).tag(nil as UUID?)
+                ForEach(store.projects) { p in Text(p.name).tag(p.id as UUID?) }
+            }
+            .disabled(dictation.isBusy)
+        }
+    }
+
+    @ViewBuilder
+    private func editConstructionDetails(_ session: DailyLogEditSession) -> some View {
+        @Bindable var editor = session
+        Section(AppLocalization.string("施工内容")) {
+            TextField(AppLocalization.string("内容"), text: $editor.fields.content, axis: .vertical)
+                .lineLimit(3...6)
+                .dictationInput(dictation, field: "log-content", title: AppLocalization.string("内容"), text: $editor.fields.content)
+        }
+        Section(AppLocalization.string("安全与材料")) {
+            TextField(AppLocalization.string("安全事项"), text: $editor.fields.safety, axis: .vertical)
+                .lineLimit(2...4)
+                .dictationInput(dictation, field: "log-safety", title: AppLocalization.string("安全事项"), text: $editor.fields.safety)
+            TextField(AppLocalization.string("材料进场"), text: $editor.fields.materials, axis: .vertical)
+                .lineLimit(2...4)
+                .dictationInput(dictation, field: "log-materials", title: AppLocalization.string("材料进场"), text: $editor.fields.materials)
+        }
+        Section(AppLocalization.string("计划与质量")) {
+            Button {
+                editor.fields.tomorrowPlan = generateTomorrowPlanFromTodos(for: editor.fields.projectId)
+            } label: {
+                Label(AppLocalization.string("从今日待办生成明日计划"), systemImage: "wand.and.stars")
+            }
+            TextField(AppLocalization.string("明日计划"), text: $editor.fields.tomorrowPlan, axis: .vertical)
+                .lineLimit(2...4)
+                .dictationInput(dictation, field: "log-tomorrowPlan", title: AppLocalization.string("明日计划"), text: $editor.fields.tomorrowPlan)
+            TextField(AppLocalization.string("质量问题"), text: $editor.fields.qualityIssue, axis: .vertical)
+                .lineLimit(2...4)
+                .dictationInput(dictation, field: "log-qualityIssue", title: AppLocalization.string("质量问题"), text: $editor.fields.qualityIssue)
+            TextField(AppLocalization.string("整改记录"), text: $editor.fields.rectification, axis: .vertical)
+                .lineLimit(2...4)
+                .dictationInput(dictation, field: "log-rectification", title: AppLocalization.string("整改记录"), text: $editor.fields.rectification)
+            TextField(AppLocalization.string("现场确认人"), text: $editor.fields.confirmer)
+                .dictationInput(dictation, field: "log-confirmer", title: AppLocalization.string("现场确认人"), text: $editor.fields.confirmer, singleLine: true)
+        }
+        ConstructionMethodPickerSection(methods: store.constructionMethods, selection: $editor.fields.linkedMethodIDs)
     }
 
     @ViewBuilder
@@ -195,51 +272,27 @@ extension DailyLogView {
         }
     }
 
-    @ViewBuilder
-    func constructionMethodLinkSection(selection: Binding<Set<UUID>>) -> some View {
-        Section(AppLocalization.string("关联施工工艺")) {
-            if store.constructionMethods.isEmpty {
-                Text(AppLocalization.string("暂无工艺条目，可先在工具箱-施工工艺库新增"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(store.constructionMethods) { method in
-                    Toggle(isOn: methodSelectionBinding(method.id, selection: selection)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(constructionMethodTitle(method))
-                            HStack(spacing: 6) {
-                                if !method.trade.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Text(method.trade)
-                                }
-                                Text(method.versionName.isEmpty ? "V1" : method.versionName)
-                                Text(method.publishStatus.displayName)
-                            }
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                }
-            }
+    var previousProjectLog: DailyLog? {
+        guard let project = composer.projectId, let day = composer.date.date(),
+              let end = Calendar.current.dateInterval(of: .day, for: day)?.end else { return nil }
+        var result: DailyLog?
+        var lastDate = Date.distantPast
+        for log in store.dailyLogs where log.projectId == project {
+            guard let date = log.date.date(), date < end, date > lastDate else { continue }
+            result = log
+            lastDate = date
         }
+        return result
     }
 
-    func methodSelectionBinding(_ id: UUID, selection: Binding<Set<UUID>>) -> Binding<Bool> {
-        Binding(
-            get: { selection.wrappedValue.contains(id) },
-            set: { isSelected in
-                if isSelected {
-                    selection.wrappedValue.insert(id)
-                } else {
-                    selection.wrappedValue.remove(id)
-                }
-            }
-        )
+    func isWorkersInputInvalid(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && !InputValidator.nonNegativeNumber(trimmed)
     }
 
     var canSaveLog: Bool {
         let contentReady = !composer.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let workersReady = composer.workers.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || InputValidator.nonNegativeNumber(composer.workers)
-        return contentReady && workersReady && !photoImportSession.isImporting && !isSavingLog && draftLoaded && !store.dailyLogs.contains(where: { $0.id == draftRecordID })
+        let workersReady = !isWorkersInputInvalid(composer.workers)
+        return !dictation.isBusy && contentReady && workersReady && !photoImportSession.isImporting && !isSavingLog && draftLoaded && !store.dailyLogs.contains(where: { $0.id == draftRecordID })
     }
 }

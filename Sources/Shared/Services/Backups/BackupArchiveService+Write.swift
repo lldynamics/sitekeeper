@@ -13,11 +13,14 @@ extension BackupArchiveService {
         cloudBackupScope: CloudBackupScope? = nil
     ) throws -> BackupArchive {
         try snapshot.validateAttachmentReferences()
-        let metadataSnapshot = snapshot.withoutEmbeddedFiles()
+        let names = portableAttachmentNames(in: snapshot)
+        var metadataSnapshot = snapshot.withoutEmbeddedFiles()
+        if !names.isEmpty { metadataSnapshot.mapArchiveFileNames(names) }
         let metadata = try encodeMetadata(metadataSnapshot)
         let manifest = try encodeManifest(from: metadataSnapshot, cloudBackupScope: cloudBackupScope)
         let archiveURL = StreamingZipArchiveWriter.makeTemporaryFileURL(prefix: temporaryFilePrefix)
         var zip = try StreamingZipArchiveWriter(fileURL: archiveURL, limits: .backup)
+        BackupArchiveSecurity.applyDataProtection(to: archiveURL)
         var writerFinished = false
         defer {
             if !writerFinished { cleanupIncompleteArchive(&zip, archiveURL: archiveURL) }
@@ -37,15 +40,12 @@ extension BackupArchiveService {
             progress?(BackupArchiveProgress(completedSteps: completedSteps, totalSteps: totalSteps, currentItem: item))
         }
 
-        try failIfCancelled()
-        try zip.addFile(path: manifestPath, data: manifest)
-        reportProgress(loc("写入备份清单"))
-        try failIfCancelled()
-        try zip.addFile(path: metadataPath, data: metadata)
-        reportProgress(loc("写入数据索引"))
+        try writeIndexes(
+            to: &zip, manifest: manifest, metadata: metadata, checkCancellation: failIfCancelled, reportProgress: reportProgress
+        )
         for group in archiveSourceGroups(from: snapshot) {
             try addFiles(
-                paths: group.paths, prefix: group.prefix, displayName: group.displayName, typeKey: group.typeKey,
+                paths: group.paths, portableNames: names, prefix: group.prefix, displayName: group.displayName, typeKey: group.typeKey,
                 fileURLProvider: group.fileURLProvider, sizeProvider: group.sizeProvider, zip: &zip,
                 includedFileCount: &includedFileCount, missingFiles: &missingFiles, rawFilesBytes: &rawFilesBytes,
                 shouldCancel: failIfCancelled, onStep: reportProgress
@@ -63,6 +63,18 @@ extension BackupArchiveService {
             metadataBytes: metadata.count,
             rawFilesBytes: rawFilesBytes
         )
+    }
+
+    private static func writeIndexes(
+        to zip: inout StreamingZipArchiveWriter, manifest: Data, metadata: Data,
+        checkCancellation failIfCancelled: () throws -> Void, reportProgress: (String) -> Void
+    ) throws {
+        try failIfCancelled()
+        try zip.addFile(path: manifestPath, data: manifest)
+        reportProgress(loc("写入备份清单"))
+        try failIfCancelled()
+        try zip.addFile(path: metadataPath, data: metadata)
+        reportProgress(loc("写入数据索引"))
     }
 
     private static func finishArchive(
@@ -111,67 +123,12 @@ extension BackupArchiveService {
             )
         }
     }
-
-    static func estimateArchive(from snapshot: BackupSnapshot) -> BackupArchiveEstimate {
-        let metadataBytes: Int
-        do {
-            metadataBytes = try encodeMetadata(snapshot.withoutEmbeddedFiles()).count
-        } catch {
-            recordBackupArchiveIssue(
-                "backup.archive.estimate_metadata_encode_failed",
-                error: error
-            )
-            metadataBytes = 0
-        }
-        var missingFiles: [String] = []
-        var rawFilesBytes = 0
-        collectFileSizes(
-            paths: photoFileNames(from: snapshot),
-            displayName: loc("照片"),
-            typeKey: "photos",
-            exists: PhotoStorage.exists(fileName:),
-            size: PhotoStorage.fileSize(for:),
-            missingFiles: &missingFiles,
-            rawFilesBytes: &rawFilesBytes
-        )
-        collectFileSizes(
-            paths: snapshot.projectDrawings.map(\.fileName),
-            displayName: loc("图纸"),
-            typeKey: "drawings",
-            exists: DrawingStorage.exists(fileName:),
-            size: DrawingStorage.fileSize(for:),
-            missingFiles: &missingFiles,
-            rawFilesBytes: &rawFilesBytes
-        )
-        collectFileSizes(
-            paths: snapshot.projectDocuments.map(\.fileName),
-            displayName: loc("项目资料"),
-            typeKey: "project-documents",
-            exists: ProjectDocumentStorage.exists(fileName:),
-            size: ProjectDocumentStorage.fileSize(for:),
-            missingFiles: &missingFiles,
-            rawFilesBytes: &rawFilesBytes
-        )
-        collectFileSizes(
-            paths: quickNoteAttachmentNames(from: snapshot),
-            displayName: loc("随手记/工艺附件"),
-            typeKey: "quick-note-attachments",
-            exists: QuickNoteAttachmentStorage.exists(fileName:),
-            size: QuickNoteAttachmentStorage.fileSize(for:),
-            missingFiles: &missingFiles,
-            rawFilesBytes: &rawFilesBytes
-        )
-        return BackupArchiveEstimate(
-            metadataBytes: metadataBytes,
-            rawFilesBytes: rawFilesBytes,
-            missingFiles: missingFiles
-        )
-    }
 }
 
 extension BackupArchiveService {
     static func addFiles(
         paths: [String],
+        portableNames: [String: String] = [:],
         prefix: String,
         displayName: String,
         typeKey: String,
@@ -186,28 +143,7 @@ extension BackupArchiveService {
     ) throws {
         for group in attachmentNameGroups(paths) {
             try shouldCancel()
-            var selected: (name: String, url: URL)?
-            for fileName in group {
-                try AttachmentStoragePath.validateLeaf(fileName)
-                let sourceURL = fileURLProvider(fileName)
-                try AttachmentStoragePath.validateFile(sourceURL)
-                guard FileManager.default.fileExists(atPath: sourceURL.path) else { continue }
-                if let selected {
-                    let first = try FileManager.default.attributesOfItem(atPath: selected.url.path)
-                    let next = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
-                    guard let firstDevice = first[.systemNumber] as? NSNumber,
-                          let firstInode = first[.systemFileNumber] as? NSNumber,
-                          let nextDevice = next[.systemNumber] as? NSNumber,
-                          let nextInode = next[.systemFileNumber] as? NSNumber,
-                          firstDevice == nextDevice, firstInode == nextInode else {
-                        // A case-sensitive volume can contain distinct originals with
-                        // aliasing names; never silently discard one of them.
-                        throw FileStorageError.unsafeAttachmentPath(fileName)
-                    }
-                } else {
-                    selected = (fileName, sourceURL)
-                }
-            }
+            let selected = try selectSource(in: group, fileURLProvider: fileURLProvider)
             guard let selected else {
                 let fileName = group[0]
                 missingFiles.append("\(displayName) \(fileName)")
@@ -221,8 +157,9 @@ extension BackupArchiveService {
             }
             let (fileName, sourceURL) = selected
 
+            let leaf = portableNames[AttachmentStoragePath.comparisonKey(fileName)] ?? fileName
             do {
-                try zip.addFile(path: prefix + fileName, sourceFileURL: sourceURL)
+                try zip.addFile(path: prefix + leaf, sourceFileURL: sourceURL)
             } catch {
                 recordBackupArchiveIssue(
                     "backup.archive.source_file_write_failed",
@@ -240,64 +177,40 @@ extension BackupArchiveService {
         }
     }
 
-    static func collectFileSizes(
-        paths: [String],
-        displayName: String,
-        typeKey: String,
-        exists: (String) -> Bool,
-        size: (String) -> Int,
-        missingFiles: inout [String],
-        rawFilesBytes: inout Int
-    ) {
-        for group in attachmentNameGroups(paths) {
-            guard let fileName = group.first(where: exists) else {
-                let fileName = group[0]
-                missingFiles.append("\(displayName) \(fileName)")
-                recordBackupArchiveIssue(
-                    "backup.archive.estimate_source_file_missing",
-                    fileName: fileName,
-                    type: typeKey
-                )
-                continue
+    private static func selectSource(
+        in group: [String], fileURLProvider: (String) -> URL
+    ) throws -> (name: String, url: URL)? {
+        var selected: (name: String, url: URL)?
+        for fileName in group {
+            try AttachmentStoragePath.validateLeaf(fileName)
+            let sourceURL = fileURLProvider(fileName)
+            try AttachmentStoragePath.validateFile(sourceURL)
+            guard FileManager.default.fileExists(atPath: sourceURL.path) else { continue }
+            if let selected {
+                let first = try FileManager.default.attributesOfItem(atPath: selected.url.path)
+                let next = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
+                guard let firstDevice = first[.systemNumber] as? NSNumber,
+                      let firstInode = first[.systemFileNumber] as? NSNumber,
+                      let nextDevice = next[.systemNumber] as? NSNumber,
+                      let nextInode = next[.systemFileNumber] as? NSNumber,
+                      firstDevice == nextDevice, firstInode == nextInode else {
+                    // A case-sensitive volume can contain distinct originals with
+                    // aliasing names; never silently discard one of them.
+                    throw FileStorageError.unsafeAttachmentPath(fileName)
+                }
+            } else {
+                selected = (fileName, sourceURL)
             }
-            rawFilesBytes += size(fileName)
         }
+        return selected
     }
 
     static func photoFileNames(from snapshot: BackupSnapshot) -> [String] {
-        snapshot.dailyLogs.flatMap(\.allPhotoFileNames)
-            + snapshot.siteTodos.compactMap(\.rectificationBeforePhotoFileName)
-            + snapshot.siteTodos.compactMap(\.rectificationAfterPhotoFileName)
-    }
-
-    static func estimatedStepCount(from snapshot: BackupSnapshot) -> Int {
-        var total = 3 // manifest + metadata + readme
-        total += uniqueFileCount(photoFileNames(from: snapshot))
-        total += uniqueFileCount(snapshot.projectDrawings.map(\.fileName))
-        total += uniqueFileCount(snapshot.projectDocuments.map(\.fileName))
-        total += uniqueFileCount(quickNoteAttachmentNames(from: snapshot))
-        return max(total, 1)
-    }
-
-    static func uniqueFileCount(_ paths: [String]) -> Int {
-        attachmentNameGroups(paths).count
-    }
-
-    private static func attachmentNameGroups(_ paths: [String]) -> [[String]] {
-        var groups: [[String]] = []
-        var indices: [String: Int] = [:]
-        for name in paths where !name.isEmpty {
-            let key = AttachmentStoragePath.comparisonKey(name)
-            if let index = indices[key] {
-                if !groups[index].contains(where: { $0.utf8.elementsEqual(name.utf8) }) {
-                    groups[index].append(name)
-                }
-            } else {
-                indices[key] = groups.count
-                groups.append([name])
-            }
-        }
-        return groups
+        var names = snapshot.dailyLogs.flatMap(\.allPhotoFileNames)
+        names.append(contentsOf: snapshot.siteTodos.compactMap(\.rectificationBeforePhotoFileName))
+        names.append(contentsOf: snapshot.siteTodos.compactMap(\.rectificationAfterPhotoFileName))
+        names.append(contentsOf: snapshot.projects.flatMap { $0.acceptanceRecords.flatMap(\.photoFileNames) })
+        return names
     }
 
     static func quickNoteAttachmentNames(from snapshot: BackupSnapshot) -> [String] {
@@ -375,5 +288,64 @@ private extension BackupArchiveService {
                 sizeProvider: QuickNoteAttachmentStorage.fileSize(for:)
             )
         ]
+    }
+}
+
+extension BackupArchiveService {
+    // Keep the original local leaf for reading. ZIP and metadata must agree on a portable name.
+    static func portableAttachmentNames(in snapshot: BackupSnapshot) -> [String: String] {
+        let paths = archiveSourceGroups(from: snapshot).flatMap(\.paths)
+        guard paths.contains(where: { $0.contains(":") }) else { return [:] }
+        var taken = Set(paths.map { AttachmentStoragePath.comparisonKey($0) })
+        var names: [String: String] = [:]
+        for path in paths where path.contains(":") {
+            let key = AttachmentStoragePath.comparisonKey(path)
+            guard names[key] == nil else { continue }
+            let safe = path.replacingOccurrences(of: ":", with: "_")
+            var candidate = safe
+            while !taken.insert(AttachmentStoragePath.comparisonKey(candidate)).inserted {
+                let ext = (safe as NSString).pathExtension
+                candidate = UUID().uuidString + (ext.isEmpty || ext.utf8.count > 32 ? "" : "." + ext)
+            }
+            names[key] = candidate
+        }
+        return names
+    }
+}
+
+extension BackupSnapshot {
+    mutating func mapArchiveFileNames(_ mapping: [String: String]) {
+        func name(_ original: String) -> String {
+            mapping[AttachmentStoragePath.comparisonKey(original)] ?? original
+        }
+        func remap(_ attachment: QuickNoteAttachment) -> QuickNoteAttachment {
+            var copy = attachment
+            copy.fileName = name(copy.fileName)
+            return copy
+        }
+        for i in dailyLogs.indices {
+            dailyLogs[i].photoFileName = dailyLogs[i].photoFileName.map(name)
+            for j in dailyLogs[i].photos.indices {
+                let leaf = dailyLogs[i].photos[j].fileName
+                dailyLogs[i].photos[j].fileName = name(leaf)
+            }
+        }
+        for i in siteTodos.indices {
+            siteTodos[i].rectificationBeforePhotoFileName = siteTodos[i].rectificationBeforePhotoFileName.map(name)
+            siteTodos[i].rectificationAfterPhotoFileName = siteTodos[i].rectificationAfterPhotoFileName.map(name)
+        }
+        for i in projects.indices {
+            for j in projects[i].acceptanceRecords.indices {
+                projects[i].acceptanceRecords[j].photoFileNames =
+                    projects[i].acceptanceRecords[j].photoFileNames.map(name)
+            }
+        }
+        for i in projectDrawings.indices { projectDrawings[i].fileName = name(projectDrawings[i].fileName) }
+        for i in projectDocuments.indices { projectDocuments[i].fileName = name(projectDocuments[i].fileName) }
+        for i in quickNotes.indices { quickNotes[i].attachments = quickNotes[i].attachments.map(remap) }
+        for i in constructionMethods.indices {
+            constructionMethods[i].attachments = constructionMethods[i].attachments.map(remap)
+            constructionMethods[i].tutorialAttachments = constructionMethods[i].tutorialAttachments.map(remap)
+        }
     }
 }

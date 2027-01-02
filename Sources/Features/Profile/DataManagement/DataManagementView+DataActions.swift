@@ -1,7 +1,18 @@
 import SwiftUI
 
 extension DataManagementView {
+    private func canChangeHistory() -> Bool {
+        do {
+            try store.requireMaintenanceAllowed()
+            return true
+        } catch {
+            operationNotice = .info(error.localizedDescription)
+            return false
+        }
+    }
+
     func clearCalculationHistoryWithUndo() {
+        guard canChangeHistory() else { return }
         let count = store.historyRecords.count
         let deletion = store.clearCalculationHistory(
             audit: DataStoreDeletionAuditContext(
@@ -16,6 +27,7 @@ extension DataManagementView {
     }
 
     func trimCalculationHistoryWithUndo() {
+        guard canChangeHistory() else { return }
         let count = historyTrimCount
         let deletion = store.enforceCalculationHistoryRetention(
             audit: DataStoreDeletionAuditContext(
@@ -38,6 +50,7 @@ extension DataManagementView {
                 store.scheduleSave()
             },
             undo: {
+                guard canChangeHistory() else { return }
                 store.restoreHistoryRecords(from: deletion)
                 store.scheduleSave()
             },

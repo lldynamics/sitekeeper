@@ -1,52 +1,77 @@
 import SwiftUI
 
 struct DailyLogEntryRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let log: DailyLog
     let projectName: String?
     let linkedMethodTitles: [String]
     let onOpenPhoto: (SelectedPhotoContext) -> Void
 
+    private static let weatherSymbols: [String: String] = [
+        "晴": "sun.max.fill",
+        "多云": "cloud.sun.fill",
+        "阴": "cloud.fill",
+        "小雨": "cloud.drizzle.fill",
+        "大雨": "cloud.heavyrain.fill",
+        "雪": "snowflake"
+    ]
+
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.tight) {
-            HStack {
-                Text(log.date).font(.body.weight(.medium))
-                Spacer()
-                Text(log.weather.isEmpty ? AppLocalization.string("天气待填写") : log.weather).font(.caption).foregroundStyle(.secondary)
-                Text(log.workers).font(.caption).foregroundStyle(.secondary)
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let header = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppSpacing.tight))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        return VStack(alignment: .leading, spacing: AppSpacing.tight) {
+            header {
+                Text(log.date)
+                    .font(.body.weight(.semibold))
+                    .monospacedDigit()
+                if !stacked { Spacer(minLength: 4) }
+                Label(
+                    log.weather.isEmpty ? AppLocalization.string("天气待填写") : log.weather,
+                    systemImage: Self.weatherSymbols[log.weather] ?? "cloud.sun"
+                )
+                .foregroundStyle(.secondary)
+                let workersText = log.workers.wireText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !workersText.isEmpty {
+                    Label(workersText, systemImage: "person.2.fill")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
             }
             if let projectName {
-                Text(projectName).font(.caption2).foregroundStyle(Color.appDoc)
+                Label(projectName, systemImage: "folder.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.appDoc)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.appDocSurfaceSubtle, in: Capsule())
             }
-            Text(log.content).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+            Text(log.content).font(.body).lineLimit(stacked ? nil : 3)
             if !log.safety.isEmpty {
                 Label(log.safety, systemImage: "shield.checkered")
-                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(stacked ? nil : 2)
             }
             if !log.materials.isEmpty {
                 Label(log.materials, systemImage: "shippingbox.fill")
-                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(stacked ? nil : 2)
             }
             if !log.tomorrowPlan.isEmpty {
                 Label(log.tomorrowPlan, systemImage: "calendar.badge.clock")
-                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(stacked ? nil : 2)
             }
             if !log.qualityIssue.isEmpty || !log.rectification.isEmpty {
                 Label(log.qualityIssue.isEmpty ? log.rectification : log.qualityIssue, systemImage: "wrench.and.screwdriver.fill")
-                    .font(.caption)
                     .foregroundStyle(.appRisk)
-                    .lineLimit(2)
+                    .lineLimit(stacked ? nil : 2)
             }
             if !linkedMethodTitles.isEmpty {
                 Label(linkedMethodTitles.joined(separator: " · "), systemImage: "book.pages")
-                    .font(.caption)
                     .foregroundStyle(Color.appPrimaryAction)
-                    .lineLimit(2)
+                    .lineLimit(stacked ? nil : 2)
             }
             if !log.photoAttachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -77,11 +102,11 @@ struct DailyLogEntryRow: View {
                                 .accessibilityLabel(String(format: AppLocalization.string("查看日志照片，标签 %@"), photo.tag.displayName))
                                 .accessibilityHint(AppLocalization.string("打开照片详情"))
                                 Text(photo.tag.displayName)
-                                    .font(.caption2.weight(.medium))
+                                    .font(.footnote.weight(.medium))
                                     .foregroundStyle(Color.appDoc)
                                 if !photo.note.isEmpty {
                                     Text(photo.note)
-                                        .font(.caption2)
+                                        .font(.footnote)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(2)
                                         .frame(width: 110, alignment: .leading)
@@ -92,14 +117,16 @@ struct DailyLogEntryRow: View {
                 }
             }
         }
+        .font(.subheadline)
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
     }
 }
 
 struct DailyLogPhotoWallSection: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let items: [PhotoWallItem]
-    let projects: [Project]
+    let projects: [UUID: Project]
     @Binding var photoTagFilter: PhotoTag?
     @Binding var isPhotoSelecting: Bool
     @Binding var selectedPhotoKeys: Set<String>
@@ -112,8 +139,12 @@ struct DailyLogPhotoWallSection: View {
     let onExport: ([PhotoWallItem]) -> Void
 
     var body: some View {
-        Section(AppLocalization.string("照片墙")) {
-            HStack {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppSpacing.tight))
+            : AnyLayout(HStackLayout(spacing: AppSpacing.tight))
+        return Section(AppLocalization.string("照片墙")) {
+            layout {
                 Picker(AppLocalization.string("标签"), selection: $photoTagFilter) {
                     Text(AppLocalization.string("全部")).tag(nil as PhotoTag?)
                     ForEach(PhotoTag.allCases, id: \.self) { item in
@@ -121,39 +152,51 @@ struct DailyLogPhotoWallSection: View {
                     }
                 }
                 .pickerStyle(.menu)
-                Spacer()
-                Button(isPhotoSelecting ? AppLocalization.string("结束批量") : AppLocalization.string("批量操作")) {
+                .controlSize(.large)
+                if !stacked { Spacer(minLength: 0) }
+                Button {
+                    AppHaptics.impact(.light)
                     isPhotoSelecting.toggle()
                     if !isPhotoSelecting {
                         selectedPhotoKeys.removeAll()
                     }
+                } label: {
+                    Text(isPhotoSelecting ? AppLocalization.string("结束批量") : AppLocalization.string("批量操作"))
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(isPhotoSelecting ? Color.appPrimaryAction.opacity(0.14) : Color(uiColor: .tertiarySystemFill))
+                        )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(.caption)
+                .buttonStyle(.plain)
             }
             if isPhotoSelecting {
-                HStack {
-                    Picker(AppLocalization.string("批量标签"), selection: $batchPhotoTag) {
-                        ForEach(PhotoTag.allCases, id: \.self) { item in
-                            Text(item.displayName).tag(item)
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        batchTagPicker
+                        batchApplyButton
+                        batchClearButton
                     }
-                    .pickerStyle(.menu)
-                    Button(String(format: AppLocalization.string("应用到%lld张"), Int64(selectedPhotoKeys.count))) {
-                        onApplyBatchTag()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        batchTagPicker
+                        batchApplyButton
+                        batchClearButton
                     }
-                    .disabled(selectedPhotoKeys.isEmpty)
-                    Button(AppLocalization.string("清空选择")) {
-                        selectedPhotoKeys.removeAll()
-                    }
-                    .disabled(selectedPhotoKeys.isEmpty)
                 }
-                .font(.caption)
+                .font(.subheadline)
+                .controlSize(.large)
             }
             Button {
                 onExport(items)
             } label: {
                 Label(AppLocalization.string("按当前项目/筛选导出照片页"), systemImage: "square.and.arrow.up")
-                    .font(.caption)
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44)
             }
             .disabled(items.isEmpty)
 
@@ -222,7 +265,7 @@ struct DailyLogPhotoWallSection: View {
                                         .foregroundStyle(.secondary)
                                         .appListSecondaryTextLayout()
                                 }
-                                if let project = item.projectId.flatMap({ pid in projects.first(where: { $0.id == pid }) }) {
+                                if let project = item.projectId.flatMap({ pid in projects[pid] }) {
                                     Text(project.name)
                                         .font(.caption2)
                                         .foregroundStyle(Color.appDoc)
@@ -240,5 +283,30 @@ struct DailyLogPhotoWallSection: View {
                 .padding(.vertical, 4)
             }
         }
+    }
+
+    private var batchTagPicker: some View {
+        Picker(AppLocalization.string("批量标签"), selection: $batchPhotoTag) {
+            ForEach(PhotoTag.allCases, id: \.self) { item in
+                Text(item.displayName).tag(item)
+            }
+        }
+        .pickerStyle(.menu)
+    }
+
+    private var batchApplyButton: some View {
+        Button(String(format: AppLocalization.string("应用到%lld张"), Int64(selectedPhotoKeys.count))) {
+            onApplyBatchTag()
+        }
+        .buttonStyle(.bordered)
+        .disabled(selectedPhotoKeys.isEmpty)
+    }
+
+    private var batchClearButton: some View {
+        Button(AppLocalization.string("清空选择")) {
+            selectedPhotoKeys.removeAll()
+        }
+        .buttonStyle(.bordered)
+        .disabled(selectedPhotoKeys.isEmpty)
     }
 }

@@ -35,38 +35,39 @@ struct RepositoryProjectEditorView: View {
 
 struct RepositoryDailyLogEditorView: View {
     let session: RepositoryWorkspaceSession
-    @State private var editor: RepositoryRecordEditor<DailyLog>
+    @State private var editor: RepositoryRecordEditor<RepositoryDailyLogDraft>
 
     init(session: RepositoryWorkspaceSession, projectID: UUID, id: UUID?) {
         self.session = session
         _editor = State(initialValue: RepositoryRecordEditor(repository: session.repository, collection: .dailyLogs, id: id,
-            initial: DailyLog(date: .day(CalendarDay(date: Date())), weather: "", content: "", workers: NumericInputSupport.quantity(""), projectId: projectID)))
+            initial: RepositoryDailyLogDraft(record: DailyLog(date: .day(CalendarDay(date: Date())), weather: "", content: "", workers: NumericInputSupport.quantity(""), projectId: projectID))))
     }
 
     var body: some View {
         @Bindable var editor = editor
         RepositoryEditorForm(editor: editor, session: session, title: AppLocalization.string("施工日志"),
-            canSave: !editor.draft.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !editor.draft.date.isEmpty,
-            command: RepositoryCommand.putDailyLog) {
+            canSave: editor.draft.workersValidation.isValid && !editor.draft.record.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !editor.draft.record.date.isEmpty,
+            command: { try $0.command() }) {
             Section(AppLocalization.string("施工记录")) {
-                TextField(AppLocalization.string("日期"), text: $editor.draft.date.dateInputText)
-                TextField(AppLocalization.string("天气"), text: $editor.draft.weather)
-                TextField(AppLocalization.string("施工内容"), text: $editor.draft.content, axis: .vertical)
+                TextField(AppLocalization.string("日期"), text: $editor.draft.record.date.dateInputText)
+                TextField(AppLocalization.string("天气"), text: $editor.draft.record.weather)
+                TextField(AppLocalization.string("施工内容"), text: $editor.draft.record.content, axis: .vertical)
                     .accessibilityIdentifier("repository-log-content")
-                TextField(AppLocalization.string("施工人数"), text: Binding(
-                    get: { editor.draft.workers.wireText },
-                    set: { editor.draft.workers = NumericInputSupport.quantity($0) }
-                )).keyboardType(.numberPad)
-                TextField(AppLocalization.string("安全记录"), text: $editor.draft.safety, axis: .vertical)
-                TextField(AppLocalization.string("材料情况"), text: $editor.draft.materials, axis: .vertical)
-                TextField(AppLocalization.string("明日计划"), text: $editor.draft.tomorrowPlan, axis: .vertical)
+                TextField(AppLocalization.string("施工人数"), text: $editor.draft.workersText)
+                    .keyboardType(.numberPad)
+                if let message = editor.draft.workersValidation.errorMessage {
+                    Text(message).font(.caption).foregroundStyle(.red)
+                }
+                TextField(AppLocalization.string("安全记录"), text: $editor.draft.record.safety, axis: .vertical)
+                TextField(AppLocalization.string("材料情况"), text: $editor.draft.record.materials, axis: .vertical)
+                TextField(AppLocalization.string("明日计划"), text: $editor.draft.record.tomorrowPlan, axis: .vertical)
             }
             Section(AppLocalization.string("质量与确认")) {
-                TextField(AppLocalization.string("质量问题"), text: $editor.draft.qualityIssue, axis: .vertical)
-                TextField(AppLocalization.string("整改情况"), text: $editor.draft.rectification, axis: .vertical)
-                TextField(AppLocalization.string("确认人"), text: $editor.draft.confirmer)
+                TextField(AppLocalization.string("质量问题"), text: $editor.draft.record.qualityIssue, axis: .vertical)
+                TextField(AppLocalization.string("整改情况"), text: $editor.draft.record.rectification, axis: .vertical)
+                TextField(AppLocalization.string("确认人"), text: $editor.draft.record.confirmer)
                 Text(String(format: AppLocalization.string("保留 %lld 个照片引用、%lld 个工法关联"),
-                            Int64(editor.draft.allPhotoFileNames.count), Int64(editor.draft.linkedConstructionMethodIDs.count)))
+                            Int64(editor.draft.record.allPhotoFileNames.count), Int64(editor.draft.record.linkedConstructionMethodIDs.count)))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

@@ -118,18 +118,24 @@ struct CategoryChip: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            AppHaptics.impact(.light)
+            action()
+        } label: {
             Text(title)
-                .font(.caption.weight(.medium))
+                .font(.caption.weight(isSelected ? .bold : .medium))
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(isSelected ? Color.appPrimaryAction : Color(uiColor: .tertiarySystemGroupedBackground))
-                .foregroundStyle(isSelected ? .white : .primary)
-                .clipShape(Capsule())
+                .padding(.vertical, 7)
+                .background(isSelected ? Color.appPrimaryAction : Color.appSubCardBackground, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(isSelected ? Color.appPrimaryAction : Color.appEngineeringStroke, lineWidth: 1)
+                )
+                .foregroundStyle(isSelected ? Color.appOnPrimaryAction : Color.primary)
                 .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.appCard)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

@@ -20,15 +20,15 @@ struct RepositoryLaborEditorView: View {
                 TextField(AppLocalization.string("班组"), text: $editor.draft.record.teamName).accessibilityIdentifier("repository-labor-team")
                 TextField(AppLocalization.string("工种"), text: $editor.draft.record.workType).accessibilityIdentifier("repository-labor-work-type")
                 TextField(AppLocalization.string("人数"), text: $editor.draft.workersText)
-                    .keyboardType(.decimalPad).accessibilityIdentifier("repository-labor-workers")
+                    .formNumericKeyboard().accessibilityIdentifier("repository-labor-workers")
                 TextField(AppLocalization.string("工作量"), text: $editor.draft.hoursText)
-                    .keyboardType(.decimalPad).accessibilityIdentifier("repository-labor-hours")
+                    .formNumericKeyboard().accessibilityIdentifier("repository-labor-hours")
                 Picker(AppLocalization.string("计量单位"), selection: $editor.draft.record.workloadUnit) {
                     ForEach(LaborWorkloadUnit.allCases, id: \.self) { Text($0.displayName).tag($0) }
                 }
                 .accessibilityIdentifier("repository-labor-unit")
                 TextField(AppLocalization.string("单价"), text: $editor.draft.unitRateText)
-                    .keyboardType(.decimalPad).accessibilityIdentifier("repository-labor-rate")
+                    .formNumericKeyboard().accessibilityIdentifier("repository-labor-rate")
                 if !canSave {
                     Text(AppLocalization.string("请确认计量单位并填写有效的非负人数与工作量，单价可留空；金额须能精确计算。"))
                         .font(.caption).foregroundStyle(.red)

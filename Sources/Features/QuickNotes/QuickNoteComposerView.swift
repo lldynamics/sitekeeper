@@ -19,6 +19,9 @@ struct QuickNoteComposerView: View {
     @ScaledMetric(relativeTo: .body) private var horizontalActionsMinimumWidth: CGFloat = 330
     @State private var composerWidth: CGFloat = 0
     @State private var hasAttachmentActivity = false
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(UserPreferenceKeys.quickNoteDictationLocale) private var dictationLocaleRaw = QuickNoteDictationLocaleOption.auto.rawValue
+    @State private var dictation = QuickNoteSpeechDictationController()
 
     private var trimmedContent: String {
         content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -30,20 +33,33 @@ struct QuickNoteComposerView: View {
 
     @ViewBuilder
     var body: some View {
+        Group {
+            composer
+        }.onChange(of: scenePhase) { _, phase in
+            if phase == .background { dictation.finishImmediately() }
+        }
+    }
+
+    @ViewBuilder private var composer: some View {
         if mode == .compact {
             compactComposerContent
         } else {
             Section {
                 fullComposerContent
+                    .onDisappear {
+                        dictation.finishImmediately()
+                    }
             }
         }
     }
 
     private var compactComposerContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(AppLocalization.string("quick_note_composer_capture_hint"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Text(AppLocalization.string("quick_note_composer_capture_hint"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             if !attachments.isEmpty {
                 QuickNoteAttachmentStrip(
@@ -55,28 +71,37 @@ struct QuickNoteComposerView: View {
 
             TextField(mode.placeholder, text: $content, axis: .vertical)
                 .focused($isContentFocused)
-                .lineLimit(2...5)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 1...3 : 2...4)
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(minHeight: 76, alignment: .topLeading)
+                .padding(.vertical, 9)
+                .frame(minHeight: 60, alignment: .topLeading)
                 .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color(usesWorkspaceBackground ? .tertiarySystemGroupedBackground : .secondarySystemGroupedBackground))
+                    RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                        .fill(usesWorkspaceBackground ? Color.appSubCardBackground : Color.appCardBackground)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(Color.appStrokeSeparator, lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                        .stroke(
+                            isContentFocused ? Color.appPrimaryAction : Color.appEngineeringStroke,
+                            lineWidth: isContentFocused ? 1.5 : 1
+                        )
                 )
                 .accessibilityLabel(AppLocalization.string("quick_note_composer_input_accessibility_label"))
+                .accessibilityHint(AppLocalization.string("quick_note_composer_capture_hint"))
                 .accessibilityIdentifier("quick-note-content-input")
 
             compactActionsLayout {
                 compactActionTools
                     .frame(maxWidth: .infinity, alignment: .leading)
-                publishButton
-                    .frame(maxWidth: usesVerticalActions ? .infinity : nil, alignment: .trailing)
+                HStack(spacing: 8) {
+                    dictationLocaleMenu
+                    dictationButton
+                    publishButton
+                }
+                .frame(maxWidth: usesVerticalActions ? .infinity : nil, alignment: .trailing)
             }
+            dictationErrorRow
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -94,12 +119,8 @@ struct QuickNoteComposerView: View {
         .overlay(alignment: .top) {
             Divider()
         }
-        .appKeyboardToolbar {
-            HStack {
-                Spacer()
-                Button(AppLocalization.string("quick_note_composer_done_button")) { isContentFocused = false }
-                    .accessibilityIdentifier("keyboard-done")
-            }
+        .onDisappear {
+            dictation.finishImmediately()
         }
     }
 
@@ -107,12 +128,13 @@ struct QuickNoteComposerView: View {
         QuickNoteAttachmentPickerBar(
             projectName: projectName(projectId),
             mode: .compact,
-            onDiscardDraftRequest: canPublish && !hasAttachmentActivity ? onDiscardDraftRequest : nil,
+            onDiscardDraftRequest: canPublish && !hasAttachmentActivity && !dictation.isBusy ? onDiscardDraftRequest : nil,
             onActivityChange: attachmentActivityChanged
         ) { attachment in
             attachments.append(attachment)
             onAttachmentAdded(attachment)
         }
+        .disabled(dictation.isBusy || isPublishing)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -128,6 +150,61 @@ struct QuickNoteComposerView: View {
         dynamicTypeSize.isAccessibilitySize || composerWidth - 24 < horizontalActionsMinimumWidth
     }
 
+    private var dictationLocaleMenu: some View {
+        Menu {
+            Picker(AppLocalization.string("quick_note_dictation_locale_label"), selection: $dictationLocaleRaw) {
+                ForEach(QuickNoteDictationLocaleOption.allCases) { option in
+                    Text(option.displayName).tag(option.rawValue)
+                }
+            }
+        } label: {
+            Image(systemName: "globe")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        .disabled(isPublishing || hasAttachmentActivity || dictation.isBusy)
+        .accessibilityLabel(AppLocalization.string("quick_note_dictation_locale_label"))
+    }
+
+    @ViewBuilder
+    private var dictationErrorRow: some View {
+        if let dictationError = dictation.errorMessage, !dictationError.isEmpty {
+            HStack(spacing: 8) {
+                Text(dictationError)
+                    .font(.caption2)
+                    .foregroundStyle(Color.appRisk)
+                    .fixedSize(horizontal: false, vertical: true)
+                if dictation.needsSettingsGuidance,
+                   let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                    Link(AppLocalization.string("quick_note_dictation_open_settings"), destination: settingsURL)
+                        .font(.caption2.weight(.semibold))
+                }
+            }
+        }
+    }
+
+    private var dictationButton: some View {
+        Button {
+            dictation.toggleDictation { text in
+                let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                content = trimmed.isEmpty ? text : "\(content)\n\(text)"
+                AppHaptics.success()
+            }
+        } label: {
+            Image(systemName: dictation.isDictating ? "stop.circle.fill" : "waveform.and.mic")
+                .font(.title3)
+                .foregroundStyle(dictation.isDictating ? Color.appRisk : Color.appPrimaryAction)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel(AppLocalization.string(dictation.isDictating ? "quick_note_dictation_stop" : "quick_note_dictation_start"))
+        .disabled(isPublishing || hasAttachmentActivity || dictation.isFinishing)
+        .accessibilityIdentifier("quick-note-dictation-button")
+    }
+
     private var publishButton: some View {
         Button(action: onPublish) {
             HStack(spacing: 6) {
@@ -138,16 +215,16 @@ struct QuickNoteComposerView: View {
                     .font(.body.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(minWidth: 92, minHeight: 44)
-            .padding(.horizontal, 12)
+            .frame(minWidth: 76)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.appPrimaryAction)
-        .disabled(!canPublish || isPublishing || hasAttachmentActivity)
+        .buttonStyle(.appProminent())
+        .disabled(!canPublish || isPublishing || hasAttachmentActivity || dictation.isBusy)
         .accessibilityLabel(AppLocalization.string(isPublishing ? "quick_note_composer_saving" : "quick_note_composer_send_accessibility_label"))
         .accessibilityIdentifier("quick-note-publish")
     }
+}
 
+extension QuickNoteComposerView {
     private var fullComposerContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             TextField(mode.placeholder, text: $content, axis: .vertical)
@@ -157,10 +234,13 @@ struct QuickNoteComposerView: View {
                 .textFieldStyle(.plain)
                 .padding(10)
                 .frame(minHeight: 128, alignment: .topLeading)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemBackground)))
+                .background(RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous).fill(Color.appSubCardBackground))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.appStrokeSeparator, lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                        .stroke(
+                            isContentFocused ? Color.appPrimaryAction : Color.appEngineeringStroke,
+                            lineWidth: isContentFocused ? 1.5 : 1
+                        )
                 )
 
             if !attachments.isEmpty {
@@ -179,6 +259,14 @@ struct QuickNoteComposerView: View {
                 attachments.append(attachment)
                 onAttachmentAdded(attachment)
             }
+            .disabled(dictation.isBusy || isPublishing)
+
+            HStack(spacing: 8) {
+                dictationLocaleMenu
+                dictationButton
+                Spacer(minLength: 0)
+            }
+            dictationErrorRow
 
             HStack(spacing: 10) {
                 Picker(AppLocalization.string("quick_note_composer_project_picker_title"), selection: $projectId) {
@@ -191,7 +279,7 @@ struct QuickNoteComposerView: View {
                 .disabled(hasAttachmentActivity)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if canPublish && !hasAttachmentActivity {
+                if canPublish && !hasAttachmentActivity && !dictation.isBusy {
                     Button(AppLocalization.string("quick_note_composer_discard_draft_button"), role: .destructive) {
                         onDiscardDraftRequest()
                     }
@@ -212,10 +300,6 @@ struct QuickNoteComposerView: View {
 
     private func removeAttachment(_ attachment: QuickNoteAttachment) {
         attachments.removeAll { $0.id == attachment.id }
-        DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
-            [attachment.fileName],
-            summary: "quickNoteComposer.removeAttachment"
-        )?.perform()
         onAttachmentRemoved(attachment)
     }
 
@@ -231,6 +315,7 @@ struct QuickNoteComposerView: View {
 }
 
 struct QuickNoteProjectSelectionCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let projects: [Project]
     @Binding var projectId: UUID?
     var title = AppLocalization.string("quick_note_current_project_title")
@@ -250,56 +335,37 @@ struct QuickNoteProjectSelectionCard: View {
                 }
             }
         } label: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    projectIdentity
-                    Spacer(minLength: 8)
-                    switchLabel
+            HStack(spacing: 8) {
+                Image(systemName: projectId == nil ? "building.2" : "building.2.fill")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text(title).font(.caption).foregroundStyle(.secondary)
+                        Text(selectedProjectName).font(.subheadline.weight(.semibold))
+                    }
+                    .fixedSize()
+                    Text(selectedProjectName)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                VStack(alignment: .leading, spacing: 10) {
-                    projectIdentity
-                    switchLabel
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.down").font(.caption.bold())
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-            .overlay {
-                RoundedRectangle(cornerRadius: 18)
-                    .stroke(Color.appStrokeSeparator, lineWidth: 0.5)
-            }
+            .foregroundStyle(Color.appPrimaryAction)
+            .padding(.horizontal, 12)
+            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 0)
+            .frame(minHeight: 44)
+            .background(Color.appPrimarySurfaceSubtle, in: RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                    .stroke(Color.appPrimaryAction.opacity(0.32), lineWidth: 1)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(AppLocalization.string("quick_note_composer_link_project_picker_title"))
         .accessibilityValue(selectedProjectName)
         .accessibilityIdentifier("quick-note-project-selector")
-    }
-
-    private var projectIdentity: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: projectId == nil ? "building.2" : "building.2.fill")
-                .font(.title2)
-                .foregroundStyle(Color.appPrimaryAction)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(selectedProjectName)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var switchLabel: some View {
-        Label(AppLocalization.string("quick_note_switch_project_button"), systemImage: "chevron.down")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Color.appPrimaryAction)
-            .fixedSize()
-            .frame(minHeight: 44)
     }
 }
 

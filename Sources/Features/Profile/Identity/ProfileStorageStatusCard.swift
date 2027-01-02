@@ -9,25 +9,34 @@ struct ProfileStorageStatusCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.tight) {
-            HStack(alignment: .top, spacing: AppSpacing.tight) {
-                Image(systemName: "internaldrive")
-                    .font(.subheadline.weight(.semibold))
+            HStack(alignment: .top, spacing: AppSpacing.normal) {
+                Image(systemName: "externaldrive.badge.checkmark")
+                    .font(.callout.weight(.semibold))
                     .foregroundStyle(Color.appPrimaryAction)
-                    .frame(width: 18, height: 18)
-                    .padding(.top, 1)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: AppCornerRadius.small + 2, style: .continuous)
+                            .fill(Color.appPrimarySurfaceSubtle)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AppCornerRadius.small + 2, style: .continuous)
+                            .stroke(Color.appPrimaryAction.opacity(0.32), lineWidth: 1)
+                    )
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text(AppLocalization.string("备份与存储"))
-                        .font(.subheadline.weight(.semibold))
+                        .font(.subheadline.weight(.bold))
                         .foregroundStyle(.primary)
                     Text(backupStatusText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(String(format: AppLocalization.string("本机占用：%@"), localStorageUsageText))
-                        .font(.caption)
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
                         .foregroundStyle(.primary)
                     Text(storageCaptionText)
                         .font(.caption2)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
 
@@ -36,27 +45,32 @@ struct ProfileStorageStatusCard: View {
                 if isRefreshing {
                     ProgressView()
                         .controlSize(.small)
+                        .frame(width: 44, height: 44)
                 } else {
                     Button {
+                        AppHaptics.impact(.light)
                         onRefresh()
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.caption.weight(.semibold))
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+                    .accessibilityLabel(AppLocalization.string("profile.storage.refresh"))
                 }
             }
         }
-        .padding(12)
+        .padding(AppSpacing.normal)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+            RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                .fill(Color.appSubCardBackground)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.appStrokeSecondary, lineWidth: 1)
+            RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                .stroke(Color.appEngineeringStroke, lineWidth: 1)
         )
     }
 }

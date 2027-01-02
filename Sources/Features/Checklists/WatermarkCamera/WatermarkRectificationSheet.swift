@@ -208,8 +208,8 @@ private struct WatermarkComparisonDocument: FileDocument {
 
 private enum WatermarkRectificationComparison {
     static func jpegData(beforeURL: URL, after: WatermarkCapturedPhoto, title: String) throws -> Data {
-        guard let before = UIImage(contentsOfFile: beforeURL.path) else { throw WatermarkDraftImageError.missingImage }
-        let afterImage = try after.imageForDelivery()
+        guard let before = ImageDownsampleService.downsampledImage(at: beforeURL, maxPixelSize: 1490) else { throw WatermarkDraftImageError.missingImage }
+        let afterImage = try after.imageForComposition(maxPixelSize: 1490)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true

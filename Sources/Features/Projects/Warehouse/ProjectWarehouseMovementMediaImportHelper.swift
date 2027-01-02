@@ -80,8 +80,7 @@ final class ProjectWarehouseMovementMediaImportHelper {
                     presentError(AppLocalization.string("视频导入失败。"))
                 }
             } else {
-                guard let data = try? await item.loadTransferable(type: Data.self),
-                      let image = UIImage(data: data) else {
+                guard let image = await ImageDownsampleService.pickerImage(item) else {
                     presentError(AppLocalization.string("图片导入失败。"))
                     completedCount = index + 1
                     continue
@@ -94,6 +93,10 @@ final class ProjectWarehouseMovementMediaImportHelper {
 
         if !Task.isCancelled {
             onImported(imported)
+        } else {
+            for attachment in imported {
+                ProjectWarehouseAttachmentImporter.cleanupTemporaryFileIfNeeded(attachment)
+            }
         }
         selectedItems = []
         completedCount = totalCount

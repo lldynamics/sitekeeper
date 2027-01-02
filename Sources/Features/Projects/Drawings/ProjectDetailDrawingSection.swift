@@ -32,7 +32,7 @@ struct ProjectDrawingSectionView: View {
                 ProjectInlineEmptyState(
                     AppLocalization.string("还没有图纸"),
                     systemImage: "doc.viewfinder",
-                    detail: AppLocalization.string("可上传 DWG、DXF、PDF；PDF 可系统预览，DWG/DXF 原件需通过外部专业看图软件打开。")
+                    detail: AppLocalization.string("可上传 DWG、DXF、PDF，支持应用内流畅看图预览，也可通过外部专业看图软件打开。")
                 )
                 Button(action: onImportDrawing) {
                     Label(AppLocalization.string("导图纸"), systemImage: "doc.viewfinder.fill")
@@ -60,7 +60,7 @@ struct ProjectDrawingSectionView: View {
                             }
                         } label: {
                             HStack {
-                                Label(String(format: AppLocalization.string("历史版本 (%lld)"), Int64(historicalDrawings.count)), systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90")
+                                Label(String(format: AppLocalization.string("历史版本 (%lld)"), Int64(historicalDrawings.count)), systemImage: "clock.arrow.circlepath")
                                 Spacer()
                                 Image(systemName: showHistoricalDrawings ? "chevron.up" : "chevron.down")
                                     .font(.caption2.weight(.semibold))
@@ -91,71 +91,9 @@ struct ProjectDrawingSectionView: View {
                 Image(systemName: icon(drawing.fileType))
                     .foregroundStyle(Color.appDoc)
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(drawingDisplayName(for: drawing))
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(drawing.version)
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.thinMaterial, in: Capsule())
-                        if drawing.isCurrentVersion {
-                            Text(AppLocalization.string("当前版"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color.appSuccess)
-                        } else {
-                            Text(AppLocalization.string("历史版"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Text("\(drawing.fileType.uppercased()) · \(Formatters.displayDateText(drawing.importedAt))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    FlowTagLine(tags: drawingLedgerTags(for: drawing))
-                    if let linkSummary = drawingLinkSummary(for: drawing) {
-                        Text(linkSummary)
-                            .font(.caption2)
-                            .foregroundStyle(Color.appPrimaryAction)
-                            .lineLimit(1)
-                    }
-                    let status = openStatus(for: drawing)
-                    if let statusText = status.text {
-                        Text(statusText)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(status.isReady ? Color.appSuccess : Color.appWarning)
-                    }
-                    if let failureText = ProjectDetailDrawingHelper.externalOpenFailureLine(for: drawing) {
-                        Text(failureText)
-                            .font(.caption2)
-                            .foregroundStyle(Color.appWarning)
-                            .lineLimit(2)
-                    }
-                    if !drawing.relatedLogDate.isEmpty {
-                        Text(String(format: AppLocalization.string("关联日志: %@"), drawing.relatedLogDate.storageText))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if drawing.issueStatus != .none {
-                        Text(String(format: AppLocalization.string("状态: %@"), drawing.issueStatus.displayName))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.appWarning)
-                    }
-                    if !drawing.issueNote.isEmpty {
-                        Text(String(format: AppLocalization.string("问题: %@"), drawing.issueNote))
-                            .font(.caption2)
-                            .foregroundStyle(Color.appRisk)
-                            .lineLimit(1)
-                    }
-                    if !drawing.note.isEmpty {
-                        Text(drawing.note)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    drawingHeading(drawing)
+                    drawingOpenDetails(drawing)
+                    drawingNotes(drawing)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
@@ -165,16 +103,7 @@ struct ProjectDrawingSectionView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button {
-                onTimeline(drawing)
-            } label: {
-                Label(AppLocalization.string("查看版本时间线"), systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90")
-            }
-            Button {
-                onPreview(drawing)
-            } label: {
-                Label(openActionTitle(for: drawing), systemImage: "square.and.arrow.up")
-            }
+            drawingMenu(drawing)
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
@@ -190,6 +119,102 @@ struct ProjectDrawingSectionView: View {
                 Label(openSwipeTitle(for: drawing), systemImage: "square.and.arrow.up")
             }
             .tint(Color.appDoc)
+        }
+    }
+
+    private func drawingHeading(_ drawing: ProjectDrawing) -> some View {
+        HStack(spacing: 6) {
+            Text(drawingDisplayName(for: drawing))
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text(drawing.version)
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(.thinMaterial, in: Capsule())
+            if drawing.isCurrentVersion {
+                Text(AppLocalization.string("当前版"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.appSuccess)
+            } else {
+                Text(AppLocalization.string("历史版"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func drawingOpenDetails(_ drawing: ProjectDrawing) -> some View {
+        Text("\(drawing.fileType.uppercased()) · \(Formatters.displayDateText(drawing.importedAt))")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        FlowTagLine(tags: drawingLedgerTags(for: drawing))
+        if let linkSummary = drawingLinkSummary(for: drawing) {
+            Text(linkSummary)
+                .font(.caption2)
+                .foregroundStyle(Color.appPrimaryAction)
+                .lineLimit(1)
+        }
+        let status = openStatus(for: drawing)
+        if let statusText = status.text {
+            Text(statusText)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(status.isReady ? Color.appSuccess : Color.appWarning)
+        }
+        if let failureText = ProjectDetailDrawingHelper.externalOpenFailureLine(for: drawing) {
+            Text(failureText)
+                .font(.caption2)
+                .foregroundStyle(Color.appWarning)
+                .lineLimit(2)
+        }
+    }
+
+    @ViewBuilder
+    private func drawingNotes(_ drawing: ProjectDrawing) -> some View {
+        if !drawing.relatedLogDate.isEmpty {
+            Text(String(format: AppLocalization.string("关联日志: %@"), drawing.relatedLogDate.storageText))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        if drawing.issueStatus != .none {
+            Text(String(format: AppLocalization.string("状态: %@"), drawing.issueStatus.displayName))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.appWarning)
+        }
+        if !drawing.issueNote.isEmpty {
+            Text(String(format: AppLocalization.string("问题: %@"), drawing.issueNote))
+                .font(.caption2)
+                .foregroundStyle(Color.appRisk)
+                .lineLimit(1)
+        }
+        if !drawing.note.isEmpty {
+            Text(drawing.note)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private func drawingMenu(_ drawing: ProjectDrawing) -> some View {
+        Button {
+            onTimeline(drawing)
+        } label: {
+            Label(AppLocalization.string("查看版本时间线"), systemImage: "clock.arrow.circlepath")
+        }
+        Button {
+            onPreview(drawing)
+        } label: {
+            Label(openActionTitle(for: drawing), systemImage: "eye")
+        }
+        if ProjectDetailDrawingHelper.isCADDrawingFile(drawing.fileType),
+           DrawingStorage.exists(fileName: drawing.fileName) {
+            ShareLink(item: DrawingStorage.fileURL(for: drawing.fileName)) {
+                Label(AppLocalization.string("用外部专业看图软件打开"), systemImage: "square.and.arrow.up")
+            }
         }
     }
 

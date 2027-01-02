@@ -1,4 +1,5 @@
 import Foundation
+import SitekeeperModel
 
 enum DataHealthScanReason: String, Codable, Hashable, Sendable {
     case startup
@@ -10,6 +11,7 @@ enum DataHealthScanReason: String, Codable, Hashable, Sendable {
 struct DataHealthScanFileSnapshot: Codable, Equatable, Sendable {
     let missingPhotoFileNames: [String]
     let missingDocumentFileNames: [String]
+    var missingDrawingFileNames: [String]?
     let missingQuickNoteAttachmentFileNames: [String]
     let orphanPhotoFileNames: [String]
     let orphanDrawingFileNames: [String]
@@ -53,6 +55,7 @@ struct DataHealthScanSnapshot: Codable, Equatable, Sendable {
     let reason: DataHealthScanReason
     let missingPhotoFileNames: [String]
     let missingDocumentFileNames: [String]
+    var missingDrawingFileNames: [String]?
     let missingQuickNoteAttachmentFileNames: [String]
     let orphanPhotoFileNames: [String]
     let orphanDrawingFileNames: [String]
@@ -99,6 +102,7 @@ struct DataHealthScanSnapshot: Codable, Equatable, Sendable {
         reason = summary.reason
         missingPhotoFileNames = summary.fileSnapshot.missingPhotoFileNames
         missingDocumentFileNames = summary.fileSnapshot.missingDocumentFileNames
+        missingDrawingFileNames = summary.fileSnapshot.missingDrawingFileNames
         missingQuickNoteAttachmentFileNames = summary.fileSnapshot.missingQuickNoteAttachmentFileNames
         orphanPhotoFileNames = summary.fileSnapshot.orphanPhotoFileNames
         orphanDrawingFileNames = summary.fileSnapshot.orphanDrawingFileNames
@@ -148,6 +152,8 @@ struct DataHealthScanSummary: Equatable, Sendable {
     let widgetHealth: WidgetDataHealthSnapshot?
     let storageUsage: DataHealthStorageUsageSnapshot?
 
+    var invalidLinks = DataHealthInvalidLinks()
+
     /// Scan timestamps and triggers do not change the findings shown by automatic scans.
     func hasSameFindings(as other: DataHealthScanSummary) -> Bool {
         missingPhotoFiles == other.missingPhotoFiles
@@ -161,6 +167,7 @@ struct DataHealthScanSummary: Equatable, Sendable {
             && orphanWarehouseAttachmentMappings == other.orphanWarehouseAttachmentMappings
             && danglingDocumentLinks == other.danglingDocumentLinks
             && invalidProjectRefs == other.invalidProjectRefs
+            && invalidLinks == other.invalidLinks
             && storageIssues == other.storageIssues
             && fileSnapshot == other.fileSnapshot
             && storageIssueEntries == other.storageIssueEntries
@@ -168,9 +175,12 @@ struct DataHealthScanSummary: Equatable, Sendable {
             && storageUsage == other.storageUsage
     }
 
+    var missingDrawingFiles: Int { fileSnapshot.missingDrawingFileNames?.count ?? 0 }
+
     var totalIssues: Int {
         missingPhotoFiles
             + missingDocumentFiles
+            + missingDrawingFiles
             + missingQuickNoteAttachmentFiles
             + orphanPhotoFiles
             + orphanDrawingFiles
@@ -208,7 +218,45 @@ struct DataHealthScanSummary: Equatable, Sendable {
             fileSnapshot: fileSnapshot,
             storageIssueEntries: storageIssueEntries,
             widgetHealth: widgetHealth ?? previous.widgetHealth,
-            storageUsage: storageUsage ?? previous.storageUsage
+            storageUsage: storageUsage ?? previous.storageUsage,
+            invalidLinks: invalidLinks
         )
     }
+}
+
+/// Keys contain both ends of a link. A correction applies only while both still match.
+struct DataHealthInvalidLinks: Equatable, Sendable {
+    struct Pair: Hashable, Sendable {
+        let source: UUID
+        let target: UUID
+        init(_ source: UUID, _ target: UUID) {
+            self.source = source
+            self.target = target
+        }
+    }
+
+    enum Kind: String, Sendable {
+        case materialDraft, sharedContact, changeOrder, acceptance, predecessor, successor, drawingDocument, drawingReference, todoAnchor
+    }
+
+    struct Link: Hashable, Sendable {
+        let kind: Kind
+        let project: UUID?
+        let source: UUID
+        let target: UUID
+        let alias: String
+
+        init(_ kind: Kind, _ project: UUID?, _ source: UUID, _ target: UUID, _ alias: String = "") {
+            self.kind = kind
+            self.project = project
+            self.source = source
+            self.target = target
+            self.alias = alias
+        }
+    }
+
+    var financial = Set<Pair>()
+    var warehouse = Set<Pair>()
+    var documents = Set<Pair>()
+    var additional = Set<Link>()
 }

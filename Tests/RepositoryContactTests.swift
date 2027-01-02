@@ -74,7 +74,7 @@ struct RepositoryContactTests {
         #expect(lines.contains("FN:张👷🏽‍♀️\\;三\\,四\\\\五\\nTEL:999"))
         #expect(lines.contains("N:;张👷🏽‍♀️\\;三\\,四\\\\五\\nTEL:999;;;"))
         #expect(lines.contains("ORG:公司\\nEND:VCARD\\nBEGIN:VCARD"))
-        #expect(lines.contains("TEL;TYPE=CELL:86010123429"))
+        #expect(lines.contains("TEL;TYPE=CELL:+86010123429"))
         #expect(lines.filter { $0.hasPrefix("TEL;") }.count == 1)
         #expect(lines.contains("NOTE:一行\\n二行\\n三行\\n四行\\;逗\\,号\\\\n\\nEMAIL:injected@example.test\\nURL:https://injected.invalid/\\nTITLE:Injected\\nADR:\\;\\;Injected Street\\;\\;\\;\\;\\n项目:甲\\nEND:VCARD\\nBEGIN:VCARD\\n历史项目:乙\\;丙\\,丁\\\\工程"))
         #expect(lines.contains("NOTE:项目:甲\\nEND:VCARD\\nBEGIN:VCARD"))
@@ -91,7 +91,7 @@ struct RepositoryContactTests {
         #expect(malicious.nameSuffix.isEmpty)
         #expect(malicious.organizationName == "公司\nEND:VCARD\nBEGIN:VCARD")
         #expect(malicious.note == "一行\n二行\n三行\n四行;逗,号\\n\nEMAIL:injected@example.test\nURL:https://injected.invalid/\nTITLE:Injected\nADR:;;Injected Street;;;;\n项目:甲\nEND:VCARD\nBEGIN:VCARD\n历史项目:乙;丙,丁\\工程")
-        #expect(malicious.phoneNumbers.map { $0.value.stringValue } == ["86010123429"])
+        #expect(malicious.phoneNumbers.map { $0.value.stringValue } == ["+86010123429"])
         for value in parsed {
             #expect(value.emailAddresses.isEmpty)
             #expect(value.urlAddresses.isEmpty)

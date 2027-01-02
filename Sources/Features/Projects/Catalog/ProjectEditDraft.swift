@@ -38,6 +38,13 @@ final class ProjectEditDraft {
         recommendationStage = ProjectDocumentCategory.recommendedStage(for: project, progressTasks: progressTasks)
     }
 
+    var canSave: Bool {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !requiredDocumentCategories.isEmpty,
+              NumericInputSupport.validateCurrency(contractAmount, requirement: .optionalNonNegative).isValid else { return false }
+        if let start = startDate.calendarDay(), let end = expectedEndDate.calendarDay() { return start <= end }
+        return true
+    }
+
     func updatedProject(basedOn current: Project) -> Project {
         // Reuse current noneditable fields, including costs updated while this draft was open.
         precondition(current.id == original.id)

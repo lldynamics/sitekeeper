@@ -1,7 +1,8 @@
 name: sitekeeper
 options:
+  preGenCommand: python3 -B scripts/release/build_guard_inputs.py
   bundleIdPrefix: com.chengjinfang
-  xcodeVersion: "27.1"
+  xcodeVersion: "27.3"
   groupOrdering:
     - pattern: "^Features$"
       order: [Calculators, Checklists, Dashboard, QuickNotes, Profile, Projects]
@@ -12,6 +13,8 @@ settings:
   SWIFT_STRICT_CONCURRENCY: complete
   DEVELOPMENT_TEAM: "3H8UVVUCP3"
 packages:
+  SitekeeperCore:
+    path: Sources/Shared/Core
   GRDB:
     url: https://github.com/groue/GRDB.swift.git
     exactVersion: 7.11.1
@@ -24,6 +27,7 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+        excludes: [Shared/Core]
     preBuildScripts:
       - name: Release Boundary Guards
         script: |
@@ -52,26 +56,36 @@ targets:
           - "$(SRCROOT)/scripts/lib/policy_search.sh"
           - "$(SRCROOT)/project.yml"
           - "$(SRCROOT)/sitekeeper.xcodeproj/project.pbxproj"
-          - "$(SRCROOT)/Sources"
-          - "$(SRCROOT)/Widget"
+          - "$(SRCROOT)/docs/android-port-roadmap.md"
+          - "$(SRCROOT)/Native/AcadRustBridge/Cargo.toml"
+          - "$(SRCROOT)/Native/AcadRustBridge/Cargo.lock"
+          - "$(SRCROOT)/THIRD_PARTY_NOTICES.md"
+        inputFileLists:
+          - "$(SRCROOT)/scripts/release/ReleaseGuardInputs.xcfilelist"
         basedOnDependencyAnalysis: false
     dependencies:
+      - package: SitekeeperCore
+        product: SitekeeperCalc
+      - package: SitekeeperCore
+        product: SitekeeperModel
       - package: GRDB
         product: GRDB
       - package: ZIPFoundation
         product: ZIPFoundation
+      - framework: Vendor/AcadRustBridge/CAcadRustBridge.xcframework
+        embed: false
       - target: sitekeeperWidgetExtension
         embed: true
     settings:
       base:
         SWIFT_VERSION: "5.0"
-        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
         PRODUCT_NAME: 工地掌柜
         PRODUCT_MODULE_NAME: sitekeeper
         PRODUCT_BUNDLE_IDENTIFIER: com.chengjinfang.sitekeeper
         CODE_SIGN_ENTITLEMENTS: Sources/Resources/sitekeeper.entitlements
-        MARKETING_VERSION: "1.0.4"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.0.5"
+        CURRENT_PROJECT_VERSION: "5"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Sources/Resources/SitekeeperInfo.plist
@@ -80,7 +94,9 @@ targets:
     platform: iOS
     sources:
       - path: Widget
-      - path: Sources/Shared/Services/Widgets/WidgetSharedModels.swift
+    dependencies:
+      - package: SitekeeperCore
+        product: SitekeeperModel
     settings:
       base:
         SWIFT_VERSION: "5.0"
@@ -88,19 +104,26 @@ targets:
         PRODUCT_MODULE_NAME: sitekeeperWidget
         PRODUCT_BUNDLE_IDENTIFIER: com.chengjinfang.sitekeeper.widget
         CODE_SIGN_ENTITLEMENTS: Widget/WidgetExtension.entitlements
-        MARKETING_VERSION: "1.0.4"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.0.5"
+        CURRENT_PROJECT_VERSION: "5"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Widget/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: 工地掌柜小组件
         ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME: widgetBackground
-        INFOPLIST_KEY_WKCompanionAppBundleIdentifier: com.chengjinfang.sitekeeper
 
   sitekeeperTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: Tests
+      - path: contracts/calculators/engineering-calculations-vectors.json
+        buildPhase: resources
+      - path: contracts/enums/canonical-raw-values.json
+        buildPhase: resources
+      - path: contracts/backup/fixtures
+        includes: ["*.zip"]
+        buildPhase: resources
+    # BUNDLE_LOADER supplies the host's Swift package types and conformances.
+    # Linking a second copy breaks the app's localized CalculationError bridge.
     dependencies:
       - target: sitekeeper-iOS
     settings:

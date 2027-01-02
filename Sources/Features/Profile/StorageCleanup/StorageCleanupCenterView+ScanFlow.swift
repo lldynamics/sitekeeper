@@ -27,22 +27,44 @@ extension StorageCleanupCenterView {
         }
     }
 
-    func refreshScanResult() {
-        scanResult = StorageCleanupScanService.scanResult(
-            store: store,
-            cloudBackups: cloudBackups,
-            projectBackupEstimateByID: projectBackupEstimateByID,
-            largeFileThresholdMegabytes: largeFileThresholdMB,
-            videoFileExtensions: videoFileExtensions,
-            drawingSourceFileExtensions: drawingSourceFileExtensions
-        )
+    struct ScanRevision: Equatable {
+        let version: UUID
+        let trashRefresh: UUID
+        let threshold: Int
+        let ready: Bool
+        let backups: [CloudBackupFile]
     }
 
-    func refreshCloudBackups(refreshScan: Bool = true) async {
-        guard !isRefreshingCloudBackups else { return }
-        isRefreshingCloudBackups = true
-        defer { isRefreshingCloudBackups = false }
+    var scanRevision: ScanRevision {
+        ScanRevision(version: store.dataVersion, trashRefresh: trashRefreshID,
+            threshold: largeFileThresholdMB, ready: hasLoadedCloudBackups && !isChangingFiles, backups: cloudBackups)
+    }
 
+    func refreshScanResult() async {
+        let revision = scanRevision
+        let snapshot = store.makeSnapshot(includePhotoFiles: false)
+        let video = videoFileExtensions
+        let drawings = drawingSourceFileExtensions
+        do {
+            let result = try await FileIOTaskRunner.run(priority: .utility) {
+                let estimates = StorageCleanupScanService.projectBackupEstimates(
+                    baseSnapshot: snapshot, projectIDs: snapshot.projects.map(\.id)
+                )
+                try Task.checkCancellation()
+                return StorageCleanupScanService.scanResult(
+                    store: snapshot, cloudBackups: revision.backups, projectBackupEstimateByID: estimates,
+                    largeFileThresholdMegabytes: revision.threshold, videoFileExtensions: video,
+                    drawingSourceFileExtensions: drawings
+                )
+            }
+            guard !Task.isCancelled, scanRevision == revision else { return }
+            scanResult = result
+        } catch {
+            if !Task.isCancelled { cleanupStatusMessage = error.localizedDescription }
+        }
+    }
+
+    func refreshCloudBackups() async {
         do {
             let backups = try await FileIOTaskRunner.run(
                 priority: .utility,
@@ -54,16 +76,16 @@ extension StorageCleanupCenterView {
             ) {
                 try CloudBackupService.listBackups()
             }
+            guard !Task.isCancelled else { return }
             cloudBackups = backups
             cloudBackupError = nil
         } catch {
+            guard !Task.isCancelled else { return }
             let errorMessage = error.localizedDescription
             cloudBackups = []
             cloudBackupError = errorMessage
         }
-        if refreshScan {
-            refreshScanResult()
-        }
+        hasLoadedCloudBackups = true
     }
 
     func cleanupPreview(for projectId: UUID, category: ProjectStorageCleanupCategory) -> CleanupImpactSummary {
@@ -74,36 +96,5 @@ extension StorageCleanupCenterView {
             videoFileExtensions: videoFileExtensions,
             drawingSourceFileExtensions: drawingSourceFileExtensions
         )
-    }
-
-    @MainActor
-    func refreshProjectBackupEstimates(refreshScan: Bool = true) async {
-        guard !isRefreshingProjectBackupEstimates else { return }
-        isRefreshingProjectBackupEstimates = true
-        defer { isRefreshingProjectBackupEstimates = false }
-
-        let baseSnapshot = store.makeSnapshot(includePhotoFiles: false)
-        let projectIDs = store.projects.map(\.id)
-        do {
-            projectBackupEstimateByID = try await FileIOTaskRunner.run(priority: .utility) {
-                StorageCleanupScanService.projectBackupEstimates(
-                    baseSnapshot: baseSnapshot,
-                    projectIDs: projectIDs
-                )
-            }
-        } catch {
-            projectBackupEstimateByID = [:]
-        }
-        if refreshScan {
-            refreshScanResult()
-        }
-    }
-
-    @MainActor
-    func refreshInitialStorageData() async {
-        await refreshCloudBackups(refreshScan: false)
-        await refreshProjectBackupEstimates(refreshScan: false)
-        refreshScanResult()
-        hasCompletedInitialStorageLoad = true
     }
 }

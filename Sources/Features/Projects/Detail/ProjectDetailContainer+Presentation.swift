@@ -24,15 +24,13 @@ extension ProjectDetailContainer {
     private func applyEntrySheetPresentation<Content: View>(to content: Content, project: Project, snapshot: ProjectDetailSnapshot) -> some View {
         content
             .projectDetailEntrySheetCoordinator(
-                project: project,
                 projectId: projectId,
                 presentation: $routeState.presentation,
                 documentScanCategory: $routeState.documentScanCategory,
                 financialAddSeed: $financeState.financialAddSeed,
                 imagePickerSource: $assetState.imagePickerSource,
-                deliveryGuideData: deliveryGuideData(snapshot: snapshot),
+                deliveryGuideData: { deliveryGuideData(snapshot: snapshot) },
                 constructionMethods: store.constructionMethods,
-                relatedProgress: snapshot.relatedProgress,
                 recentFinancialRecords: snapshot.relatedFinancialRecords,
                 onOpenModeFromDeliveryGuide: { mode in
                     openMode(mode, prefersInlineSections: usesSingleCanvasLayoutOnPad)
@@ -126,16 +124,10 @@ extension ProjectDetailContainer {
             onDeleteContact: deleteContact(_:),
             onSaveFinancialRecord: saveFinancialRecord,
             onDeleteFinancialRecord: requestDeleteFinancialRecord(_:),
-            onScanFinancialRecord: { target in
-                assetState.scanTarget = scanTarget(for: target)
-            },
-            onManageAttachments: { target in
-                financeState.attachmentManagingRecord = target
-            },
+            onScanFinancialRecord: { target in assetState.scanTarget = scanTarget(for: target) },
+            onManageAttachments: { target in financeState.attachmentManagingRecord = target },
             onSetDrawingCurrentVersion: setDrawingAsCurrentVersion(_:),
-            onEditDrawingFromTimeline: { drawing in
-                assetState.editingDrawing = drawing
-            }
+            onEditDrawingFromTimeline: { drawing in assetState.editingDrawing = drawing }
         )
     }
 
@@ -155,6 +147,7 @@ extension ProjectDetailContainer {
                     await importPhotoItem(item)
                 },
                 quickLookURL: $assetState.quickLookURL,
+                previewIdentity: assetState.previewIdentity,
                 scanTarget: $assetState.scanTarget,
                 onSaveScannedDocument: saveScannedDocument(target:data:pageCount:),
                 onPresentImportError: presentImportError(_:),
@@ -193,7 +186,7 @@ extension ProjectDetailContainer {
                     financeState.pendingDeleteFinancialRecordIDs.removeAll()
                 }
             } message: {
-                Text(String(format: AppLocalization.string("将删除 %d 条账目。可选择保留票据为项目资料。"), financeState.pendingDeleteFinancialRecordIDs.count))
+                Text(String(format: AppLocalization.string("将删除 %lld 条账目。可选择保留票据为项目资料。"), Int64(financeState.pendingDeleteFinancialRecordIDs.count)))
             }
             .confirmationDialog(AppLocalization.string("同名图纸导入策略"), isPresented: $assetState.showDrawingImportStrategyDialog, titleVisibility: .visible) {
                 ForEach(ProjectDrawingImportStrategy.allCases) { strategy in

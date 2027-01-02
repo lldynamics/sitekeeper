@@ -3,6 +3,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct StorageCleanupPolicyAndTrashTests {
     @Test func legacyTrimmedQuarantineNameRestoresTheOriginalLeaf() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("quarantine-legacy-name-\(UUID().uuidString)")
@@ -240,7 +241,7 @@ struct StorageCleanupPolicyAndTrashTests {
         )
 
         let items = StorageCleanupScanner.buildLargeFileItems(
-            store: store,
+            store: store.makeSnapshot(includePhotoFiles: false),
             largeFileThresholdBytes: StorageCleanupLargeFileThresholdOption.bytes(for: 18),
             historyBytes: 0,
             photoEntries: [belowThreshold],
@@ -251,5 +252,166 @@ struct StorageCleanupPolicyAndTrashTests {
         )
 
         #expect(items.map(\.id) == ["above", "at"])
+    }
+}
+
+extension StorageCleanupPolicyAndTrashTests {
+    @Test func sharedAcceptancePhotoMustMatchBeforeRestoringEitherLink() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = DataStore(storageDirectory: root)
+        await store.awaitInitialLoad()
+        let names = [UUID().uuidString + ".jpg", UUID().uuidString + ".jpg"]
+        let urls = names.map { PhotoStorage.fileURL(for: $0) }
+        defer {
+            store.cancelScheduledSave()
+            for url in urls { StorageCleanupTrashTestSupport.removeFileIfExists(url) }
+            StorageCleanupTrashTestSupport.removeFileIfExists(root)
+        }
+        for url in urls { try StorageCleanupTrashTestSupport.write(Data([1]), to: url) }
+        var first = Project(name: "A", location: "")
+        var second = Project(name: "B", location: "")
+        first.acceptanceRecords = [ProjectAcceptanceRecord(title: "A", photoFileNames: names)]
+        second.acceptanceRecords = [ProjectAcceptanceRecord(title: "B", photoFileNames: [names[1]])]
+        store.replaceProjects([first, second])
+        try await StorageCleanupTrashStore.withAsyncRootURLForTesting(root.appendingPathComponent("trash")) {
+            let batch = try await StorageCleanupExecutionService.cleanupProjectFiles(store: store, projectId: first.id,
+                category: .photos, retentionDays: 7, summary: "A", videoFileExtensions: [], drawingSourceFileExtensions: [])
+            let persisted = try #require(StorageCleanupTrashStore.loadBatches().first)
+            #expect(persisted.files.map(\.originalFileName) == [names[0]])
+            try FileManager.default.removeItem(at: urls[1])
+            for replacement in [nil, Data([2])] as [Data?] {
+                try replacement?.write(to: urls[1])
+                await #expect(throws: StorageCleanupTrashError.self) { try await StorageCleanupExecutionService.restoreCleanupTrash(persisted, store: store) }
+                #expect(store.projects[0].acceptanceRecords[0].photoFileNames.isEmpty)
+                #expect(!FileManager.default.fileExists(atPath: urls[0].path))
+                #expect(StorageCleanupTrashStore.loadBatches().map(\.id) == [batch.id])
+            }
+            try Data([1]).write(to: urls[1])
+            try await StorageCleanupExecutionService.restoreCleanupTrash(persisted, store: store)
+            #expect(store.projects[0].acceptanceRecords[0].photoFileNames == names)
+            #expect(StorageCleanupTrashStore.loadBatches().isEmpty)
+        }
+    }
+
+    @Test func unappliedCleanupReturnsMovedFilesButRetainsRecoveryOnConflict() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let name = UUID().uuidString + ".jpg"
+        let original = PhotoStorage.fileURL(for: name)
+        defer {
+            StorageCleanupTrashTestSupport.removeFileIfExists(original)
+            StorageCleanupTrashTestSupport.removeFileIfExists(root)
+        }
+        let bytes = Data([8, 1, 2])
+        let replacement = Data([4, 5, 6])
+        try StorageCleanupTrashTestSupport.write(bytes, to: original)
+        try StorageCleanupTrashStore.withRootURLForTesting(root) {
+            let source = StorageCleanupTrashTestSupport.emptyUndoSnapshot()
+            let batch = try StorageCleanupTrashStore.quarantine(
+                plan: .init(photoFileNames: [name]), snapshot: source.scopedForRestoration(after: source),
+                summary: "interrupted", retentionDays: 7
+            )
+            try replacement.write(to: original)
+            StorageCleanupTrashStore.rollbackUnappliedCleanup(batch)
+            #expect(try Data(contentsOf: original) == replacement)
+            #expect(StorageCleanupTrashStore.loadBatches().map(\.id) == [batch.id])
+            StorageCleanupTrashTestSupport.removeFileIfExists(original)
+            StorageCleanupTrashStore.rollbackUnappliedCleanup(batch)
+            #expect(try Data(contentsOf: original) == bytes)
+            #expect(StorageCleanupTrashStore.loadBatches().isEmpty)
+        }
+    }
+
+    @Test func acceptanceCleanupDeltaMergesPhotosAndOnlyRestoresAvailableDocumentLinks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = DataStore(storageDirectory: root)
+        await store.awaitInitialLoad()
+        defer {
+            store.cancelScheduledSave()
+            try? FileManager.default.removeItem(at: root)
+        }
+        var project = Project(name: "Inspection", location: "")
+        var other = Project(name: "Other", location: "")
+        let ticket = ProjectDocument(projectId: project.id, title: "Invoice", category: .invoice, fileName: "a.pdf")
+        let later = ProjectDocument(projectId: project.id, title: "New archive", fileName: "b.pdf")
+        let record = ProjectAcceptanceRecord(title: "First", photoFileNames: ["one.jpg", "shared.jpg"], archivedDocumentID: ticket.id)
+        project.acceptanceRecords = [record, ProjectAcceptanceRecord(title: "Second", archivedDocumentID: ticket.id),
+            ProjectAcceptanceRecord(title: "Removed later", photoFileNames: ["shared.jpg"])]
+        other.acceptanceRecords = [ProjectAcceptanceRecord(title: "Other", photoFileNames: ["SHARED.jpg"])]
+        store.replaceProjects([project, other])
+        store.replaceProjectDocuments([ticket])
+        let preview = StorageCleanupScanner.photoCleanupPreview(store: store, projectId: project.id)
+        #expect(preview.sampleFileNames == ["one.jpg"])
+        let before = StorageCleanupUndoSnapshot.capture(from: store)
+        let photos = store.clearProjectPhotoReferences(projectId: project.id)
+        #expect(photos.photoFileNames == ["one.jpg"])
+        store.clearProjectTicketDocumentReferences(projectId: project.id)
+        #expect(store.projects[0].acceptanceRecords.allSatisfy { $0.photoFileNames.isEmpty && $0.archivedDocumentID == nil })
+        let scoped = try before.scopedForRestoration(after: store)
+        let decoded = try JSONDecoder().decode(StorageCleanupUndoSnapshot.self, from: JSONEncoder().encode(scoped))
+        var edited = store.projects
+        edited[0].acceptanceRecords.removeLast()
+        edited[0].acceptanceRecords[0].title = "Later edit"
+        edited[0].acceptanceRecords[0].photoFileNames = ["other.jpg", "ONE.JPG"]
+        edited[0].acceptanceRecords[1].archivedDocumentID = later.id
+        store.replaceProjects(edited)
+        store.replaceProjectDocuments([later])
+        try decoded.restore(into: store)
+        let restored = store.projects[0].acceptanceRecords
+        #expect(restored.count == 2)
+        #expect(restored[0].title == "Later edit")
+        #expect(restored[0].photoFileNames == ["other.jpg", "ONE.JPG", "shared.jpg"])
+        #expect(restored[0].archivedDocumentID == ticket.id)
+        #expect(restored[1].archivedDocumentID == later.id)
+        #expect(store.projects[1].acceptanceRecords == other.acceptanceRecords)
+    }
+
+    @Test func acceptanceOnlyPhotosAreScannedRecoveredAtStartupAndRestoredFromDisk() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = DataStore(storageDirectory: root)
+        await store.awaitInitialLoad()
+        let name = UUID().uuidString + ".jpg"
+        let original = PhotoStorage.fileURL(for: name)
+        defer {
+            store.cancelScheduledSave()
+            StorageCleanupTrashTestSupport.removeFileIfExists(original)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let bytes = Data([7, 6, 5, 4])
+        try StorageCleanupTrashTestSupport.write(bytes, to: original)
+        var project = Project(name: "Inspection", location: "")
+        project.acceptanceRecords = [ProjectAcceptanceRecord(title: "Final", photoFileNames: [name])]
+        store.replaceProjects([project])
+        try await store.flushSaveOrThrow()
+        let snapshot = store.makeSnapshot(includePhotoFiles: false)
+        let entries = StorageCleanupScanner.scanPhotoEntries(store: snapshot)
+        #expect(entries.map(\.bytes) == [bytes.count])
+        let metadataBytes = try JSONEncoder().encode(snapshot).count
+        #expect(StorageCleanupScanner.estimateBackupBytes(for: snapshot) == metadataBytes + bytes.count)
+        try await StorageCleanupTrashStore.withAsyncRootURLForTesting(root.appendingPathComponent("trash")) {
+            var mutation = ProjectFileCleanupMutation(store: store)
+            let before = mutation.snapshot
+            let plan = mutation.clearProjectPhotoReferences(projectId: project.id)
+            let batch = try StorageCleanupTrashStore.quarantine(plan: .init(plan),
+                snapshot: before.scopedForRestoration(after: mutation.snapshot), summary: "pending", retentionDays: 7)
+            #expect(!FileManager.default.fileExists(atPath: original.path))
+            _ = try await DataStorePersistenceActor(storeURL: store.storeURL).loadSnapshot()
+            #expect(try Data(contentsOf: original) == bytes)
+            StorageCleanupTrashStore.rollbackUnappliedCleanup(batch)
+            #expect(StorageCleanupTrashStore.loadBatches().isEmpty)
+            #expect(try Data(contentsOf: original) == bytes)
+            _ = try await StorageCleanupExecutionService.cleanupProjectFiles(
+                store: store, projectId: project.id, category: .photos, retentionDays: 7, summary: "photos",
+                videoFileExtensions: [], drawingSourceFileExtensions: []
+            )
+            #expect(store.projects.first?.acceptanceRecords.first?.photoFileNames == [])
+            let persisted = try #require(StorageCleanupTrashStore.loadBatches().first)
+            try await StorageCleanupExecutionService.restoreCleanupTrash(persisted, store: store)
+            #expect(store.projects.first?.acceptanceRecords.first?.photoFileNames == [name])
+            #expect(try Data(contentsOf: original) == bytes)
+            #expect(StorageCleanupTrashStore.loadBatches().isEmpty)
+        }
     }
 }

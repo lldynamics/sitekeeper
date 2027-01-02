@@ -1,12 +1,38 @@
 import SwiftUI
 
 extension DashboardView {
+    func quickAction(_ shortcut: DashboardFocus.Shortcut) -> DashboardQuickActionItem {
+        switch shortcut {
+        case .log:
+            .init(systemImage: "book.pages.fill", color: .appSuccess, destination: logEntryDestination, quickActions: logQuickActions)
+        case .todo:
+            .init(systemImage: "checklist", color: .appWarning, destination: todoEntryDestination, quickActions: todoQuickActions)
+        case .photo:
+            .init(systemImage: "camera.fill", color: .appDoc, destination: photoEntryDestination, quickActions: photoQuickActions)
+        case .book:
+            .init(systemImage: AppSymbol.receiptFilled, color: .appFinance, destination: bookkeepingEntryDestination, quickActions: bookkeepingQuickActions)
+        case .note:
+            .init(systemImage: "note.text.badge.plus", color: .appJournal, destination: quickNoteEntryDestination, quickActions: quickNoteQuickActions)
+        case .scan:
+            .init(systemImage: "doc.viewfinder.fill", color: .appPhoto, destination: scanReceiptEntryDestination, quickActions: scanReceiptQuickActions)
+        case .labor:
+            .init(systemImage: "person.2.fill", color: .appSuccess, destination: .labor(projectID: currentProject?.id), quickActions: [])
+        case .quote:
+            .init(systemImage: "doc.text.fill", color: .appQuotation, destination: .quickQuote(projectID: currentProject?.id), quickActions: [])
+        case .materials, .calculators:
+            .init(systemImage: shortcut == .materials ? "shippingbox.fill" : "bolt.square.fill",
+                  color: .appPrimaryAction, destination: shortcut == .materials ? .materials : .calculators, quickActions: [])
+        case .drawings:
+            .init(systemImage: "folder.badge.gearshape", color: .appDoc, destination: .drawings, quickActions: [])
+        }
+    }
+
     var logQuickActions: [TodayPrimaryQuickAction] {
         var actions: [TodayPrimaryQuickAction] = []
         if let project = currentProject {
             actions.append(
                 TodayPrimaryQuickAction(
-                    title: AppLocalization.string("当前项目写日志"),
+                    id: .currentProject, title: AppLocalization.string("当前项目写日志"),
                     systemImage: "building.2.fill",
                     destination: .dailyLog(initialProjectId: project.id, autoOpenComposer: true)
                 )
@@ -27,7 +53,7 @@ extension DashboardView {
         if let project = currentProject {
             actions.append(
                 TodayPrimaryQuickAction(
-                    title: AppLocalization.string("当前项目加待办"),
+                    id: .currentProject, title: AppLocalization.string("当前项目加待办"),
                     systemImage: "building.2.fill",
                     destination: .siteTodo(initialProjectId: project.id, autoOpenComposer: true)
                 )
@@ -48,7 +74,7 @@ extension DashboardView {
         if let project = currentProject {
             actions.append(
                 TodayPrimaryQuickAction(
-                    title: AppLocalization.string("当前项目拍照片"),
+                    id: .currentProject, title: AppLocalization.string("当前项目拍照片"),
                     systemImage: "camera.fill",
                     destination: .watermarkCamera(initialProjectId: project.id, autoOpenCameraOnAppear: true)
                 )
@@ -66,11 +92,11 @@ extension DashboardView {
 
     var bookkeepingQuickActions: [TodayPrimaryQuickAction] {
         var actions: [TodayPrimaryQuickAction] = []
-        if activeProjects.count == 1, let project = activeProjects.first {
+        if let project = currentProject {
             actions.append(
                 TodayPrimaryQuickAction(
-                    title: AppLocalization.string("当前项目记账"),
-                    systemImage: "receipt.fill",
+                    id: .currentProject, title: AppLocalization.string("当前项目记账"),
+                    systemImage: AppSymbol.receiptFilled,
                     destination: .projectDetail(projectId: project.id, autoOpenFinancialAdd: true)
                 )
             )
@@ -94,40 +120,39 @@ extension DashboardView {
         return actions
     }
 
-    var dashboardSearchSuggestions: [RealtimeSearchSuggestion] {
-        dashboardSearchModel.suggestions(for: dashboardSearchRequest)
+    var quickNoteQuickActions: [TodayPrimaryQuickAction] {
+        [
+            TodayPrimaryQuickAction(
+                title: AppLocalization.string("随手记"),
+                systemImage: "note.text.badge.plus",
+                destination: .quickNote()
+            )
+        ]
     }
 
-    var dashboardSearchRequest: DashboardSearchRequest {
-        let versions = store.persistenceVersions
-        let keys = ["projects", "dailyLogs", "siteTodos", "quickNotes", "projectContacts",
-                    "projectFinancialRecords", "projectDrawings", "projectDocuments", "quoteItems",
-                    "supplierProfiles", "materialPriceEntries", "constructionMethods"]
-        return DashboardSearchRequest(
-            keyword: dashboardSearchText.trimmingCharacters(in: .whitespacesAndNewlines),
-            projectID: dashboardSearchProjectID, category: dashboardSearchCategory,
-            collectionVersions: keys.map { versions[$0, default: 0] },
-            language: dashboardSearchLocale.identifier + AppLanguage.current.resourceLanguageCode,
-            timeZoneIdentifier: projectStore.dayContext.calendar.timeZone.identifier,
-            storeSource: ObjectIdentifier(store), projectSource: ObjectIdentifier(projectStore),
-            financeSource: ObjectIdentifier(financeStore)
+    var scanReceiptQuickActions: [TodayPrimaryQuickAction] {
+        var actions: [TodayPrimaryQuickAction] = []
+        if let project = currentProject {
+            actions.append(
+                TodayPrimaryQuickAction(
+                    id: .currentProject, title: AppLocalization.string("dashboard.quickAction.scanCurrentProject"),
+                    systemImage: "doc.viewfinder.fill",
+                    destination: .projectDetail(
+                        projectId: project.id,
+                        autoOpenDocumentScanSetup: true,
+                        initialMode: .assets
+                    )
+                )
+            )
+        }
+        actions.append(
+            TodayPrimaryQuickAction(
+                title: AppLocalization.string("dashboard.quickAction.missingReceipts"),
+                systemImage: AppSymbol.receipt,
+                destination: .projectList(initialOverviewFilter: .missingReceipt)
+            )
         )
-    }
-
-    var dashboardSearchSnapshot: DashboardSearchSnapshot {
-        DashboardSearchSnapshot(
-            projects: projectStore.projects, contacts: projectStore.projectContacts,
-            suppliers: store.supplierProfiles, materials: store.materialPriceEntries,
-            methods: store.constructionMethods, logs: projectStore.dailyLogs,
-            todos: projectStore.siteTodos, notes: projectStore.quickNotes,
-            quotes: financeStore.quoteItems, financialRecords: projectStore.projectFinancialRecords,
-            drawings: projectStore.projectDrawings, documents: projectStore.projectDocuments
-        )
-    }
-
-    @MainActor
-    func showQuickActionFeedback(title: String) {
-        quickActionToastMessage = String(format: AppLocalization.string("已打开%@"), title)
+        return actions
     }
 
     @MainActor
@@ -139,20 +164,20 @@ extension DashboardView {
     func dismissQuickActionToastAfterDelay() async {
         guard quickActionToastMessage != nil else { return }
         guard await DebouncedTask.wait(for: .milliseconds(900)) else { return }
-        withAnimation(.easeOut(duration: 0.2)) {
+        withAnimation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.2)) {
             quickActionToastMessage = nil
         }
     }
 
     func cleanupSelectedProject() {
         guard !selectedProjectIdRaw.isEmpty else { return }
-        if !activeProjects.contains(where: { $0.id.uuidString == selectedProjectIdRaw }) {
+        if UUID(uuidString: selectedProjectIdRaw).map(activeProjectIDs.contains) != true {
             selectedProjectIdRaw = ""
         }
     }
 
-    func dashboardProjectRow(for project: Project) -> DashboardProjectRow {
-        let signal = dashboardProjectSignal(for: project)
+    func dashboardProjectRow(for project: Project, todayTodo: Int) -> DashboardProjectRow {
+        let signal = dashboardProjectSignal(for: project, todayTodo: todayTodo)
         return DashboardProjectRow(
             project: project,
             subtitle: signal.subtitle,
@@ -162,9 +187,8 @@ extension DashboardView {
         )
     }
 
-    func dashboardProjectSignal(for project: Project) -> DashboardProjectSignal {
+    func dashboardProjectSignal(for project: Project, todayTodo: Int) -> DashboardProjectSignal {
         let overdue = overdueCount(for: project)
-        let todayTodo = todayTodoCount(for: project)
         let missingReceipt = unattachedReceiptCount(for: project)
         let priceSpike = materialPriceSpikeCount(for: project)
         let missingLog = !hasTodayLog(for: project)
@@ -221,24 +245,12 @@ extension DashboardView {
         projectStore.projectActivitySummary(for: project.id).overdueItemCount
     }
 
-    func todayTodoCount(for project: Project) -> Int {
-        projectStore.siteTodos(for: project.id).filter {
-            !$0.isDone && $0.dueDate.calendarDay(in: projectStore.dayContext.calendar.timeZone) == todayDay
-        }.count
-    }
-
     func openTodoCount(for project: Project) -> Int {
-        projectStore.siteTodos(for: project.id).filter { !$0.isDone }.count
+        projectStore.projectActivitySummary(for: project.id).openTodoCount
     }
 
     func unattachedReceiptCount(for project: Project) -> Int {
-        let documents = projectStore.projectDocuments(for: project.id)
-        return projectStore.projectFinancialRecords(for: project.id).filter { record in
-            guard record.requiresAttachment else { return false }
-            let linkedByRecord = !record.linkedDocumentIds.isEmpty
-            let linkedByDocument = documents.contains { $0.linkedFinancialRecordId == record.id }
-            return !(linkedByRecord || linkedByDocument)
-        }.count
+        projectStore.projectActivitySummary(for: project.id).unattachedReceiptCount
     }
 
     func materialPriceSpikeCount(for project: Project) -> Int {
@@ -246,7 +258,7 @@ extension DashboardView {
     }
 
     func hasTodayLog(for project: Project) -> Bool {
-        projectStore.hasTodayLog(for: project.id)
+        projectStore.hasTodayLogCached(for: project.id)
     }
 
     func recentActivityDate(for project: Project) -> Date {

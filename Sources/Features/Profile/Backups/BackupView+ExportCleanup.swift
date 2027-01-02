@@ -1,13 +1,24 @@
 import Foundation
 
 extension BackupView {
+    func recordBackupExport() {
+        let now = Date()
+        UserPreferencesStore.shared.setUnixDate(now, for: UserPreferenceKeys.localBackupLastExportAt)
+        guard let verifiedExportVersion else { return }
+        localBackupLastSuccessAt = now.timeIntervalSince1970
+        store.verifiedBackupVersion = verifiedExportVersion
+    }
+
     func exportBackupZIP() {
+        guard !isBusy else { return }
         cleanupExportArchiveIfNeeded()
         lastExportSucceeded = false
         clearStatus()
         beginExportTask(currentItem: AppLocalization.string("准备导出"))
+        let requestID = exportRequestID
         exportTask = Task {
             do {
+                let version = store.dataVersion
                 let outcome = try await store.withBackupExport {
                     let snapshot = store.makeSnapshot(includePhotoFiles: false)
                     return try await BackupExportCoordinator.exportBackup(
@@ -15,49 +26,70 @@ extension BackupView {
                         suggestedFileName: "\(AppBrand.exportFilePrefix)_完整备份.zip",
                         progress: { progress in
                             Task { @MainActor in
+                                guard requestID == exportRequestID else { return }
                                 exportProgress = progress
                             }
                         },
                         shouldCancel: { Task.isCancelled }
                     )
                 }
-                if try await completeUITestRoundTripExportIfNeeded(outcome) { return }
+                guard requestID == exportRequestID, !Task.isCancelled else {
+                    BackupTemporaryFileCleanup.schedule(outcome.preparedFileURL)
+                    throw CancellationError()
+                }
+                verifiedExportVersion = outcome.verifiedComplete ? version : nil
+                if try await completeUITestRoundTripExportIfNeeded(outcome, requestID: requestID) { return }
                 await MainActor.run {
+                    guard requestID == exportRequestID, !Task.isCancelled else {
+                        BackupTemporaryFileCleanup.schedule(outcome.preparedFileURL)
+                        if requestID == exportRequestID { finalizeExportTask() }
+                        return
+                    }
                     finalizeExportTask()
                     exportFileURL = outcome.preparedFileURL
                     exportSummary = outcome.summary
                     showExporter = true
                 }
             } catch {
-                if Task.isCancelled {
-                    await MainActor.run {
-                        finalizeExportTask(status: AppLocalization.string("已取消导出"), cleanupExportFile: true)
-                    }
-                    return
-                }
-                if let archiveError = error as? BackupArchiveError, case .cancelled = archiveError {
-                    await MainActor.run {
-                        finalizeExportTask(status: AppLocalization.string("已取消导出"), cleanupExportFile: true)
-                    }
-                    return
-                }
-                await MainActor.run {
-                    finalizeExportTask(status: String(format: AppLocalization.string("备份生成失败：%@"), error.localizedDescription))
-                }
+                await finishFailedExport(error, requestID: requestID)
             }
         }
     }
 
-    private func completeUITestRoundTripExportIfNeeded(_ outcome: BackupExportOutcome) async throws -> Bool {
+    private func finishFailedExport(_ error: Error, requestID: UUID) async {
+        guard requestID == exportRequestID else { return }
+        if Task.isCancelled {
+            await MainActor.run {
+                guard requestID == exportRequestID else { return }
+                finalizeExportTask(status: AppLocalization.string("已取消导出"), cleanupExportFile: true)
+            }
+            return
+        }
+        if let archiveError = error as? BackupArchiveError, case .cancelled = archiveError {
+            await MainActor.run {
+                guard requestID == exportRequestID else { return }
+                finalizeExportTask(status: AppLocalization.string("已取消导出"), cleanupExportFile: true)
+            }
+            return
+        }
+        await MainActor.run {
+            guard requestID == exportRequestID else { return }
+            finalizeExportTask(status: String(format: AppLocalization.string("备份生成失败：%@"), error.localizedDescription))
+        }
+    }
+
+    private func completeUITestRoundTripExportIfNeeded(_ outcome: BackupExportOutcome, requestID: UUID) async throws -> Bool {
         guard let slotURL = uiTestRoundTripSlotURL else { return false }
-        defer { ExportFileURLPreparer.cleanup(fileURL: outcome.preparedFileURL) }
+        defer { BackupTemporaryFileCleanup.schedule(outcome.preparedFileURL) }
         try await stageAndValidateUITestBackup(from: outcome.preparedFileURL, at: slotURL)
         await MainActor.run {
+            guard requestID == exportRequestID else { return }
             finalizeExportTask()
-            localBackupLastSuccessAt = Date().timeIntervalSince1970
+            recordBackupExport()
             hasCompletedBackupExportTask = true
             lastExportSucceeded = true
             lastImportSucceeded = false
+            store.publishWidgetData()
             setStatus(AppLocalization.string("UI测试备份已生成并验证"))
         }
         return true
@@ -105,8 +137,7 @@ extension BackupView {
             setStatus(AppLocalization.string("UI测试备份槽位不可用"))
             return
         }
-        startPreviewImport(from: slotURL)
-        cleanupUITestRoundTripSlot()
+        startPreviewImport(from: slotURL, onCopied: cleanupUITestRoundTripSlot)
     }
 
     private func stageAndValidateUITestBackup(from sourceURL: URL, at slotURL: URL) async throws {
@@ -204,30 +235,27 @@ extension BackupView {
 
     func cleanupExportArchiveIfNeeded() {
         guard let exportFileURL else { return }
-        ExportFileURLPreparer.cleanup(fileURL: exportFileURL)
         self.exportFileURL = nil
+        BackupTemporaryFileCleanup.schedule(exportFileURL)
     }
 
     func cleanupPendingImportFileIfNeeded() {
         guard let pendingImportFileURL else { return }
-        do {
-            _ = try FileOps.removeIfExists(
-                at: pendingImportFileURL,
-                context: .init(
-                    event: "backup_view.cleanup_pending_import_file",
-                    category: .fileStorage,
-                    source: "BackupView.cleanupPendingImportFileIfNeeded"
-                )
-            )
-        } catch {
-            StorageIssueLog.recordEvent(
-                "backup_view.cleanup_pending_import_file_failed",
-                category: .fileStorage,
-                details: ["file": pendingImportFileURL.lastPathComponent],
-                error: error
-            )
-        }
         self.pendingImportFileURL = nil
         self.pendingImportPreview = nil
+        pendingImportByteCount = 1
+        previewVersion = nil
+        BackupTemporaryFileCleanup.schedule(pendingImportFileURL)
+    }
+}
+
+/// Only receives unique temporary URLs created by the ZIP writer or sandbox copy.
+/// Release ownership on the main actor first. Disposal must survive view cancellation.
+enum BackupTemporaryFileCleanup {
+    @discardableResult
+    static func schedule(_ fileURL: URL) -> Task<Void, Never> {
+        Task.detached(priority: .utility) {
+            ExportFileURLPreparer.cleanup(fileURL: fileURL)
+        }
     }
 }

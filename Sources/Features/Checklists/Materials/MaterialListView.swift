@@ -55,6 +55,17 @@ struct MaterialListView: View {
         return SearchMatcher.filter(scopedItems, keyword: searchText)
     }
 
+    private func openNewMaterial() {
+        if [newName, newQty, newUnit, newUnitPrice, newSpecification, newBrand, newSupplier].allSatisfy({ $0.isEmpty }),
+           newPurchaseStatus == .notPurchased, newArrivalDate.isEmpty {
+            newProjectId = projectFilter ?? store.currentEntryProjectID
+        }
+        showAdd = true
+    }
+}
+
+extension MaterialListView {
+    @ViewBuilder
     var body: some View {
         let matching = filtered
         let page = RecordPage(matching, index: pageIndex)
@@ -84,7 +95,7 @@ struct MaterialListView: View {
                         description: Text(AppLocalization.string("添加材料后可按工程筛选和汇总成本。"))
                     )
                     Button {
-                        showAdd = true
+                        openNewMaterial()
                     } label: {
                         Label(AppLocalization.string("添加材料"), systemImage: "plus.circle.fill")
                     }
@@ -146,7 +157,7 @@ struct MaterialListView: View {
                     }
                     .buttonStyle(.appIcon())
                     .accessibilityLabel(AppLocalization.string("更多操作"))
-                    Button { showAdd = true } label: { Image(systemName: "plus").visibleIconStyle() }
+                    Button { openNewMaterial() } label: { Image(systemName: "plus").visibleIconStyle() }
                         .accessibilityLabel(AppLocalization.string("添加材料"))
                 }
             }
@@ -247,7 +258,7 @@ struct MaterialListView: View {
         }
         .sheet(item: $editingItem) { item in
             MaterialEditSheet(item: item, useMetric: useMetric) { updated in
-                if store.updateMaterialItem(updated) {
+                if store.canEditBusinessData, store.updateMaterialItem(updated) {
                     store.scheduleSave()
                 }
             } onDelete: { id in

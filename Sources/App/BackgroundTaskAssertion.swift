@@ -14,24 +14,36 @@ struct BackgroundTaskAssertion {
 
     func run(named name: String, _ work: () async -> Void) async {
         let token = Token(end: end)
-        token.identifier = begin(name) { token.finish() }
+        token.start(begin(name) { token.finish() })
+        defer { token.finish() }
         await work()
-        token.finish()
     }
 
     @MainActor
     private final class Token {
-        var identifier = UIBackgroundTaskIdentifier.invalid
+        private var identifier = UIBackgroundTaskIdentifier.invalid
+        private var finished = false
         private let end: @MainActor (UIBackgroundTaskIdentifier) -> Void
 
         init(end: @escaping @MainActor (UIBackgroundTaskIdentifier) -> Void) {
             self.end = end
         }
 
+        func start(_ value: UIBackgroundTaskIdentifier) {
+            guard value != .invalid else { return }
+            if finished {
+                end(value)
+            } else {
+                identifier = value
+            }
+        }
+
         func finish() {
-            guard identifier != .invalid else { return }
-            end(identifier)
+            guard !finished else { return }
+            finished = true
+            let value = identifier
             identifier = .invalid
+            if value != .invalid { end(value) }
         }
     }
 }

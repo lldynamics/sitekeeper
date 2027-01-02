@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MaterialSheetMoreMenu: View {
     let isExporting: Bool
+    let imagePages: Int
     let onExportPDF: () -> Void
     let onExportCSV: () -> Void
     let onExportImage: () -> Void
@@ -18,7 +19,8 @@ struct MaterialSheetMoreMenu: View {
                     Label(AppLocalization.string("导出 CSV"), systemImage: "tablecells.fill")
                 }
                 Button(action: onExportImage) {
-                    Label(AppLocalization.string("导出图片"), systemImage: "photo")
+                    Label(imagePages > 1 ? String(format: AppLocalization.string("sheet.pages"), Int64(imagePages))
+                          : AppLocalization.string("导出图片"), systemImage: "photo")
                 }
             }
 
@@ -76,6 +78,11 @@ struct MaterialSheetExportColumnToggleSection: View {
 
     var body: some View {
         Section(AppLocalization.string("导出列设置")) {
+            Menu(AppLocalization.string("sheet.preset")) {
+                Button(AppLocalization.string("sheet.internal")) { exportOptions = .internalCosts }
+                Button(AppLocalization.string("sheet.customer")) { exportOptions = .customer }
+                Button(AppLocalization.string("sheet.purchase")) { exportOptions = .purchase }
+            }
             Toggle(AppLocalization.string("估价"), isOn: $exportOptions.showPrice)
             Toggle(AppLocalization.string("人工费"), isOn: $exportOptions.showLabor)
             Toggle(AppLocalization.string("使用部位"), isOn: $exportOptions.showLocation)

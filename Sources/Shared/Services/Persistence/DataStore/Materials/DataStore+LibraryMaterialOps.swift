@@ -28,8 +28,12 @@ extension DataStore {
             specification: entry.specification,
             unit: entry.unit
         )
+        let supplier = MaterialIdentity.normalizedComponent(entry.supplier)
+        let brand = MaterialIdentity.normalizedComponent(entry.brand)
         if let duplicateIndex = entries.firstIndex(where: {
             MaterialIdentity.key(name: $0.name, specification: $0.specification, unit: $0.unit) == entryKey
+                && MaterialIdentity.normalizedComponent($0.supplier) == supplier
+                && MaterialIdentity.normalizedComponent($0.brand) == brand
         }) {
             var merged = entry
             merged.id = entries[duplicateIndex].id
@@ -44,12 +48,21 @@ extension DataStore {
 
     func restoreMaterialPriceEntries(from deletion: DataStoreRemovalResult<MaterialPriceEntry>) {
         replaceMaterialPriceEntries(deletion.restoredItems(current: materialPriceEntries, id: \.id))
+        guard !deletion.materialLinks.isEmpty else { return }
+        var drawings = projectDrawings
+        for index in drawings.indices {
+            guard let removed = deletion.materialLinks[drawings[index].id], var workspace = drawings[index].cadWorkspace else { continue }
+            workspace.materialLinks = (workspace.materialLinks ?? [:]).merging(removed) { current, _ in current }
+            drawings[index].cadWorkspace = workspace
+        }
+        replaceProjectDrawings(drawings)
     }
 
-    func insertMaterialSheetDraftAtTop(_ draft: MaterialSheetDraft) {
+    @discardableResult
+    func insertMaterialSheetDraftAtTop(_ draft: MaterialSheetDraft) -> Bool {
         var drafts = materialSheetDrafts
         drafts.insert(draft, at: 0)
-        replaceMaterialSheetDrafts(drafts)
+        return applyMaterialSheetEdit(drafts)
     }
 
     func mergeMaterialSheetDraftsByID(_ drafts: [MaterialSheetDraft]) {
@@ -100,7 +113,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<UserMaterial> {
-        removeLibraryElements(
+        removeElements(
             from: userMaterials,
             ids: ids,
             id: \.id,
@@ -118,7 +131,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<MaterialPriceEntry> {
-        removeLibraryElements(
+        var deletion = removeElements(
             from: materialPriceEntries,
             ids: ids,
             id: \.id,
@@ -127,5 +140,17 @@ extension DataStore {
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
         )
+        let deleted = deletion.removedIDs(\.id)
+        guard !deleted.isEmpty else { return deletion }
+        var drawings = projectDrawings
+        for index in drawings.indices {
+            guard let links = drawings[index].cadWorkspace?.materialLinks else { continue }
+            let removed = links.filter { deleted.contains($0.value) }
+            guard !removed.isEmpty else { continue }
+            deletion.materialLinks[drawings[index].id] = removed
+            drawings[index].cadWorkspace?.materialLinks = links.filter { !deleted.contains($0.value) }
+        }
+        if !deletion.materialLinks.isEmpty { replaceProjectDrawings(drawings) }
+        return deletion
     }
 }

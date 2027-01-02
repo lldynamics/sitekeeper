@@ -1,10 +1,31 @@
+import Combine
 import Foundation
 import Observation
 import Testing
+import UIKit
 @testable import sitekeeper
 
 @MainActor
 struct ProjectDayRolloverTests {
+    @Test func backgroundClockChangesReachTheUIOnTheMainThread() async {
+        let center = NotificationCenter()
+        let names = [UIApplication.significantTimeChangeNotification, .NSSystemTimeZoneDidChange, .NSCalendarDayChanged]
+        await confirmation(expectedCount: names.count) { delivered in
+            let subscription = SitekeeperApp.dayChanges(in: center).sink { @Sendable _ in
+                #expect(Thread.isMainThread)
+                delivered()
+            }
+            defer { subscription.cancel() }
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    for name in names { center.post(name: name, object: nil) }
+                    // Drain the deliveries queued by the synchronous posts.
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+            }
+        }
+    }
+
     @Test func midnightRefreshUpdatesOverdueAndTodayLogsWithoutEditingRecords() throws {
         let clock = DayTestClock("2026-10-22T15:59:59Z", zone: "Asia/Shanghai")
         let store = clock.makeStore()

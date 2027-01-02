@@ -44,11 +44,7 @@ struct ProjectEditSheet: View {
                         .keyboardType(.decimalPad)
                         .focused($focusedField, equals: .contractAmount)
                     NumericInputValidationHint(
-                        validation: InputValidator.validate(
-                            draft.contractAmount,
-                            kind: .amount,
-                            requirement: .optionalNonNegative
-                        ),
+                        validation: NumericInputSupport.validateCurrency(draft.contractAmount, requirement: .optionalNonNegative),
                         alignment: .leading
                     )
                     Picker(AppLocalization.string("收款状态"), selection: $draft.paymentStatus) {
@@ -68,15 +64,12 @@ struct ProjectEditSheet: View {
                     Button(AppLocalization.string("保存")) {
                         focusedField = nil
                         draft.focusedField = nil
-                        guard !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                        guard draft.canSave else { return }
                         guard let current = store.projects.first(where: { $0.id == draft.original.id }) else { return }
                         onSave(draft.updatedProject(basedOn: current))
                         dismiss()
                     }
-                    .disabled(
-                        draft.requiredDocumentCategories.isEmpty ||
-                        !InputValidator.validate(draft.contractAmount, kind: .amount, requirement: .optionalNonNegative).isValid
-                    )
+                    .disabled(!draft.canSave)
                 }
             }
             .appKeyboardToolbar {

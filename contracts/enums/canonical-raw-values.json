@@ -1,0 +1,541 @@
+{
+  "schemaVersion": 3,
+  "description": "Canonical persisted enum raw values from Sources/Shared/Models/**, CAD workspaces and BackupSnapshot.swift. Android and iOS must persist and export these exact raw values; UI localization must map display strings separately.",
+  "enums": {
+    "MaterialCategory": {
+      "swiftType": "MaterialCategory",
+      "sourceFile": "Sources/Shared/Models/CommonMaterial.swift",
+      "decodeBehavior": "rawValueOrCatalogKey",
+      "encodeBehavior": "catalogKey",
+      "decodeDefault": null,
+      "notes": "CommonMaterialCatalog.json stores catalogKey on disk; MaterialCategory.init(from:) accepts either rawValue (Chinese) or catalogKey (ASCII), while MaterialCategory.encode(to:) writes catalogKey. Persisted MaterialPriceEntry.category and UserMaterial.category are free-form String fields.",
+      "cases": {
+        "wire": "电线",
+        "cable": "电缆",
+        "conduit": "线管",
+        "tray": "桥架",
+        "socket": "开关插座",
+        "panel": "配电箱",
+        "breaker": "断路器",
+        "lighting": "灯具",
+        "waterPipe": "水管/给排水",
+        "fireProtection": "消防材料",
+        "lowCurrent": "弱电/智能化",
+        "accessory": "辅材/五金",
+        "hvac": "暖通材料",
+        "civil": "土建材料",
+        "waterproof": "防水材料",
+        "tools": "工具/仪器",
+        "other": "其他"
+      },
+      "catalogKeys": {
+        "wire": "wire",
+        "cable": "cable",
+        "conduit": "conduit",
+        "tray": "tray",
+        "socket": "socket",
+        "panel": "panel",
+        "breaker": "breaker",
+        "lighting": "lighting",
+        "waterPipe": "waterPipe",
+        "fireProtection": "fireProtection",
+        "lowCurrent": "lowCurrent",
+        "accessory": "accessory",
+        "hvac": "hvac",
+        "civil": "civil",
+        "waterproof": "waterproof",
+        "tools": "tools",
+        "other": "other"
+      }
+    },
+    "ProjectStatus": {
+      "swiftType": "ProjectStatus",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectModels.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "进行中",
+      "cases": {
+        "active": "进行中",
+        "paused": "暂停",
+        "completed": "已完成",
+        "settled": "已结算",
+        "archived": "已归档"
+      }
+    },
+    "PaymentStatus": {
+      "swiftType": "PaymentStatus",
+      "sourceFile": "Sources/Shared/Models/Finances/FinanceModels+Taxonomy.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "未收款",
+      "cases": {
+        "unpaid": "未收款",
+        "partial": "部分收款",
+        "paid": "已收款"
+      }
+    },
+    "TodoPriority": {
+      "swiftType": "TodoPriority",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "中",
+      "cases": {
+        "high": "高",
+        "medium": "中",
+        "low": "低"
+      }
+    },
+    "TodoIssueType": {
+      "swiftType": "TodoIssueType",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "其他",
+      "cases": {
+        "safety": "安全",
+        "quality": "质量",
+        "material": "材料",
+        "schedule": "进度",
+        "general": "其他"
+      }
+    },
+    "PhotoTag": {
+      "swiftType": "PhotoTag",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "现场",
+      "cases": {
+        "general": "现场",
+        "rectificationBefore": "整改前",
+        "rectificationAfter": "整改后",
+        "hiddenWork": "隐蔽工程",
+        "materialArrival": "材料进场",
+        "completionAcceptance": "完工验收"
+      }
+    },
+    "MaterialPurchaseStatus": {
+      "swiftType": "MaterialPurchaseStatus",
+      "sourceFile": "Sources/Shared/Models/Finances/FinanceModels+Taxonomy.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "未采购",
+      "cases": {
+        "notPurchased": "未采购",
+        "purchased": "已采购",
+        "arrived": "已进场",
+        "used": "已使用"
+      }
+    },
+    "QuoteStatus": {
+      "swiftType": "QuoteStatus",
+      "sourceFile": "Sources/Shared/Models/Finances/FinanceModels+Taxonomy.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "草稿",
+      "cases": {
+        "draft": "草稿",
+        "sent": "已发送",
+        "confirmed": "已确认"
+      }
+    },
+    "LaborWorkloadUnit": {
+      "swiftType": "LaborWorkloadUnit",
+      "sourceFile": "Sources/Shared/Models/Finances/FinanceModels.swift",
+      "decodeBehavior": "exactWhenPresentElseLegacyUnspecified",
+      "decodeDefault": "legacyUnspecified",
+      "memberwiseInitDefault": "hour",
+      "notes": "Missing workloadUnit key in legacy/v2 JSON decodes as legacyUnspecified; non-empty unrecognized string fails strict decode unless handled carefully.",
+      "cases": {
+        "legacyUnspecified": "legacyUnspecified",
+        "hour": "hour",
+        "workday": "workday"
+      }
+    },
+    "ProjectFinancialDirection": {
+      "swiftType": "ProjectFinancialDirection",
+      "sourceFile": "Sources/Shared/Models/Finances/FinanceModels+Taxonomy.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "支出",
+      "cases": {
+        "income": "收入",
+        "expense": "支出"
+      },
+      "allowedCategories": {
+        "收入": ["收款", "收据", "请款", "退款", "其他"],
+        "支出": ["材料", "人工", "报销", "发票", "收据", "退款", "其他"]
+      }
+    },
+    "ProjectFinancialCategory": {
+      "swiftType": "ProjectFinancialCategory",
+      "sourceFile": "Sources/Shared/Models/Finances/FinanceModels+Taxonomy.swift",
+      "decodeBehavior": "fallbackNormalizedByDirection",
+      "decodeDefaultByDirection": {
+        "收入": "收款",
+        "支出": "材料"
+      },
+      "cases": {
+        "collection": "收款",
+        "refund": "退款",
+        "reimbursement": "报销",
+        "material": "材料",
+        "labor": "人工",
+        "invoice": "发票",
+        "receipt": "收据",
+        "paymentRequest": "请款",
+        "other": "其他"
+      },
+      "requiresAttachment": ["材料", "人工", "报销", "发票", "收据"]
+    },
+    "ProjectFinancialStatus": {
+      "swiftType": "ProjectFinancialStatus",
+      "sourceFile": "Sources/Shared/Models/Finances/FinanceModels+Taxonomy.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "正式",
+      "cases": {
+        "active": "正式",
+        "draft": "草稿",
+        "archived": "已归档"
+      }
+    },
+    "ProjectFinancialReminderStatus": {
+      "swiftType": "ProjectFinancialReminderStatus",
+      "sourceFile": "Sources/Shared/Models/Finances/FinanceModels+Taxonomy.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "不提醒",
+      "cases": {
+        "none": "不提醒",
+        "pending": "待提醒",
+        "reminded": "已提醒",
+        "done": "已处理"
+      }
+    },
+    "ProjectContactRole": {
+      "swiftType": "ProjectContactRole",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainContactTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "业主",
+      "cases": {
+        "owner": "业主",
+        "customer": "客户",
+        "supervisor": "监理",
+        "supplier": "供应商",
+        "team": "班组",
+        "other": "其他"
+      }
+    },
+    "DrawingIssueStatus": {
+      "swiftType": "DrawingIssueStatus",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainDrawingTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "无问题",
+      "cases": {
+        "none": "无问题",
+        "open": "待整改",
+        "inProgress": "整改中",
+        "closed": "已关闭"
+      }
+    },
+    "ProjectDrawingFileAvailabilityStatus": {
+      "swiftType": "ProjectDrawingFileAvailabilityStatus",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainDrawingTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "unknown",
+      "cases": {
+        "unknown": "unknown",
+        "available": "available",
+        "missing": "missing"
+      }
+    },
+    "ProjectDocumentCategory": {
+      "swiftType": "ProjectDocumentCategory",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDocumentArchiveTypes.swift",
+      "decodeBehavior": "fallbackOnProjectDocument",
+      "decodeDefault": "施工资料",
+      "memberwiseInitDefault": "施工记录",
+      "notes": "ProjectDocument.init(from:) uses decodeStringEnum defaulting to 施工资料; Project.requiredDocumentCategories normalizes to defaultConstructionArchiveRequirements (non-empty subset in canonical order).",
+      "cases": {
+        "paymentRequest": "请款资料",
+        "construction": "施工资料",
+        "constructionTechnical": "施工技术",
+        "constructionMaterial": "施工物资",
+        "constructionSurvey": "施工测量",
+        "constructionRecord": "施工记录",
+        "constructionTest": "施工试验",
+        "constructionManagement": "施工管理",
+        "processAcceptance": "过程验收",
+        "completionAcceptance": "竣工验收",
+        "invoice": "发票",
+        "receipt": "收据",
+        "contract": "合同",
+        "acceptance": "验收资料",
+        "other": "其他资料"
+      },
+      "defaultConstructionArchiveRequirements": [
+        "施工技术",
+        "施工物资",
+        "施工测量",
+        "施工记录",
+        "施工试验",
+        "施工管理",
+        "过程验收",
+        "竣工验收"
+      ],
+      "templateTokenAliases": {
+        "construction_technical": "施工技术",
+        "construction_material": "施工物资",
+        "construction_survey": "施工测量",
+        "construction_record": "施工记录",
+        "construction_test": "施工试验",
+        "construction_management": "施工管理",
+        "process_acceptance": "过程验收",
+        "completion_acceptance": "竣工验收"
+      }
+    },
+    "ProjectDocumentSubmissionStatus": {
+      "swiftType": "ProjectDocumentSubmissionStatus",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "未报验",
+      "cases": {
+        "notSubmitted": "未报验",
+        "pending": "待报验",
+        "submitted": "已报验",
+        "returned": "退回修改",
+        "confirmed": "已确认",
+        "archived": "已归档"
+      }
+    },
+    "ProjectDocumentVersionState": {
+      "swiftType": "ProjectDocumentVersionState",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "当前版",
+      "cases": {
+        "current": "当前版",
+        "superseded": "已替换",
+        "voided": "已作废"
+      }
+    },
+    "WarehouseMovementType": {
+      "swiftType": "WarehouseMovementType",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainWarehouseTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "入库",
+      "cases": {
+        "inbound": "入库",
+        "outbound": "出库"
+      }
+    },
+    "TemplateCategory": {
+      "swiftType": "TemplateCategory",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDomainTypes.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "报价模板",
+      "cases": {
+        "quotation": "报价模板",
+        "dailyLog": "日志模板",
+        "material": "材料模板",
+        "projectDocumentChecklist": "资料清单模板"
+      }
+    },
+    "QuickNoteAttachmentKind": {
+      "swiftType": "QuickNoteAttachmentKind",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectKnowledgeModels.swift",
+      "decodeBehavior": "rawStringWithFallback",
+      "decodeDefault": "photo",
+      "notes": "QuickNoteAttachment.kind is stored as String in JSON; QuickNoteAttachment.attachmentKind maps unknown strings to .photo.",
+      "cases": {
+        "photo": "photo",
+        "video": "video",
+        "audio": "audio",
+        "drawing": "drawing",
+        "file": "file"
+      }
+    },
+    "ProjectChangeOrderKind": {
+      "swiftType": "ProjectChangeOrder.Kind",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectChangeOrder.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "addition",
+      "cases": {
+        "addition": "addition",
+        "deduction": "deduction"
+      }
+    },
+    "ProjectChangeOrderConfirmationState": {
+      "swiftType": "ProjectChangeOrder.ConfirmationState",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectChangeOrder.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "draft",
+      "cases": {
+        "draft": "draft",
+        "pendingConfirmation": "pendingConfirmation",
+        "confirmed": "confirmed",
+        "declined": "declined"
+      }
+    },
+    "SiteTodoReviewStatus": {
+      "swiftType": "SiteTodoReview.Status",
+      "sourceFile": "Sources/Shared/Models/Projects/SiteTodoReview.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "rectifying",
+      "cases": {
+        "rectifying": "rectifying",
+        "awaitingReview": "awaitingReview",
+        "closed": "closed"
+      }
+    },
+    "SiteTodoReviewOutcome": {
+      "swiftType": "SiteTodoReview.Record.Outcome",
+      "sourceFile": "Sources/Shared/Models/Projects/SiteTodoReview.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "returned",
+      "cases": {
+        "passed": "passed",
+        "returned": "returned"
+      }
+    },
+    "ConstructionMethodPublishStatus": {
+      "swiftType": "ConstructionMethod.PublishStatus",
+      "sourceFile": "Sources/Shared/Models/Projects/ConstructionMethodModels.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "草稿",
+      "cases": {
+        "draft": "草稿",
+        "published": "已发布",
+        "deprecated": "已废止"
+      }
+    },
+    "ConstructionMethodTutorialTextSize": {
+      "swiftType": "ConstructionMethod.TutorialTextSize",
+      "sourceFile": "Sources/Shared/Models/Projects/ConstructionMethodModels.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "normal",
+      "notes": "Legacy compatibility only; ConstructionMethod.encode(to:) omits tutorialTextSize for new writes.",
+      "cases": {
+        "small": "small",
+        "normal": "normal",
+        "large": "large",
+        "extraLarge": "extraLarge"
+      }
+    },
+    "CloudBackupScope": {
+      "swiftType": "CloudBackupScope",
+      "sourceFile": "Sources/Shared/Services/Backups/BackupSnapshot.swift",
+      "decodeBehavior": "optionalExact",
+      "decodeDefault": null,
+      "notes": "Used in BackupArchiveManifest.cloudBackupScope (manifest.json). Omitted or null for local manual backups.",
+      "cases": {
+        "complete": "complete",
+        "partial": "partial"
+      }
+    },
+    "ProjectDocumentRecommendationStage": {
+      "swiftType": "ProjectDocumentRecommendationStage",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDocumentArchiveTypes.swift",
+      "decodeBehavior": "exact",
+      "decodeDefault": null,
+      "notes": "Domain helper enum (Codable); not persisted as a BackupSnapshot field.",
+      "cases": {
+        "preConstruction": "preConstruction",
+        "construction": "construction",
+        "acceptance": "acceptance"
+      }
+    },
+    "ProjectDocumentChecklistTemplatePreset": {
+      "swiftType": "ProjectDocumentChecklistTemplatePreset",
+      "sourceFile": "Sources/Shared/Models/Projects/ProjectDocumentArchiveTypes.swift",
+      "decodeBehavior": "exact",
+      "decodeDefault": null,
+      "notes": "Built-in document checklist preset enum (Codable); not persisted directly in BackupSnapshot.",
+      "cases": {
+        "civil": "土建",
+        "decoration": "装饰",
+        "mechanicalElectrical": "机电",
+        "fireProtection": "消防"
+      }
+    },
+    "PDFBlueprintMeasurementKind": {
+      "swiftType": "PDFBlueprintMeasurement.Kind",
+      "sourceFile": "Sources/Shared/Models/Projects/PDFBlueprintWorkspace.swift",
+      "decodeBehavior": "fallback",
+      "decodeDefault": "distance",
+      "notes": "Persisted inside ProjectDrawing.pdfWorkspace.measurements; unknown raw values fall back to distance.",
+      "cases": {
+        "distance": "distance",
+        "area": "area"
+      }
+    },
+    "CADMarkupTool": {
+      "swiftType": "CADMarkupTool",
+      "sourceFile": "Sources/Shared/Views/CAD/AppCADMarkupModels.swift",
+      "decodeBehavior": "exact",
+      "decodeDefault": null,
+      "notes": "ProjectDrawing.cadWorkspace markups and reviewMarkups.",
+      "cases": {
+        "freehand": "freehand",
+        "arrow": "arrow",
+        "rectangle": "rectangle",
+        "cloud": "cloud",
+        "text": "text"
+      }
+    },
+    "CADMarkupColor": {
+      "swiftType": "CADMarkupColor",
+      "sourceFile": "Sources/Shared/Views/CAD/AppCADMarkupModels.swift",
+      "decodeBehavior": "exact",
+      "decodeDefault": null,
+      "notes": "ProjectDrawing.cadWorkspace markups and reviewMarkups.",
+      "cases": {
+        "red": "red",
+        "orange": "orange",
+        "yellow": "yellow",
+        "green": "green",
+        "blue": "blue"
+      }
+    },
+    "CADMeasurementMode": {
+      "swiftType": "CADMeasurementMode",
+      "sourceFile": "Sources/Shared/Views/CAD/AppCADMeasurement.swift",
+      "decodeBehavior": "exact",
+      "decodeDefault": null,
+      "notes": "CADSurvey.mode stores the raw string. Survey creation excludes angle. Unknown strings are retained but cannot be displayed as measurements.",
+      "cases": {
+        "distance": "distance",
+        "polyline": "polyline",
+        "area": "area",
+        "angle": "angle"
+      }
+    },
+    "CADMeasurementUnit": {
+      "swiftType": "CADMeasurementUnit",
+      "sourceFile": "Sources/Shared/Views/CAD/AppCADMeasurement.swift",
+      "decodeBehavior": "exact",
+      "decodeDefault": null,
+      "notes": "Local viewport measurementUnitRaw. Survey units in backups use the separate numeric DXF INSUNITS code.",
+      "cases": {
+        "millimeters": "millimeters",
+        "centimeters": "centimeters",
+        "meters": "meters",
+        "inches": "inches",
+        "feet": "feet"
+      }
+    }
+  },
+  "cacheEnums": {
+    "CADEntityKind": {
+      "swiftType": "CADEntityKind",
+      "sourceFile": "Sources/Shared/Views/CAD/AppCADSemanticModels.swift",
+      "notes": "Local CAD cache only. Unknown byte values fall back to unknown.",
+      "decodeDefault": 0,
+      "cases": {
+        "unknown": 0,
+        "line": 1,
+        "polyline": 2,
+        "circle": 3,
+        "arc": 4,
+        "ellipse": 5,
+        "spline": 6,
+        "hatch": 7,
+        "blockInsert": 8,
+        "dimension": 9,
+        "other": 10
+      }
+    }
+  }
+}

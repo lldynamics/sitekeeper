@@ -4,9 +4,11 @@ import Foundation
 extension ConstructionMethodPackImportSheet {
     func load(allowOfflineFallback: Bool) async {
         isLoading = true
+        defer { isLoading = false }
         errorMessage = nil
         do {
             let result = try await ConstructionMethodPackImportService.fetch()
+            try Task.checkCancellation()
             payload = result.payload
             payloadSource = .website
             loadedEndpoint = result.endpoint
@@ -14,7 +16,10 @@ extension ConstructionMethodPackImportSheet {
             if let saved = ConstructionMethodPackOfflineCacheStore.save(endpoint: result.endpoint, payload: result.payload, rawBytes: result.rawBytes) {
                 cachedSnapshot = saved
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             let failedMessage = String(format: AppLocalization.string("无法连接到工程知识网站：%@"), error.localizedDescription)
             let failedStatus = ConstructionMethodPackImportStatus(
                 outcome: .failed,
@@ -41,7 +46,6 @@ extension ConstructionMethodPackImportSheet {
                 errorMessage = failedMessage
             }
         }
-        isLoading = false
     }
 
     func applyOfflineCache(manual: Bool) {
@@ -89,10 +93,7 @@ extension ConstructionMethodPackImportSheet {
     }
 
     func existingMethod(for pack: RemoteConstructionMethodPack) -> ConstructionMethod? {
-        existingMethods.first { method in
-            method.sourceID == pack.id
-                || (method.sourceID.isEmpty && method.title == pack.title && method.trade == pack.trade)
-        }
+        pack.existingMethod(in: existingMethods)
     }
 
     func importStateText(_ preview: ImportDiffPreview) -> String {
@@ -118,7 +119,13 @@ extension ConstructionMethodPackImportSheet {
     }
 
     func importSelected() {
-        guard let payload else { return }
+        guard store.canEditBusinessData, let payload else { return }
+        do {
+            try ConstructionMethodPackLimits.validate(payload)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
         let selectedPacks = payload.packs.filter { selectedPackIDs.contains($0.id) }
         let selectedPreviews = selectedPacks.map(importDiff(for:))
         let newCount = selectedPreviews.filter { $0.kind == .new }.count

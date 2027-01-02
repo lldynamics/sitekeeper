@@ -4,7 +4,7 @@ import Testing
 
 @MainActor
 @Suite(
-    .serialized,
+    .serialized, SharedSandbox(),
     .enabled(
         if: ProcessInfo.processInfo.environment["UITEST_VALIDATION_ISOLATED"] == "1"
             && Bundle.main.bundleIdentifier?.contains(".validation.followup.") == true,
@@ -12,6 +12,30 @@ import Testing
     )
 )
 struct BackupWorkflowIntegrationTests {
+    @Test func staleApprovalPreservesNewLocalEditAndFiles() async throws {
+        let fixture = try await BackupWorkflowIntegrationFixture.make()
+        defer { fixture.cleanup() }
+        let archive = try fixture.makeArchive()
+        let approved = fixture.store.dataVersion
+        let project = Project(name: "预览后新增", location: "")
+        fixture.store.replaceProjects(fixture.store.projects + [project])
+        do {
+            _ = try await BackupImportWorkflow.run(
+                sourceURL: archive, preparedMetadata: nil,
+                operations: LiveBackupImportWorkflowOperations(store: fixture.store, approvedVersion: approved, selectedImportMode: { .overwrite }),
+                onEvent: { _ in }
+            )
+            Issue.record("Stale preview was committed")
+        } catch let failure as BackupImportWorkflowFailure {
+            #expect(failure.underlyingError is BackupArchiveError)
+        }
+        #expect(fixture.store.projects.contains { $0.id == project.id })
+        #expect(fixture.store.hasUnpersistedMutations || fixture.store.lastPersistedMutationRevision > 0)
+        #expect(!fixture.store.isApplyingBackup)
+        fixture.expectLocalFilesUnchanged()
+        try fixture.expectNoPendingTransaction()
+    }
+
     @Test func oldArchiveWithIdenticalCaseAliasesRestoresOneSharedAttachment() async throws {
         let fixture = try await BackupWorkflowIntegrationFixture.make()
         defer { fixture.cleanup() }

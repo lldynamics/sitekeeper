@@ -3,20 +3,19 @@ import SwiftUI
 struct StorageCleanupCenterView: View {
     @Environment(DataStore.self) var store
     @AppStorage(UserPreferenceKeys.localBackupLastSuccessAt) var localBackupLastSuccessAt = 0.0
-    @AppStorage(UserPreferenceKeys.cloudBackupLastSuccessAt) var cloudBackupLastSuccessAt = 0.0
+    @AppStorage(UserPreferenceKeys.cloudCompleteBackupAt) var cloudBackupLastSuccessAt = 0.0
     @AppStorage(UserPreferenceKeys.backupHealthReminderDays) var backupHealthReminderDays = 7
     @AppStorage(UserPreferenceKeys.storageCleanupLargeFileThresholdMB) var largeFileThresholdMB = StorageCleanupLargeFileThresholdOption.defaultMegabytes
     @AppStorage(UserPreferenceKeys.storageCleanupTrashRetentionDays) var cleanupTrashRetentionDays = StorageCleanupTrashRetentionOption.defaultDays
     @State var cloudBackups: [CloudBackupFile] = []
     @State var cloudBackupError: String?
-    @State var isRefreshingCloudBackups = false
-    @State var projectBackupEstimateByID: [UUID: Int] = [:]
-    @State var isRefreshingProjectBackupEstimates = false
-    @State var hasCompletedInitialStorageLoad = false
+    @State var hasLoadedCloudBackups = false
     @State var pendingCleanupProject: ProjectStorageUsage?
     @State private var pendingCleanupCategory: ProjectStorageCleanupCategory = .all
     @State private var showCleanupProjectAlert = false
     @State var cleanupStatusMessage = ""
+    @State var isChangingFiles = false
+    @State var trashRefreshID = UUID()
     @State var cleanupTrashBatches: [StorageCleanupTrashBatch] = []
     @State var quarantinedFiles: [FileQuarantineEntry] = []
     @State var scanResult: StorageCleanupScanResult = .empty
@@ -88,6 +87,8 @@ struct StorageCleanupCenterView: View {
                 showCleanupProjectAlert = true
             }
         }
+        .disabled(isChangingFiles)
+        .overlay { if isChangingFiles { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Color.clear.frame(height: bottomContentInset)
         }
@@ -97,16 +98,13 @@ struct StorageCleanupCenterView: View {
             normalizeCleanupTrashRetentionPreference()
             refreshCleanupTrash()
         }
-        .task {
-            await refreshInitialStorageData()
-        }
-        .task(id: store.dataVersion) {
-            guard hasCompletedInitialStorageLoad else { return }
-            await refreshProjectBackupEstimates()
+        .task { await refreshCloudBackups() }
+        .task(id: scanRevision) {
+            guard hasLoadedCloudBackups, !isChangingFiles else { return }
+            await refreshScanResult()
         }
         .onChange(of: largeFileThresholdMB) { _, _ in
             normalizeLargeFileThresholdPreference()
-            refreshScanResult()
         }
         .alert(
             StorageCleanupSectionCopy.cleanupProjectFilesAlertTitle,

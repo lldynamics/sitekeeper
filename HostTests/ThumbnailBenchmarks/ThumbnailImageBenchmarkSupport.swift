@@ -126,7 +126,9 @@ final class ThumbnailBenchmarkSession: @unchecked Sendable {
     }
 
     func invalidate(_ url: URL) {
-        cache.invalidate { $0.resource == url.standardizedFileURL.path }
+        // Match the cache key even when the host temporary directory is a symlink.
+        let path = ThumbnailCachePath.canonicalPath(for: url)
+        cache.invalidate { $0.resource == path }
     }
 }
 

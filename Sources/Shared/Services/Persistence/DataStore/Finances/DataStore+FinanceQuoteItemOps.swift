@@ -2,6 +2,32 @@ import Foundation
 
 @MainActor
 extension DataStore {
+    /// An explicit editor save must be durable before the sheet closes. On failure
+    /// roll back only this edit, leaving unrelated or newer changes intact.
+    func commitQuoteForm(_ item: QuoteItem, editing: Bool, persist: (() async throws -> Void)? = nil) async throws {
+        try requireBusinessWritesAllowed()
+        let epoch = persistenceEpoch
+        let previous = quoteItems.first { $0.id == item.id }
+        if editing {
+            guard updateQuoteItem(item) else { throw BusinessWorkflowError.missingSource }
+        } else {
+            guard previous == nil else { throw BusinessWorkflowError.staleSource }
+            appendQuoteItem(item)
+        }
+        scheduleSave()
+        do {
+            if let persist { try await persist() } else { try await flushSaveOrThrow() }
+        } catch {
+            if persistenceEpoch == epoch, let current = quoteItems.first(where: { $0.id == item.id }),
+               let submitted = BusinessDraftStore.fingerprint(item),
+               BusinessDraftStore.fingerprint(current) == submitted {
+                if let previous { updateQuoteItem(previous) } else { removeQuoteItems(ids: [item.id]) }
+                scheduleSave()
+            }
+            throw error
+        }
+    }
+
     func appendQuoteItem(_ item: QuoteItem) {
         replaceQuoteItems(quoteItems + [item])
     }
@@ -16,7 +42,7 @@ extension DataStore {
     }
 
     func mergeQuoteItemsByID(_ items: [QuoteItem]) {
-        replaceQuoteItems(mergedFinanceElementsByID(quoteItems, with: items))
+        replaceQuoteItems(mergedUniqueByID(quoteItems, with: items))
     }
 
     func restoreQuoteItems(from deletion: DataStoreRemovalResult<QuoteItem>) {
@@ -30,7 +56,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<QuoteItem> {
-        removeFinanceElements(
+        removeElements(
             from: quoteItems,
             ids: ids,
             id: \.id,

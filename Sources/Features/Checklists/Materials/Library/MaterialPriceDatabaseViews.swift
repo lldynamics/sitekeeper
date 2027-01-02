@@ -80,7 +80,14 @@ struct MaterialPriceDatabaseView: View {
                 MaterialPriceRow(entry: entry)
             },
             headerContent: {
-                EmptyView()
+                Section {
+                    NavigationLink {
+                        MaterialPriceComparisonView()
+                    } label: {
+                        Label(AppLocalization.string("material.compare.entryTitle"), systemImage: "chart.line.uptrend.xyaxis")
+                    }
+                    .accessibilityIdentifier("material-price-comparison-entry")
+                }
             },
             footerContent: {
                 Section {
@@ -119,6 +126,7 @@ struct MaterialPriceDatabaseView: View {
     }
 
     private func deleteEntries(_ items: [MaterialPriceEntry]) {
+        guard store.canEditBusinessData else { return }
         let ids = Set(items.map(\.id))
         guard !ids.isEmpty else { return }
 
@@ -150,6 +158,7 @@ struct MaterialPriceDatabaseView: View {
     }
 
     private func importCommonMaterials() {
+        guard store.canEditBusinessData else { return }
         let existingKeys = Set(materialPriceEntries.map { MaterialIdentity.key(name: $0.name, specification: $0.specification, unit: $0.unit) })
         let newItems = MaterialLibrary.all.compactMap { item -> MaterialPriceEntry? in
             let key = MaterialIdentity.key(name: item.name, specification: item.specification, unit: item.unit)
@@ -162,6 +171,7 @@ struct MaterialPriceDatabaseView: View {
     }
 
     private func upsertMaterialPriceEntry(_ entry: MaterialPriceEntry) {
+        guard store.canEditBusinessData else { return }
         store.upsertMaterialPriceEntry(entry)
         store.scheduleSave()
     }
@@ -179,6 +189,7 @@ struct MaterialPriceDatabaseView: View {
 
 struct AddMaterialSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(DataStore.self) private var store
     let suggestedCategories: [String]
     let onSave: (UserMaterial, String) -> Void
 
@@ -208,7 +219,7 @@ struct AddMaterialSheet: View {
                     TextField(AppLocalization.string("单位"), text: $unit)
                 }
                 Section(AppLocalization.string("参考价格（可选）")) {
-                    TextField(AppLocalization.string("参考单价"), text: $price)
+                    TextField(AppLocalization.string("参考单价"), text: $price.numericInput(.amount))
                         .keyboardType(.decimalPad)
                 }
                 Section(AppLocalization.string("分类")) {
@@ -239,10 +250,11 @@ struct AddMaterialSheet: View {
                             unit: unit.trimmingCharacters(in: .whitespaces).isEmpty ? AppLocalization.string("个") : unit.trimmingCharacters(in: .whitespaces),
                             category: category.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? MaterialCategory.other.rawValue : category.trimmingCharacters(in: .whitespacesAndNewlines)
                         )
-                        onSave(mat, price.trimmingCharacters(in: .whitespacesAndNewlines))
+                        onSave(mat, NumericInputSupport.normalizedStorageText(price, kind: .amount))
                         dismiss()
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!store.canEditBusinessData || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                        !InputValidator.validate(price, kind: .amount, requirement: .optionalNonNegative).isValid)
                 }
             }
             .appKeyboardToolbar {
@@ -264,7 +276,7 @@ private struct MaterialPriceRow: View {
                     .font(.body.weight(.semibold))
                 Spacer()
                 if !entry.referencePrice.isEmpty {
-                    Text("¥\(entry.referencePrice)")
+                    Text(AppPrivacyMask.displayMoney("\(ExportCurrencyDisplayMode.preferred.currencySymbol)\(entry.referencePrice)"))
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.appWarning)
                 }
@@ -284,6 +296,7 @@ private struct MaterialPriceRow: View {
 
 struct MaterialPriceEditSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(DataStore.self) private var store
     let entry: MaterialPriceEntry?
     let suppliers: [SupplierProfile]
     let onSave: (MaterialPriceEntry) -> Void
@@ -338,12 +351,12 @@ struct MaterialPriceEditSheet: View {
                     TextField(AppLocalization.string("分类"), text: $category)
                 }
                 Section(AppLocalization.string("价格与供应商")) {
-                    TextField(AppLocalization.string("参考单价"), text: $referencePrice)
+                    TextField(AppLocalization.string("参考单价"), text: $referencePrice.numericInput(.amount))
                         .keyboardType(.decimalPad)
                     TextField(AppLocalization.string("供应商"), text: $supplier)
                     if !suppliers.isEmpty {
                         Picker(AppLocalization.string("选择供应商"), selection: $supplier) {
-                            Text(AppLocalization.string("手动填写")).tag(supplier)
+                            Text(AppLocalization.string("手动填写")).tag("")
                             ForEach(suppliers) { item in
                                 Text(item.name).tag(item.name)
                             }
@@ -369,7 +382,8 @@ struct MaterialPriceEditSheet: View {
                         onSave(updatedEntry)
                         dismiss()
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!store.canEditBusinessData || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                        !InputValidator.validate(referencePrice, kind: .amount, requirement: .optionalNonNegative).isValid)
                 }
             }
             .appKeyboardToolbar {
@@ -380,6 +394,7 @@ struct MaterialPriceEditSheet: View {
             .alert(AppLocalization.string("删除这条材料价格？"), isPresented: $showDeleteConfirm) {
                 Button(AppLocalization.string("取消"), role: .cancel) {}
                 Button(AppLocalization.string("删除"), role: .destructive) {
+                    guard store.canEditBusinessData else { return }
                     if let target = entry { onDelete?(target) }
                     dismiss()
                 }
@@ -393,7 +408,7 @@ struct MaterialPriceEditSheet: View {
         value.specification = specification.trimmingCharacters(in: .whitespacesAndNewlines)
         value.brand = brand.trimmingCharacters(in: .whitespacesAndNewlines)
         value.unit = unit.trimmingCharacters(in: .whitespacesAndNewlines)
-        value.referencePrice = NumericInputSupport.money(referencePrice)
+        value.referencePrice = NumericInputSupport.money(NumericInputSupport.normalizedStorageText(referencePrice, kind: .amount))
         value.supplier = supplier.trimmingCharacters(in: .whitespacesAndNewlines)
         value.category = category.trimmingCharacters(in: .whitespacesAndNewlines)
         value.note = note.trimmingCharacters(in: .whitespacesAndNewlines)

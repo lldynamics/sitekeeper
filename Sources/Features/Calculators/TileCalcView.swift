@@ -1,21 +1,46 @@
+import SitekeeperCalc
 import SwiftUI
 
 struct TileCalcView: View {
-    @State private var rl = "6"
-    @State private var rw = "4"
+    @State private var rl: String
+    @State private var rw: String
     @State private var tl = "600"
     @State private var tw = "600"
     @State private var waste = "8"
     @State private var box = "4"
     @State private var resultModel: CalculationResult?
     @State private var didAttemptSubmit = false
+    @State private var measuredArea: Double?
+
+    private var areaNotice: String? {
+        measuredArea.map { String(format: AppLocalization.string("cad.area.source"), CalculatorFormatting.squareMeters($0)) }
+    }
+
     @FocusState private var isInputFocused: Bool
+
+    init(prefill: CADCalculatorPrefill? = nil) {
+        _measuredArea = State(initialValue: prefill?.areaSquareMeters.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+        if let l = prefill?.lengthMeters, let w = prefill?.widthMeters, l > 0, w > 0 {
+            _rl = State(initialValue: NSDecimalNumber(value: l).stringValue)
+            _rw = State(initialValue: NSDecimalNumber(value: w).stringValue)
+        } else if let area = prefill?.areaSquareMeters, area.isFinite, area > 0 {
+            let side = sqrt(area)
+            _rl = State(initialValue: NSDecimalNumber(value: side).stringValue)
+            _rw = State(initialValue: NSDecimalNumber(value: side).stringValue)
+        } else if let l = prefill?.lengthMeters, l > 0 {
+            _rl = State(initialValue: NSDecimalNumber(value: l).stringValue)
+            _rw = State(initialValue: "4")
+        } else {
+            _rl = State(initialValue: "6")
+            _rw = State(initialValue: "4")
+        }
+    }
 
     private var roomDimensionRule: CalculatorNumericFieldRule {
         CalculatorNumericFieldRule(
             kind: .quantity,
             requirement: .requiredPositive,
-            min: 0.5,
+            min: measuredArea == nil ? 0.5 : 0,
             max: 10_000,
             rangeMessage: calculatorLoc("请输入 0.5–10000")
         )
@@ -80,6 +105,7 @@ struct TileCalcView: View {
     var body: some View {
         CalculatorForm(title: CalculatorCopy.tileTool, focus: $isInputFocused) {
             Section(CalculatorCopy.tileRoomSection) {
+                if let areaNotice { CalculatorInlineNotice(message: areaNotice) }
                 CalculatorInputField(
                     title: CalculatorCopy.tileRoomLength,
                     placeholder: "6",
@@ -155,37 +181,71 @@ struct TileCalcView: View {
                 CalculatorResultPanel(cardTitle: CalculatorCopy.tileResultTitle, result: resultModel)
             }
         }
+        .onChange(of: [rl, rw]) { _, _ in measuredArea = nil }
+        .liveCalculator([measuredArea.map { String($0) } ?? "", rl, rw, tl, tw, waste, box], result: resultModel, focus: $isInputFocused, parameters: [
+            .number(.tileLength, $tl, "600", tileDimensionRule),
+            .number(.tileWidth, $tw, "600", tileDimensionRule),
+            .number(.tileWaste, $waste, "8", wasteRule),
+            .number(.tileBox, $box, "4", boxRule)
+        ], calculate: calc)
     }
 
     private func calc() {
-        guard let roomLength = roomLengthValidation.doubleValue,
-              let roomWidth = roomWidthValidation.doubleValue,
-              let tileLength = tileLengthValidation.doubleValue,
-              let tileWidth = tileWidthValidation.doubleValue,
-              let wastePercent = wasteValidation.doubleValue,
+        guard let roomLength = roomLengthValidation.decimalValue,
+              let roomWidth = roomWidthValidation.decimalValue,
+              let tileLength = tileLengthValidation.decimalValue,
+              let tileWidth = tileWidthValidation.decimalValue,
+              let wastePercent = wasteValidation.decimalValue,
               let boxPiecesValue = boxValidation.doubleValue else {
             resultModel = nil
             return
         }
         let boxPieces = Int(boxPiecesValue.rounded(.towardZero))
-        let area = roomLength * roomWidth
-        let ra = area * (1 + wastePercent / 100)
-        let ta = (tileLength / 1000) * (tileWidth / 1000)
-        let count = Int(ceil(ra / ta))
-        let boxes = Int(ceil(Double(count) / Double(boxPieces)))
+        guard let estimate = EngineeringCalculations.tileEstimate(
+            roomLengthMeters: roomLength,
+            roomWidthMeters: roomWidth,
+            tileLengthMillimeters: tileLength,
+            tileWidthMillimeters: tileWidth,
+            wastePercent: wastePercent,
+            piecesPerPackage: boxPieces,
+            measuredArea: measuredArea.flatMap { Decimal(string: String($0)) }
+        ) else {
+            resultModel = nil
+            return
+        }
+        presentEstimate(estimate)
+    }
+
+    private func presentEstimate(_ estimate: EngineeringCalculations.TileEstimateMetrics) {
+        let area = estimate.floorArea
+        let ra = estimate.adjustedArea
+        let count = estimate.pieceCount
+        let boxes = estimate.packageCount
         resultModel = .singleSection(
             headline: "\(CalculatorCopy.tileHeadlinePrefix) \(CalculatorFormatting.pieces(count)) / \(CalculatorFormatting.packages(boxes))",
             formula: CalculatorResultCopy.tileFormula(),
             items: [
                 CalculationResult.item(CalculatorResultLabel.floorArea, CalculatorFormatting.squareMeters(area)),
                 CalculationResult.item(CalculatorResultLabel.adjustedArea, CalculatorFormatting.squareMeters(ra)),
-                CalculationResult.item(CalculatorResultLabel.adhesive, CalculatorFormatting.kilograms(ra * 5)),
+                CalculationResult.item(CalculatorResultLabel.adhesive, CalculatorFormatting.kilograms(estimate.adhesiveKg)),
                 CalculationResult.item(CalculatorResultLabel.packageCount, CalculatorFormatting.packages(boxes), status: .pass),
             ]
         )
+        resultModel?.structuredMaterialItems = [
+            CalculatorMaterialDraft(
+                name: CalculatorCopy.tileTool,
+                quantity: NumericInputSupport.quantity("\(boxes)"),
+                unit: calculatorLoc("箱")
+            ),
+            CalculatorMaterialDraft(
+                name: CalculatorResultLabel.adhesive,
+                quantity: NumericInputSupport.quantity(String(format: "%.1f", estimate.adhesiveKg)),
+                unit: "kg"
+            )
+        ]
         resultModel?.historyDraft = .init(
             tool: CalculatorCopy.tileTool,
-            input: CalculatorHistoryCopy.tileInput(
+            input: (areaNotice.map { $0 + "\n" } ?? "") + CalculatorHistoryCopy.tileInput(
                 roomLength: rl,
                 roomWidth: rw,
                 tileLength: tl,
@@ -196,11 +256,5 @@ struct TileCalcView: View {
                 packageCount: boxes
             )
         )
-        rl = NumericInputSupport.normalizedStorageText(rl, kind: .quantity, preservingInvalid: false)
-        rw = NumericInputSupport.normalizedStorageText(rw, kind: .quantity, preservingInvalid: false)
-        tl = NumericInputSupport.normalizedStorageText(tl, kind: .quantity, preservingInvalid: false)
-        tw = NumericInputSupport.normalizedStorageText(tw, kind: .quantity, preservingInvalid: false)
-        waste = NumericInputSupport.normalizedStorageText(waste, kind: .quantity, preservingInvalid: false)
-        box = NumericInputSupport.normalizedStorageText(box, kind: .quantity, preservingInvalid: false)
     }
 }

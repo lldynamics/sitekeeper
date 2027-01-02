@@ -30,36 +30,37 @@ extension DashboardView {
     var recentWarehouseMovements: [ProjectWarehouseMovement] { dashboardSummary.recentWarehouseMovements }
 
     var currentProject: Project? {
-        if let selectedProjectId = UUID(uuidString: selectedProjectIdRaw),
-           let selected = activeProjects.first(where: { $0.id == selectedProjectId }) {
-            return selected
-        }
-        return activeProjects.count == 1 ? activeProjects.first : nil
+        let summary = dashboardSummary
+        if summary.activeProjects.count == 1 { return summary.activeProjects.first }
+        guard let id = UUID(uuidString: selectedProjectIdRaw), summary.activeProjectIDs.contains(id) else { return nil }
+        return projectStore.projectsByID[id]
     }
 
     var rankedDashboardProjectRows: [DashboardProjectRow] {
-        activeProjects
-            .map(dashboardProjectRow(for:))
-            .sorted { lhs, rhs in
+        dashboardRowsCache.value(
+            revision: dashboardSummaryRevision, activityVersions: projectStore.dashboardCollectionVersions,
+            locale: dashboardSearchLocale
+        ) {
+            let summary = dashboardSummary
+            return summary.activeProjects.map { project in
+                dashboardProjectRow(for: project, todayTodo: summary.todayTodoCountsByProject[project.id, default: 0])
+            }.sorted { lhs, rhs in
                 if lhs.score != rhs.score { return lhs.score > rhs.score }
                 if lhs.activityDate != rhs.activityDate { return lhs.activityDate > rhs.activityDate }
                 return lhs.project.name.localizedStandardCompare(rhs.project.name) == .orderedAscending
             }
+        }
     }
 
     var dashboardVisibleProjectRows: [DashboardProjectRow] {
         let ranked = rankedDashboardProjectRows
         var visible = Array(ranked.prefix(dashboardProjectDisplayLimit))
         if let currentProject,
-           !visible.contains(where: { $0.project.id == currentProject.id }),
-           let currentRow = ranked.first(where: { $0.project.id == currentProject.id }) {
-            visible = [currentRow] + Array(ranked.filter { $0.project.id != currentProject.id }.prefix(max(dashboardProjectDisplayLimit - 1, 0)))
+           !visible.contains(where: { $0.project.id == currentProject.id }) {
+            let currentRow = dashboardProjectRow(for: currentProject, todayTodo: dashboardSummary.todayTodoCountsByProject[currentProject.id, default: 0])
+            visible = [currentRow] + visible.prefix(max(dashboardProjectDisplayLimit - 1, 0))
         }
         return visible
-    }
-
-    var hiddenDashboardProjectCount: Int {
-        max(activeProjects.count - dashboardVisibleProjectRows.count, 0)
     }
 
     var logEntryDestination: DashboardDestination {
@@ -84,6 +85,21 @@ extension DashboardView {
         return .projectList()
     }
 
+    var quickNoteEntryDestination: DashboardDestination {
+        .quickNote()
+    }
+
+    var scanReceiptEntryDestination: DashboardDestination {
+        if let project = currentProject {
+            return .projectDetail(
+                projectId: project.id,
+                autoOpenDocumentScanSetup: true,
+                initialMode: .assets
+            )
+        }
+        return .projectList(initialOverviewFilter: .missingReceipt)
+    }
+
     var warehouseOverviewDestination: DashboardDestination {
         .warehouseOverview
     }
@@ -106,5 +122,35 @@ extension DashboardView {
 
     var usesWideDashboardLayout: Bool {
         horizontalSizeClass == .regular
+    }
+}
+
+/// Keep only the current ordering. Drawing and note dates affect ranking even
+/// though the summary's monetary totals and reminders don't depend on them.
+@MainActor
+final class DashboardProjectRowsCache {
+    private struct Key: Equatable {
+        let summary: DashboardSummaryRevision
+        let drawings: UInt64
+        let notes: UInt64
+        let locale: Locale
+    }
+
+    private var key: Key?
+    private var rows: [DashboardProjectRow] = []
+
+    func value(
+        revision: DashboardSummaryRevision, activityVersions: [String: UInt64],
+        locale: Locale, build: () -> [DashboardProjectRow]
+    ) -> [DashboardProjectRow] {
+        let next = Key(
+            summary: revision, drawings: activityVersions["projectDrawings", default: 0],
+            notes: activityVersions["quickNotes", default: 0], locale: locale
+        )
+        if next != key {
+            rows = build()
+            key = next
+        }
+        return rows
     }
 }

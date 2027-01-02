@@ -48,29 +48,14 @@ enum ConstructionMethodMediaImportSupport {
         return QuickNoteAttachment(kind: .photo, fileName: fileName)
     }
 
-    static func removeAttachment(
-        _ attachment: QuickNoteAttachment,
-        from attachments: inout [QuickNoteAttachment],
-        sessionAddedFileNames: inout Set<String>,
-        summary: String
-    ) {
-        attachments.removeAll { $0.id == attachment.id }
-        guard sessionAddedFileNames.contains(attachment.fileName) else { return }
-        DataStoreDeferredFileCleanup.quickNoteAttachmentFiles(
-            [attachment.fileName],
-            summary: summary
-        )?.perform()
-        sessionAddedFileNames.remove(attachment.fileName)
-    }
-
     static func importMediaItems(
         _ items: [PhotosPickerItem],
         setProgressMessage: @escaping @MainActor @Sendable (String) -> Void,
         appendAttachment: @escaping @MainActor @Sendable (QuickNoteAttachment) -> Void,
         reportError: @escaping @MainActor @Sendable (String) -> Void
-    ) async -> Set<String> {
-        var importedFileNames: Set<String> = []
+    ) async {
         for item in items {
+            guard !Task.isCancelled else { return }
             if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) || $0.conforms(to: .video) }) {
                 await setProgressMessage(checkingVideoMessage)
                 do {
@@ -84,11 +69,7 @@ enum ConstructionMethodMediaImportSupport {
                         originalName: transfer.originalName,
                         durationSeconds: transfer.durationSeconds
                     )
-                    await MainActor.run {
-                        _ = QuickNoteAttachmentStorage.videoThumbnail(for: transfer.fileName)
-                    }
                     await appendAttachment(attachment)
-                    importedFileNames.insert(transfer.fileName)
                 } catch let error as QuickNoteVideoTransferError {
                     await reportError(error.userMessage)
                 } catch {
@@ -97,20 +78,18 @@ enum ConstructionMethodMediaImportSupport {
                 continue
             }
 
-            guard let data = try? await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data) else {
+            guard let image = await ImageDownsampleService.pickerImage(item) else {
                 await reportError(AppLocalization.string("有一项图片导入失败。"))
                 continue
             }
 
+            guard !Task.isCancelled else { return }
             do {
                 let attachment = try makeImageAttachment(from: image)
                 await appendAttachment(attachment)
-                importedFileNames.insert(attachment.fileName)
             } catch {
                 await reportError(imageSaveFailedMessage(error))
             }
         }
-        return importedFileNames
     }
 }

@@ -10,7 +10,7 @@ extension ReportBuilder {
         rows.append(csvMachineSection("material_items"))
         rows.append(csv(["name", "quantity", "unit", "unit_price", "specification", "brand", "supplier", "purchase_status_key", "purchase_status_display", "arrival_date", "amount_raw", "amount_display", "project_id"]))
         rows += snapshot.materialItems.map { item in
-            let lineTotal = materialAmountColumns(item, currencyDisplayMode: options.currencyDisplayMode)
+            let lineTotal = costColumns(materialExportAmount(item), currencyDisplayMode: options.currencyDisplayMode)
             return csv([
                 item.name,
                 item.quantity,
@@ -69,9 +69,10 @@ extension ReportBuilder {
         guard options.includeLabor else { return [] }
         var rows: [String] = []
         rows.append(csvMachineSection("labor_records"))
-        rows.append(csv(["date", "workers", "hours", "workload_unit", "unit_rate", "work_type", "team_name", "is_settled", "amount_raw", "amount_display", "note", "project_id"]))
+        rows.append(csv(["date", "workers", "hours", "workload_unit", "unit_rate", "work_type", "team_name", "is_settled", "amount_raw", "amount_display", "note", "project_id", "advance_deduction_raw", "net_payable_raw", "net_payable_display"]))
         rows += snapshot.laborRecords.map { record in
-            let lineTotal = laborAmountColumns(record, currencyDisplayMode: options.currencyDisplayMode)
+            let lineTotal = costColumns(laborExportAmount(record), currencyDisplayMode: options.currencyDisplayMode)
+            let net = costColumns(laborNetPayable(record), currencyDisplayMode: options.currencyDisplayMode)
             return csv([
                 record.date,
                 record.workers,
@@ -84,7 +85,10 @@ extension ReportBuilder {
                 lineTotal.raw,
                 lineTotal.display,
                 record.note,
-                record.projectId?.uuidString ?? ""
+                record.projectId?.uuidString ?? "",
+                amountRaw(laborAdvanceDeduction(record)),
+                net.raw,
+                net.display
             ])
         }
         rows.append("")
@@ -130,6 +134,67 @@ extension ReportBuilder {
         options: ExportContentOptions
     ) -> [String] {
         guard options.includeProjectDocuments else { return [] }
+        var rows = documentChecklistCSVRows(snapshot: snapshot)
+
+        rows.append(csvMachineSection("project_documents"))
+        rows.append(documentCSVHeader())
+        rows += snapshot.projectDocuments.map { document in
+            let amount = parsedAmountColumns(document.amount, currencyDisplayMode: options.currencyDisplayMode)
+            return csv([
+                document.title,
+                document.category.exportKey,
+                document.category.displayName,
+                "\(document.normalizedVersionNumber)",
+                document.versionState.displayName,
+                document.replacesDocumentId?.uuidString ?? "",
+                document.replacedByDocumentId?.uuidString ?? "",
+                document.submissionStatus.exportKey,
+                document.submissionStatus.displayName,
+                document.responsiblePerson,
+                document.formedAt,
+                document.archiveNumber,
+                document.workSection,
+                "\(document.pageCount)",
+                amount.raw,
+                amount.display,
+                document.createdAt,
+                document.linkedFinancialRecordId?.uuidString ?? "",
+                document.fileName,
+                document.note,
+                document.projectId.uuidString
+            ])
+        }
+        rows.append("")
+        return rows
+    }
+
+    private static func documentCSVHeader() -> String {
+        csv([
+            "title",
+            "category_key",
+            "category_display",
+            "version_number",
+            "version_state",
+            "replaces_document_id",
+            "replaced_by_document_id",
+            "submission_status_raw",
+            "submission_status_display",
+            "responsible_person",
+            "formed_at",
+            "archive_number",
+            "work_section",
+            "page_count",
+            "amount_raw",
+            "amount_display",
+            "created_at",
+            "linked_financial_record_id",
+            "file_name",
+            "note",
+            "project_id"
+        ])
+    }
+
+    private static func documentChecklistCSVRows(snapshot: BackupSnapshot) -> [String] {
         var rows: [String] = []
         let checklistRows = projectDocumentChecklistExportRows(snapshot: snapshot)
         rows.append(csvMachineSection("project_document_checklist"))
@@ -158,58 +223,6 @@ extension ReportBuilder {
                 "\(item.actionCount)",
                 "\(item.returnedCount)",
                 "\(item.archivedCount)"
-            ])
-        }
-        rows.append("")
-
-        rows.append(csvMachineSection("project_documents"))
-        rows.append(csv([
-            "title",
-            "category_key",
-            "category_display",
-            "version_number",
-            "version_state",
-            "replaces_document_id",
-            "replaced_by_document_id",
-            "submission_status_raw",
-            "submission_status_display",
-            "responsible_person",
-            "formed_at",
-            "archive_number",
-            "work_section",
-            "page_count",
-            "amount_raw",
-            "amount_display",
-            "created_at",
-            "linked_financial_record_id",
-            "file_name",
-            "note",
-            "project_id"
-        ]))
-        rows += snapshot.projectDocuments.map { document in
-            let amount = parsedAmountColumns(document.amount, currencyDisplayMode: options.currencyDisplayMode)
-            return csv([
-                document.title,
-                document.category.exportKey,
-                document.category.displayName,
-                "\(document.normalizedVersionNumber)",
-                document.versionState.displayName,
-                document.replacesDocumentId?.uuidString ?? "",
-                document.replacedByDocumentId?.uuidString ?? "",
-                document.submissionStatus.exportKey,
-                document.submissionStatus.displayName,
-                document.responsiblePerson,
-                document.formedAt,
-                document.archiveNumber,
-                document.workSection,
-                "\(document.pageCount)",
-                amount.raw,
-                amount.display,
-                document.createdAt,
-                document.linkedFinancialRecordId?.uuidString ?? "",
-                document.fileName,
-                document.note,
-                document.projectId.uuidString
             ])
         }
         rows.append("")
@@ -246,33 +259,7 @@ extension ReportBuilder {
         guard options.includeProjectDrawings else { return [] }
         var rows: [String] = []
         rows.append(csvMachineSection("project_drawings"))
-        rows.append(csv([
-            "name",
-            "drawing_number",
-            "discipline",
-            "floor_area",
-            "file_type",
-            "version",
-            "is_current_version",
-            "issued_at",
-            "receiver",
-            "file_name",
-            "file_availability_status_key",
-            "file_availability_status_display",
-            "file_availability_checked_at",
-            "external_open_failure_reason",
-            "external_open_failed_at",
-            "issue_status_key",
-            "issue_status_display",
-            "issue_note",
-            "linked_todo_ids",
-            "linked_log_ids",
-            "linked_document_ids",
-            "imported_at",
-            "related_log_date",
-            "note",
-            "project_id"
-        ]))
+        rows.append(drawingCSVHeader())
         rows += snapshot.projectDrawings.map { drawing in
             csv([
                 drawing.name,
@@ -304,6 +291,36 @@ extension ReportBuilder {
         }
         rows.append("")
         return rows
+    }
+
+    private static func drawingCSVHeader() -> String {
+        csv([
+            "name",
+            "drawing_number",
+            "discipline",
+            "floor_area",
+            "file_type",
+            "version",
+            "is_current_version",
+            "issued_at",
+            "receiver",
+            "file_name",
+            "file_availability_status_key",
+            "file_availability_status_display",
+            "file_availability_checked_at",
+            "external_open_failure_reason",
+            "external_open_failed_at",
+            "issue_status_key",
+            "issue_status_display",
+            "issue_note",
+            "linked_todo_ids",
+            "linked_log_ids",
+            "linked_document_ids",
+            "imported_at",
+            "related_log_date",
+            "note",
+            "project_id"
+        ])
     }
 
     static func warehouseMovementCSVRows(
@@ -338,26 +355,12 @@ extension ReportBuilder {
         value ? "true" : "false"
     }
 
-    private static func materialAmountColumns(
-        _ item: MaterialItem,
-        currencyDisplayMode: ExportCurrencyDisplayMode
-    ) -> (raw: String, display: String) {
-        amountColumns(materialLineTotal(item), currencyDisplayMode: currencyDisplayMode)
-    }
-
-    private static func laborAmountColumns(
-        _ record: LaborRecord,
-        currencyDisplayMode: ExportCurrencyDisplayMode
-    ) -> (raw: String, display: String) {
-        amountColumns(laborLineTotal(record), currencyDisplayMode: currencyDisplayMode)
-    }
-
-    private static func amountColumns(
+    private static func costColumns(
         _ value: MoneyValue,
         currencyDisplayMode: ExportCurrencyDisplayMode
     ) -> (raw: String, display: String) {
-        let raw = Formatters.money(decimal: value.decimal)
-        return (raw, currencyDisplayMode.format(decimal: value.decimal))
+        guard value.isValid else { return ("", loc("金额待核对")) }
+        return parsedAmountColumns(value, currencyDisplayMode: currencyDisplayMode)
     }
 
     private static func parsedAmountColumns(

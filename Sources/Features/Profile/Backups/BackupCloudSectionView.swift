@@ -18,6 +18,9 @@ struct BackupCloudSectionView: View {
     let cloudCellularTrafficHint: String
     let cloudAutoNetworkHint: String
     let cloudAutoInterval: CloudBackupAutoInterval
+    let backupScope: CloudBackupScope?
+    let nextBackup: String
+    let autoStatus: String
     let onUploadBackup: () -> Void
     let onRefreshBackups: () -> Void
     let onRestoreBackup: (CloudBackupFile) -> Void
@@ -55,13 +58,55 @@ struct BackupCloudSectionView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            Toggle(AppLocalization.string("业务数据"), isOn: $cloudIncludeBusinessRecords)
-            Toggle(AppLocalization.string("项目记录"), isOn: $cloudIncludeProjectRecords)
-            Toggle(AppLocalization.string("项目资料与随手记"), isOn: $cloudIncludeProjectFilesAndNotes)
-                .disabled(!cloudIncludeProjectRecords)
-            Toggle(AppLocalization.string("原文件附件（照片/图纸/文档）"), isOn: $cloudIncludeAttachments)
-                .disabled(!cloudIncludeProjectRecords || !cloudIncludeProjectFilesAndNotes)
-            Toggle(AppLocalization.string("资料库（材料价/供应商/工艺）"), isOn: $cloudIncludeKnowledgeBase)
+            LabeledContent(AppLocalization.string("备份范围"), value: backupScope?.displayName ?? CloudBackupContentError.noSelection.localizedDescription)
+            DisclosureGroup {
+                advancedSettings
+            } label: {
+                Label(AppLocalization.string("高级备份设置"), systemImage: "slider.horizontal.3")
+            }
+            .accessibilityIdentifier("backup-cloud-settings")
+
+            if cloudBackups.isEmpty {
+                if !isRefreshingCloudBackups && cloudStatusMessage.isEmpty {
+                    Text(AppLocalization.string("iCloud 中还没有备份。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(Array(cloudBackups.enumerated()), id: \.element.id) { index, file in
+                    CloudBackupListRow(file: file, isLatest: index == 0) {
+                        onRestoreBackup(file)
+                    }
+                }
+            }
+
+            if !cloudStatusMessage.isEmpty {
+                Text(cloudStatusMessage)
+                    .font(.caption)
+                    .foregroundStyle(cloudStatusHintColor)
+            }
+        }
+    }
+
+    private var advancedSettings: some View {
+        Group {
+            Toggle(isOn: $cloudIncludeBusinessRecords) {
+                Label(AppLocalization.string("业务数据"), systemImage: "briefcase")
+            }
+            Toggle(isOn: $cloudIncludeProjectRecords) {
+                Label(AppLocalization.string("项目记录"), systemImage: "list.clipboard")
+            }
+            Toggle(isOn: $cloudIncludeProjectFilesAndNotes) {
+                Label(AppLocalization.string("项目资料与随手记"), systemImage: "folder")
+            }
+            .disabled(!cloudIncludeProjectRecords)
+            Toggle(isOn: $cloudIncludeAttachments) {
+                Label(AppLocalization.string("原文件附件（照片/图纸/文档）"), systemImage: "paperclip")
+            }
+            .disabled(!cloudIncludeProjectRecords || !cloudIncludeProjectFilesAndNotes)
+            Toggle(isOn: $cloudIncludeKnowledgeBase) {
+                Label(AppLocalization.string("资料库（材料价/供应商/工艺）"), systemImage: "books.vertical")
+            }
 
             Text(cloudBackupScopeHint)
                 .font(.caption2)
@@ -94,26 +139,39 @@ struct BackupCloudSectionView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            LabeledContent(AppLocalization.string("下次自动备份"), value: nextBackup)
+            LabeledContent(AppLocalization.string("自动备份状态"), value: autoStatus)
+        }
+        .disabled(isBusy)
+    }
+}
 
-            if cloudBackups.isEmpty {
-                if !isRefreshingCloudBackups {
-                    Text(AppLocalization.string("iCloud 中还没有备份。"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                ForEach(Array(cloudBackups.enumerated()), id: \.element.id) { index, file in
-                    CloudBackupListRow(file: file, isLatest: index == 0) {
-                        onRestoreBackup(file)
-                    }
-                }
-            }
+struct IncrementalCloudBudgetView: View {
+    @Binding var budgetGB: Int
+    let bytes: Int64?
+    let incomplete: Bool
 
-            if !cloudStatusMessage.isEmpty {
-                Text(cloudStatusMessage)
-                    .font(.caption)
-                    .foregroundStyle(cloudStatusHintColor)
+    var body: some View {
+        Picker(AppLocalization.string("incremental.cloud.limit"), selection: $budgetGB) {
+            ForEach(IncrementalCloudUsage.choicesGB, id: \.self) { gb in
+                Text(ByteCountFormatter.string(fromByteCount: IncrementalCloudUsage.limitBytes(gb), countStyle: .decimal))
+                    .tag(gb)
             }
         }
+        if incomplete {
+            Text(AppLocalization.string("incremental.cloud.inventoryPending")).foregroundStyle(Color.appWarning)
+        } else if let bytes {
+            let limit = IncrementalCloudUsage.limitBytes(budgetGB)
+            LabeledContent(
+                AppLocalization.string("incremental.cloud.used"),
+                value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
+            )
+            if bytes >= limit {
+                Text(AppLocalization.string("incremental.cloud.limitReached")).foregroundStyle(Color.appWarning)
+            } else if bytes >= limit * 4 / 5 {
+                Text(AppLocalization.string("incremental.cloud.nearLimit")).foregroundStyle(Color.appWarning)
+            }
+        }
+        Text(AppLocalization.string("incremental.cloud.budgetHint")).font(.footnote).foregroundStyle(.secondary)
     }
 }

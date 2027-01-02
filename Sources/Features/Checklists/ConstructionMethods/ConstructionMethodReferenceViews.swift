@@ -62,31 +62,52 @@ struct ConstructionMethodReferenceBlock: View {
             Text(AppLocalization.string("把这条工艺直接变成待办、日志或整改依据。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            HStack(spacing: AppSpacing.tight) {
-                ForEach(ConstructionMethodReferenceAction.allCases) { action in
-                    Button {
-                        onSelect(action)
-                    } label: {
-                        VStack(spacing: 6) {
-                            Image(systemName: action.systemImage)
-                                .font(.headline)
-                            Text(action.title)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: AppSpacing.tight) {
+                    ForEach(ConstructionMethodReferenceAction.allCases) { action in
+                        referenceActionButton(action, vertical: true)
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.roundedRectangle(radius: 8))
-                    .tint(action.tint)
-                    .accessibilityLabel(action.title)
-                    .accessibilityHint(action.detail)
+                }
+
+                VStack(spacing: AppSpacing.tight) {
+                    ForEach(ConstructionMethodReferenceAction.allCases) { action in
+                        referenceActionButton(action, vertical: false)
+                    }
                 }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func referenceActionButton(_ action: ConstructionMethodReferenceAction, vertical: Bool) -> some View {
+        Button {
+            AppHaptics.impact(.light)
+            onSelect(action)
+        } label: {
+            Group {
+                if vertical {
+                    VStack(spacing: 6) {
+                        Image(systemName: action.systemImage)
+                            .font(.headline)
+                        Text(action.title)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                } else {
+                    Label(action.title, systemImage: action.systemImage)
+                        .font(.callout.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 8))
+        .tint(action.tint)
+        .accessibilityLabel(action.title)
+        .accessibilityHint(action.detail)
     }
 }
 
@@ -98,6 +119,15 @@ struct ConstructionMethodReferenceSheet: View {
     let onSave: (ConstructionMethodReferenceAction, UUID?) -> Void
 
     @State private var selectedProjectId: UUID?
+
+    init(method: ConstructionMethod, action: ConstructionMethodReferenceAction, projects: [Project],
+         suggestedProjectID: UUID? = nil, onSave: @escaping (ConstructionMethodReferenceAction, UUID?) -> Void) {
+        self.method = method
+        self.action = action
+        self.projects = projects
+        self.onSave = onSave
+        _selectedProjectId = State(initialValue: suggestedProjectID)
+    }
 
     private var sortedProjects: [Project] {
         projects.sorted { lhs, rhs in

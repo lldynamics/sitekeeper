@@ -2,49 +2,58 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-struct WatermarkCameraToolView: View {
-    @Environment(DataStore.self) private var store
+struct WatermarkCameraWorkspace: View {
+    @Environment(DataStore.self) var store
+    @Environment(AppLockCoordinator.self) private var appLock
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(UserPreferenceKeys.dashboardCurrentProjectId) private var currentProjectRaw = ""
     let initialProjectId: UUID?
     let autoOpenCameraOnAppear: Bool
-    @State private var settings = WatermarkCameraSettingsStore()
-    @State private var captures = WatermarkCameraCaptureStore()
-    @StateObject private var locationManager = WatermarkCameraLocationManager()
+    let settings: WatermarkCameraSettingsStore
+    let captures: WatermarkCameraCaptureStore
+    @State private var authorization = WatermarkCameraAuthorization()
+    @StateObject var locationManager = WatermarkCameraLocationManager()
     @State private var selectedIDs = Set<UUID>()
     @State private var showCamera = false
+    @State var showWatermarkSettings = false
     @State private var showRectificationCapture = false
     @State private var pendingRectificationID: UUID?
     @State private var rectificationInitialID: UUID?
-    @State private var cameraContext = CameraWatermarkContext(projectName: nil)
-    @State private var cameraProjectId: UUID?
+    @State private var captureTarget = WatermarkCameraTarget()
     @State private var captureTask: Task<Void, Never>?
     @State private var sessionPhotoIDs = Set<UUID>()
-    @State private var cameraSessionID = UUID()
     @State private var queuedCaptures = 0
     @State private var finishingSession = false
-    @State private var savingAlbumBatch = false
-    @State private var scopedDraftURL: URL?
+    @State var pendingAlbumError: (message: String, url: URL?)?
+    @State private var pendingTransition: SessionTransition?
+
+    private enum SessionTransition {
+        case log
+        case rectification(UUID)
+    }
+    @State var savingAlbumBatch = false
     @State private var didAutoOpenCamera = false
-    @State private var isWorking = false
+    @State var isWorking = false
     @State private var showClearPhotosConfirm = false
     @State private var annotationPhoto: WatermarkCapturedPhoto?
     @State private var rectificationPhoto: WatermarkCapturedPhoto?
-    @State private var showLogDraft = false
-    @State private var logPhotos: [DailyLogSeedPhoto] = []
-    @State private var logProjectId: UUID?
-    @State private var logContent = ""
-    @State private var showTodo = false
-    @State private var todoData: Data?
-    @State private var todoProjectId: UUID?
-    @State private var preparedExport: WatermarkPreparedExport?
-    @State private var exportCleanupURL: URL?
-    @State private var batchTask: Task<Void, Never>?
+    @State var showLogDraft = false
+    @State var logPhotos: [DailyLogSeedPhoto] = []
+    @State var logProjectId: UUID?
+    @State var logContent = ""
+    @State var showTodo = false
+    @State var todoData: Data?
+    @State var todoProjectId: UUID?
+    @State var preparedExport: WatermarkPreparedExport?
+    @State var exportCleanupURL: URL?
+    @State var exportTask: Task<Void, Never>?
+    @State var batchTask: Task<Void, Never>?
     @State private var draftRefreshTask: Task<Void, Never>?
-    @State private var operationID = UUID()
-    @State private var workProgress = (done: 0, total: 0)
-    @State private var recoveryToDelete: WatermarkRecoveredDraft?
-    @State private var pendingLogPhotoIDs = Set<UUID>()
+    @State var operationID = UUID()
+    @State var workProgress = (done: 0, total: 0)
+    @State var recoveryToDelete: WatermarkRecoveredDraft?
+    @State var pendingLogPhotoIDs = Set<UUID>()
     @State private var albumAttemptPhoto: WatermarkCapturedPhoto?
     @State var alertTitle = AppLocalization.string("wm_camera_alert_cannot_continue_title")
     @State var alertMessage = ""
@@ -52,25 +61,17 @@ struct WatermarkCameraToolView: View {
     @State var showAlert = false
     @State var toast: WatermarkToast?
 
-    init(initialProjectId: UUID? = nil, autoOpenCameraOnAppear: Bool = false) {
+    init(settings: WatermarkCameraSettingsStore, captures: WatermarkCameraCaptureStore, initialProjectId: UUID?, autoOpenCameraOnAppear: Bool) {
+        self.settings = settings
+        self.captures = captures
         self.initialProjectId = initialProjectId
         self.autoOpenCameraOnAppear = autoOpenCameraOnAppear
     }
 
-    private var selectedPhotos: [WatermarkCapturedPhoto] { captures.photos.filter { selectedIDs.contains($0.id) } }
-    private var busy: Bool { isWorking || captures.busy || savingAlbumBatch || queuedCaptures > 0 || finishingSession || scopedDraftURL == nil }
-    private var effectiveProjectName: String? {
-        guard let id = settings.selectedProjectId else { return nil }
-        return store.projects.first { $0.id == id }?.name
-    }
-    private var currentContext: CameraWatermarkContext {
-        CameraWatermarkContext(
-            projectName: effectiveProjectName, template: settings.template, tag: settings.tag,
-            photographer: settings.photographer, locationText: settings.locationText,
-            workSection: settings.workSection, floor: settings.floor, process: settings.process,
-            issueNumber: settings.issueNumber, completedQuantity: settings.completedQuantity,
-            receiptNote: settings.receiptNote, style: settings.style, locationSnapshot: settings.locationSnapshot
-        )
+    var selectedPhotos: [WatermarkCapturedPhoto] { captures.photos.filter { selectedIDs.contains($0.id) } }
+    var busy: Bool {
+        isWorking || captures.busy || savingAlbumBatch || queuedCaptures > 0 || finishingSession ||
+            !didAutoOpenCamera || authorization.pending != nil
     }
 
     var body: some View {
@@ -87,22 +88,12 @@ struct WatermarkCameraToolView: View {
                 }.disabled(busy || settings.selectedProjectId == nil)
             }
             draftSection.id("watermark-drafts")
-            WatermarkTemplateSection(templateRaw: binding(for: \.templateRaw))
-            TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                WatermarkInfoSection(tag: binding(for: \.tag), photographer: binding(for: \.photographer),
-                    locationText: Binding(get: { settings.locationText }, set: { locationManager.cancelRequest()
-                    settings.setManualLocation($0) }),
-                    locationStatusText: locationStatus(at: timeline.date), isRequesting: locationManager.isRequesting,
-                    requestLocation: locationManager.requestLocation)
-            }
-            WatermarkEngineeringSection(template: settings.template,
-                workSection: binding(for: \.workSection), floor: binding(for: \.floor), process: binding(for: \.process),
-                issueNumber: binding(for: \.issueNumber), completedQuantity: binding(for: \.completedQuantity), receiptNote: binding(for: \.receiptNote))
-            WatermarkStyleSection(style: binding(for: \.style))
-            WatermarkCameraSettingsSection(exportQuality: binding(for: \.exportQuality), showGrid: binding(for: \.showGrid),
-                flashEnabled: binding(for: \.flashEnabled), burstCount: binding(for: \.burstCount), boundedBurstCount: settings.boundedBurstCount)
-            WatermarkAutoSaveSection(autoSaveToAlbum: binding(for: \.autoSaveToAlbum), autoOpenLogDraft: binding(for: \.autoOpenLogDraft))
+            watermarkSettingsSummarySection
         }
+        .sheet(isPresented: $showWatermarkSettings) {
+            watermarkSettingsSheet
+        }
+        .accessibilityIdentifier("watermark-camera-form")
         .onChange(of: captures.selectedPhotoID) { _, _ in
             withAnimation { proxy.scrollTo("watermark-drafts", anchor: .top) }
         }
@@ -116,15 +107,17 @@ struct WatermarkCameraToolView: View {
             }
         }
         .fullScreenCover(isPresented: $showCamera, onDismiss: finishCameraSession) {
-            WatermarkCameraCaptureView(watermarkContext: cameraContext, showGrid: settings.showGrid,
+            let target = captureTarget
+            WatermarkCameraCaptureView(watermarkContext: target.context, showGrid: settings.showGrid,
                 flashEnabled: settings.flashEnabled, burstCount: settings.boundedBurstCount) { images, date in
-                handleCapturedImages(images, capturedAt: date)
+                handleCapturedImages(images, capturedAt: date, target: target)
             }
         }
         .fullScreenCover(isPresented: $showRectificationCapture, onDismiss: finishRectificationCapture) {
-            WatermarkRectificationCapturePicker(projectId: cameraProjectId, context: cameraContext,
+            let target = captureTarget
+            WatermarkRectificationCapturePicker(projectId: target.projectID, context: target.context,
                 showGrid: settings.showGrid, flashEnabled: settings.flashEnabled, burstCount: settings.boundedBurstCount,
-                onCapture: handleCapturedImages, onFinished: { pendingRectificationID = $0 })
+                onCapture: { handleCapturedImages($0, capturedAt: $1, target: target) }, onFinished: { pendingRectificationID = $0 })
         }
         .sheet(item: $annotationPhoto) { photo in
             WatermarkPhotoAnnotationView(photo: photo) { image in
@@ -140,11 +133,20 @@ struct WatermarkCameraToolView: View {
         .sheet(item: $rectificationPhoto) { photo in
             WatermarkRectificationSheet(photo: photo, initialTodoId: rectificationInitialID) { _ in presentInfo(AppLocalization.string("整改照片已保存到原待办。")) }
         }
+        .onDisappear {
+            authorization.disappear()
+            draftRefreshTask?.cancel()
+            exportTask?.cancel()
+            if preparedExport == nil { cleanupExport() }
+        }
         .sheet(item: $preparedExport, onDismiss: cleanupExport) { file in
             WatermarkFileExportPicker(file: file) { saved in
                 if saved { presentInfo(AppLocalization.string("wm_camera_export_photo_success")) }
                 preparedExport = nil
             }
+        }
+        .onChange(of: showAlert) { _, visible in
+            if !visible { continueCameraDelivery() }
         }
         .alert(alertTitle, isPresented: $showAlert) {
             if let alertSettingsURL { Button(AppLocalization.string("wm_camera_go_to_settings_button")) { openURL(alertSettingsURL) } }
@@ -186,13 +188,13 @@ struct WatermarkCameraToolView: View {
             if let toast { WatermarkToastView(toast: toast).padding(.top, 10) }
         }
         .task {
-            let directory = WatermarkCameraDraftStorage.scopedDirectory(for: store.storeURL)
-            if scopedDraftURL == nil {
-                captures = WatermarkCameraCaptureStore(storage: WatermarkCameraDraftStorage(directory: directory))
-                scopedDraftURL = directory
+            guard !Task.isCancelled else { return }
+            authorization.appear()
+            if !didAutoOpenCamera {
+                settings.selectedProjectId = initialProjectId ?? store.currentEntryProjectID
             }
-            if !didAutoOpenCamera, let initialProjectId { settings.selectedProjectId = initialProjectId }
             await captures.restore()
+            guard !Task.isCancelled, authorization.isVisible else { return }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-uitest-watermark-fixture"),
                ProcessInfo.processInfo.arguments.contains("-uitest-skip-onboarding"), captures.photos.isEmpty {
@@ -203,11 +205,14 @@ struct WatermarkCameraToolView: View {
                 _ = await captures.append(images: images, capturedAt: Date(timeIntervalSince1970: 1_793_000_000), context: context, projectId: project?.id)
             }
             #endif
-            if selectedIDs.isEmpty, let photo = captures.selectedPhoto { selectedIDs = [photo.id] }
+            if selectedIDs.isEmpty, let photo = captures.selectedPhoto, initialProjectId == nil || photo.projectId == initialProjectId {
+                selectedIDs = [photo.id]
+            }
             let shouldOpen = autoOpenCameraOnAppear && !didAutoOpenCamera
-            didAutoOpenCamera = true
             await refreshLogDraftStatus()
-            if shouldOpen { openCamera() }
+            guard !Task.isCancelled, authorization.isVisible else { return }
+            didAutoOpenCamera = true
+            if shouldOpen, initialProjectId == nil || settings.selectedProjectId == initialProjectId { openCamera() }
         }
         .onReceive(NotificationCenter.default.publisher(for: WatermarkCameraDraftStorage.didChangeNotification).receive(on: RunLoop.main)) { notification in
             guard notification.userInfo?["directory"] as? String == captures.draftDirectory.standardizedFileURL.path else { return }
@@ -217,25 +222,38 @@ struct WatermarkCameraToolView: View {
                 await captures.restore()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: WatermarkCameraSettingsStore.didClearNotification)) { _ in
+            authorization.cancel()
+            captureTarget = WatermarkCameraTarget()
+            locationManager.cancelRequest()
+            draftRefreshTask?.cancel()
+            captureTask?.cancel()
+            batchTask?.cancel()
+            exportTask?.cancel()
+        }
+        .onChange(of: currentProjectRaw) { _, selected in
+            guard initialProjectId == nil, !showCamera, !showRectificationCapture, !busy else { return }
+            settings.selectedProjectId = EntryProjectContext.resolve(store.projects, selected: selected)?.id
+        }
         .onChange(of: showLogDraft) { _, shown in
             if !shown { Task { await refreshLogDraftStatus() } }
         }
         .onChange(of: scenePhase) { _, phase in
+            resolveCameraRequest()
             if phase == .active { Task { await captures.restore()
             await refreshLogDraftStatus() } }
         }
+        .onChange(of: authorization.pending?.granted) { _, _ in resolveCameraRequest() }
+        .onChange(of: appLock.blocksContent) { _, _ in resolveCameraRequest() }
+        .onChange(of: appLock.isLocked) { _, _ in resolveCameraRequest() }
+        .onChange(of: settings.selectedProjectId) { _, _ in resolveCameraRequest() }
         .onReceive(locationManager.$snapshot) { snapshot in
             if let snapshot { settings.acceptDeviceLocation(snapshot) }
         }
     }
+}
 
-    private func locationStatus(at now: Date) -> String {
-        if locationManager.isRequesting { return locationManager.statusText }
-        if let error = locationManager.requestError { return error + " " + settings.locationStatusText(at: now) }
-        if !locationManager.statusText.isEmpty, locationManager.snapshot == nil { return locationManager.statusText }
-        return settings.locationStatusText(at: now)
-    }
-
+extension WatermarkCameraWorkspace {
     private var draftSection: some View {
         Section {
             if busy {
@@ -243,12 +261,13 @@ struct WatermarkCameraToolView: View {
                     ProgressView(value: Double(workProgress.done), total: Double(workProgress.total)) {
                         Text(String(format: AppLocalization.string("正在处理 %lld / %lld 张"), workProgress.done, workProgress.total))
                     }
-                    if batchTask != nil { Button(AppLocalization.string("取消处理")) { batchTask?.cancel() } }
+                    if batchTask != nil || exportTask != nil { Button(AppLocalization.string("取消处理")) { batchTask?.cancel()
+                exportTask?.cancel() } }
                 } else { ProgressView(AppLocalization.string("正在处理照片，请稍候…")) }
             }
             recoverySection
             if let error = captures.persistenceError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error).font(.caption).foregroundStyle(Color.appRisk)
                 Button(AppLocalization.string("重试暂存")) { Task { await captures.retryPendingDrafts() } }.disabled(busy)
             }
             if captures.photos.isEmpty {
@@ -263,55 +282,67 @@ struct WatermarkCameraToolView: View {
         } header: { Text(AppLocalization.string("照片草稿")) }
     }
 
-    private var logStatuses: [UUID: String] {
-        var statuses = Dictionary(uniqueKeysWithValues: pendingLogPhotoIDs.map { ($0, AppLocalization.string("已加入日志草稿")) })
-        for log in store.dailyLogs {
-            for attachment in log.photos {
-                if let id = attachment.sourcePhotoID {
-                    statuses[id] = String(format: AppLocalization.string("已保存到日志：%@"), log.date.storageText)
-                }
-            }
+    private func finishRectificationCapture() {
+        let pending = captureTask
+        let issueID = pendingRectificationID
+        let session = captureTarget.id
+        finishingSession = true
+        Task { @MainActor in
+            await pending?.value
+            defer { finishingSession = false }
+            guard session == captureTarget.id, captures.isCurrent(for: store), !appLock.blocksContent else { return }
+            pendingTransition = issueID.map(SessionTransition.rectification)
+            continueCameraDelivery()
         }
-        return statuses
     }
 
-    private func refreshLogDraftStatus() async {
-        let url = store.storeURL
-        let projects = Set(captures.photos.map(\.projectId))
-        do {
-            pendingLogPhotoIDs = try await FileIOTaskRunner.run {
-                let drafts = BusinessDraftStore.scoped(to: url)
-                var ids = Set<UUID>()
-                for project in projects { ids.formUnion(try drafts.dailyLogDraftSourcePhotoIDs(projectID: project)) }
-                return ids
-            }
-        } catch { pendingLogPhotoIDs = [] }
+    private func handleCapturedImages(_ images: [UIImage], capturedAt: Date, target: WatermarkCameraTarget) {
+        guard store.canEditBusinessData, captures.isCurrent(for: store) else { return }
+        let previous = captureTask
+        queuedCaptures += 1
+        let autoSave = settings.autoSaveToAlbum
+        captureTask = Task { @MainActor in
+            await previous?.value
+            defer { queuedCaptures -= 1 }
+            guard !Task.isCancelled, store.canEditBusinessData, captures.isCurrent(for: store) else { return }
+            let newPhotos = await captures.appendBatch(
+                images: images, capturedAt: capturedAt, context: target.context, projectId: target.projectID
+            )
+            guard target.id == captureTarget.id, captures.isCurrent(for: store), !appLock.blocksContent else { return }
+            sessionPhotoIDs.formUnion(newPhotos.map(\.id))
+            selectedIDs = sessionPhotoIDs
+            if autoSave { await saveToAlbum(newPhotos, deferError: true) }
+        }
     }
 
-    @ViewBuilder private var recoverySection: some View {
-        if !captures.recoveryItems.isEmpty {
-            Text(AppLocalization.string("发现可恢复的照片文件")).font(.headline)
-            ForEach(captures.recoveryItems) { item in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(item.summary).font(.caption)
-                    Text(item.availableFileNames.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
-                    HStack {
-                        Button(AppLocalization.string("导出恢复文件")) {
-                            isWorking = true
-                            Task {
-                                defer { isWorking = false }
-                                do {
-                                    let url = try await captures.exportRecovery(id: item.id)
-                                    let cleanup = url.deletingLastPathComponent()
-                                    exportCleanupURL = cleanup
-                                    preparedExport = WatermarkPreparedExport(url: url, cleanupURL: cleanup)
-                                } catch { presentBlockingError(error.localizedDescription) }
-                            }
-                        }
-                        Button(AppLocalization.string("删除未完成草稿"), role: .destructive) { recoveryToDelete = item }
-                    }.buttonStyle(.borderless).disabled(busy)
-                }
-            }
+    private func finishCameraSession() {
+        let pending = captureTask
+        let session = captureTarget.id
+        finishingSession = true
+        Task { @MainActor in
+            await pending?.value
+            defer { finishingSession = false }
+            guard session == captureTarget.id, captures.isCurrent(for: store), !appLock.blocksContent else { return }
+            pendingTransition = settings.autoOpenLogDraft && !sessionPhotoIDs.isEmpty ? .log : nil
+            continueCameraDelivery()
+        }
+    }
+
+    private func continueCameraDelivery() {
+        if let failure = pendingAlbumError {
+            pendingAlbumError = nil
+            presentBlockingError(failure.message, settingsURL: failure.url)
+            return
+        }
+        defer { pendingTransition = nil }
+        switch pendingTransition {
+        case .log:
+            prepareLog(captures.photos.filter { sessionPhotoIDs.contains($0.id) })
+        case .rectification(let id):
+            rectificationInitialID = id
+            rectificationPhoto = captures.photos.last { sessionPhotoIDs.contains($0.id) }
+        case nil:
+            break
         }
     }
 
@@ -329,208 +360,52 @@ struct WatermarkCameraToolView: View {
                 if selectedPhotos.count == 1 {
                     Button(AppLocalization.string("导出照片 JPEG")) { exportSelected(.jpeg) }
                     Button(AppLocalization.string("标注副本")) { annotationPhoto = selectedPhotos.first }
+                        .accessibilityIdentifier("watermark-annotate-copy")
                     Button(AppLocalization.string("关联已有整改")) { rectificationInitialID = nil
                     rectificationPhoto = selectedPhotos.first }
                     Button(AppLocalization.string("新建整改待办")) { prepareTodo() }
                 }
                 Button(AppLocalization.string("删除所选草稿"), role: .destructive) { showClearPhotosConfirm = true }
             } label: { Label(AppLocalization.string("导出与更多操作"), systemImage: "ellipsis.circle") }
+            .accessibilityIdentifier("watermark-photo-actions")
         }
         .buttonStyle(.borderless)
     }
 
-    private func binding<Value>(for keyPath: ReferenceWritableKeyPath<WatermarkCameraSettingsStore, Value>) -> Binding<Value> {
+    func binding<Value>(for keyPath: ReferenceWritableKeyPath<WatermarkCameraSettingsStore, Value>) -> Binding<Value> {
         Binding(get: { settings[keyPath: keyPath] }, set: { settings[keyPath: keyPath] = $0 })
     }
 
     private func openCamera() { requestCamera(rectification: false) }
 
     private func requestCamera(rectification: Bool) {
-        guard !busy else { return }
+        guard !busy, canUseCamera, scenePhase == .active, !appLock.blocksContent else { return }
         guard WatermarkCameraAccess.hasBackCamera else { presentBlockingError(AppLocalization.string("wm_camera_device_unavailable_error"))
         return }
-        Task {
-            guard await WatermarkCameraAccess.requestCameraAccessIfNeeded() else {
-                presentBlockingError(AppLocalization.string("wm_camera_permission_denied_error"), settingsURL: WatermarkCameraAccess.appSettingsURL)
-                return
-            }
-            cameraContext = currentContext
-            if rectification {
-                cameraContext.template = .rectification
-                cameraContext.tag = PhotoTag.rectificationAfter.rawValue
-            }
-            cameraProjectId = settings.selectedProjectId
-            sessionPhotoIDs = []
-            cameraSessionID = UUID()
-            if rectification {
-                pendingRectificationID = nil
-                showRectificationCapture = true
-            } else {
-                showCamera = true
-            }
-        }
-    }
-}
-
-extension WatermarkCameraToolView {
-    private func finishRectificationCapture() {
-        let pending = captureTask
-        let issueID = pendingRectificationID
-        let session = cameraSessionID
-        finishingSession = true
-        Task { @MainActor in
-            await pending?.value
-            defer { finishingSession = false }
-            guard session == cameraSessionID, let issueID,
-                  let photo = captures.photos.last(where: { sessionPhotoIDs.contains($0.id) }) else { return }
-            rectificationInitialID = issueID
-            rectificationPhoto = photo
-        }
+        authorization.begin(projectID: settings.selectedProjectId, rectification: rectification)
     }
 
-    private func handleCapturedImages(_ images: [UIImage], capturedAt: Date) {
-        let previous = captureTask
-        queuedCaptures += 1
-        let context = cameraContext
-        let projectId = cameraProjectId
-        let autoSave = settings.autoSaveToAlbum
-        captureTask = Task { @MainActor in
-            await previous?.value
-            defer { queuedCaptures -= 1 }
-            let previousIDs = Set(captures.photos.map(\.id))
-            _ = await captures.append(images: images, capturedAt: capturedAt, context: context, projectId: projectId)
-            let newPhotos = captures.photos.filter { !previousIDs.contains($0.id) }
-            sessionPhotoIDs.formUnion(newPhotos.map(\.id))
-            selectedIDs = sessionPhotoIDs
-            if autoSave { await saveToAlbum(newPhotos) }
-        }
+    private var canUseCamera: Bool {
+        store.canEditBusinessData && captures.isCurrent(for: store) &&
+            (settings.selectedProjectId.map { store.projectStore.projectsByID[$0] != nil } ?? true)
     }
 
-    private func finishCameraSession() {
-        let pending = captureTask
-        let session = cameraSessionID
-        finishingSession = true
-        Task { @MainActor in
-            await pending?.value
-            defer { finishingSession = false }
-            guard session == cameraSessionID else { return }
-            if settings.autoOpenLogDraft, !sessionPhotoIDs.isEmpty {
-                prepareLog(captures.photos.filter { sessionPhotoIDs.contains($0.id) })
-            }
-        }
-    }
-
-    private func prepareLog(_ photos: [WatermarkCapturedPhoto]) {
-        guard !isWorking else { return }
-        isWorking = true
-        let quality = settings.exportQuality.compression
-        Task {
-            defer { isWorking = false }
-            do {
-                let projectId = try WatermarkCameraBatchService.logProject(for: photos)
-                if let projectId, !store.projects.contains(where: { $0.id == projectId }) { throw WatermarkCameraBatchError.missingProject }
-                let data = try await FileIOTaskRunner.run { try photos.map { try WatermarkCameraBatchService.jpeg($0, compression: quality) } }
-                logProjectId = projectId
-                logPhotos = zip(photos, data).map { photo, data in
-                    DailyLogSeedPhoto(data: data, note: WatermarkCameraLogDraftCoordinator.photoNote(for: photo),
-                        tag: PhotoTag(rawValue: photo.context.tag) ?? .general, capturedAt: photo.capturedAt, sourcePhotoID: photo.id)
-                }
-                logContent = photos.first.map { WatermarkCameraTextBuilder.logDraftContent(tag: $0.context.tag) } ?? ""
-                showLogDraft = true
-            } catch { presentBlockingError(error.localizedDescription) }
-        }
-    }
-
-    private func prepareTodo() {
-        guard let photo = selectedPhotos.first else { return }
-        isWorking = true
-        Task {
-            defer { isWorking = false }
-            do {
-                todoData = try await FileIOTaskRunner.run { try WatermarkCameraBatchService.jpeg(photo, compression: 0.94) }
-                todoProjectId = photo.projectId
-                showTodo = true
-            } catch { presentBlockingError(error.localizedDescription) }
-        }
-    }
-
-    private func exportSelected(_ type: UTType) {
-        guard !busy else { return }
-        let photos = selectedPhotos
-        let quality = settings.exportQuality.compression
-        let format: WatermarkCameraBatchService.FileFormat = type == .pdf ? .pdf : (type == .zip ? .zip : .jpeg)
-        let name = photos.count == 1 ? WatermarkCameraTextBuilder.exportFileName(projectName: photos.first?.context.projectName, capturedAt: photos.first?.capturedAt) : AppLocalization.string("现场照片")
-        isWorking = true
-        workProgress = (0, photos.count)
-        let token = UUID()
-        operationID = token
-        batchTask = Task { @MainActor in
-            defer { operationID = UUID()
-            isWorking = false
-            batchTask = nil
-            workProgress = (0, 0) }
-            let worker = Task.detached(priority: .userInitiated) {
-                try WatermarkCameraBatchService.exportFile(photos, format: format, compression: quality, name: name) { done, total in
-                    Task { @MainActor in if operationID == token { workProgress = (done, total) } }
-                }
-            }
-            do {
-                let file = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
-                guard !Task.isCancelled else { WatermarkCameraBatchService.cleanupExport(at: file.cleanupURL)
-                return }
-                exportCleanupURL = file.cleanupURL
-                preparedExport = file
-            } catch is CancellationError { presentInfo(AppLocalization.string("已取消处理，照片草稿已保留。")) }
-            catch { presentBlockingError(error.localizedDescription) }
-        }
-    }
-
-    private func cleanupExport() {
-        if let url = exportCleanupURL { WatermarkCameraBatchService.cleanupExport(at: url) }
-        exportCleanupURL = nil
-    }
-
-    private func archiveSelected() {
-        guard !busy else { return }
-        let photos = selectedPhotos
-        isWorking = true
-        workProgress = (0, photos.count)
-        batchTask = Task { @MainActor in
-            defer { isWorking = false
-            batchTask = nil
-            workProgress = (0, 0) }
-            var failures = [String]()
-            for (index, photo) in photos.enumerated() {
-                if Task.isCancelled { break }
-                do {
-                    try await WatermarkCameraBatchService.archive(photo, in: store)
-                    await captures.markArchived(id: photo.id)
-                } catch {
-                    failures.append(error.localizedDescription)
-                    await captures.markArchiveFailed(id: photo.id, message: error.localizedDescription)
-                }
-                workProgress = (index + 1, photos.count)
-            }
-            if Task.isCancelled { presentInfo(AppLocalization.string("已取消处理，已完成的归档保留。")) }
-            else if let failure = failures.first { presentBlockingError("\(AppLocalization.string("部分照片未归档，草稿已保留。"))\n\(failure)") }
-            else { presentInfo(AppLocalization.string("所选照片已按拍摄项目归档。")) }
-        }
-    }
-
-    private func saveToAlbum(_ photos: [WatermarkCapturedPhoto]) async {
-        guard !savingAlbumBatch else { return }
-        savingAlbumBatch = true
-        defer { savingAlbumBatch = false }
-        for candidate in photos {
-            guard let photo = captures.photos.first(where: { $0.id == candidate.id }), photo.albumStatus != .completed else { continue }
-            let result = await captures.saveToAlbum(photo: photo, quality: settings.exportQuality)
-            switch result {
-            case .success: break
-            case .blockingError(let message, let url): presentBlockingError(message, settingsURL: url)
+    private func resolveCameraRequest() {
+        guard let request = authorization.consume(
+            projectID: settings.selectedProjectId, canEdit: canUseCamera,
+            locked: appLock.isLocked || scenePhase == .background, ready: scenePhase == .active && !appLock.blocksContent
+        ) else { return }
+        guard request.granted == true, WatermarkCameraAccess.isAuthorized else {
+            presentBlockingError(AppLocalization.string("wm_camera_permission_denied_error"), settingsURL: WatermarkCameraAccess.appSettingsURL)
             return
-            case .error(let message): presentBlockingError(message)
-            return
-            }
+        }
+        captureTarget = WatermarkCameraTarget(request: request, store: store, settings: settings)
+        sessionPhotoIDs = []
+        if request.rectification {
+            pendingRectificationID = nil
+            showRectificationCapture = true
+        } else {
+            showCamera = true
         }
     }
 }

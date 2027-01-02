@@ -9,16 +9,35 @@ func calculatorLocFormat(_ key: String, _ arguments: CVarArg...) -> String {
 }
 
 enum CalculatorFormatting {
+    /// Drafts accept four fractional digits, regardless of the user's display locale.
+    static func materialQuantity(_ value: Double) -> QuantityValue {
+        NumericInputSupport.quantity(String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), value))
+    }
+
+    static func materialVolume(_ cubicMeters: Double) -> (quantity: QuantityValue, unit: String) {
+        if cubicMeters > 0, cubicMeters < 0.001 {
+            return (materialQuantity(cubicMeters * 1000), "L")
+        }
+        return (materialQuantity(cubicMeters), "m³")
+    }
+
+    static func materialVolumeText(_ cubicMeters: Double) -> String {
+        let volume = materialVolume(cubicMeters)
+        return "\(decimal(NSDecimalNumber(decimal: volume.quantity.decimal).doubleValue, maxFractionDigits: 4)) \(volume.unit)"
+    }
+
     static func decimal(
         _ value: Double,
         minFractionDigits: Int = 0,
         maxFractionDigits: Int = 3
     ) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = .current
-        formatter.minimumFractionDigits = minFractionDigits
-        formatter.maximumFractionDigits = maxFractionDigits
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+        Formatters.decimalString(
+            NSNumber(value: value),
+            locale: .current,
+            usesGroupingSeparator: false,
+            minFraction: minFractionDigits,
+            maxFraction: maxFractionDigits
+        ) ?? String(value)
     }
 
     static func fixed(_ value: Double, digits: Int) -> String {
@@ -30,11 +49,14 @@ enum CalculatorFormatting {
     }
 
     static func section(_ value: Double) -> String {
-        decimal(
-            value,
-            minFractionDigits: 0,
-            maxFractionDigits: value.truncatingRemainder(dividingBy: 1) == 0 ? 0 : 1
-        )
+        let maxDigits = value.truncatingRemainder(dividingBy: 1) == 0 ? 0 : 1
+        return Formatters.decimalString(
+            NSNumber(value: value),
+            locale: Locale(identifier: "en_US_POSIX"),
+            usesGroupingSeparator: false,
+            minFraction: 0,
+            maxFraction: maxDigits
+        ) ?? String(value)
     }
 
     static func amperes(_ value: Double, digits: Int = 1) -> String {
@@ -231,7 +253,7 @@ enum CalculatorFormatting {
     ) -> String {
         calculatorLocFormat(
             "%@ × %lld 根",
-            diameterMillimeters(diameter, digits: 0),
+            diameterMillimeters(diameter, digits: 1),
             Int64(count)
         )
     }

@@ -1,11 +1,15 @@
+import AppIntents
+import Combine
 import SwiftUI
 import UIKit
 
 @main
 struct SitekeeperApp: App {
+    @UIApplicationDelegateAdaptor(SitekeeperAppDelegate.self) private var appDelegate
     @State private var store: DataStore
     @State private var scenePhaseTask: Task<Void, Never>?
     @State private var backgroundFlushTask: Task<Void, Never>?
+    @State private var needsAnotherBackgroundFlush = false
     @State private var dayBoundaryRefreshTask: Task<Void, Never>?
     @State private var dueReminderRefreshTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
@@ -67,13 +71,7 @@ struct SitekeeperApp: App {
                 }
 #endif
                 .task { refreshDayAndScheduleBoundaryIfActive() }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
-                    refreshDayAndScheduleBoundaryIfActive()
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
-                    refreshDayAndScheduleBoundaryIfActive()
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                .onReceive(Self.dayChanges()) { _ in
                     refreshDayAndScheduleBoundaryIfActive()
                 }
         }
@@ -89,19 +87,32 @@ struct SitekeeperApp: App {
 #if DEBUG
                     guard !UITestLaunchConfig.isUITestSession else { return }
 #endif
+                    await store.awaitInitialLoad()
+                    guard !Task.isCancelled, store.canEditBusinessData else { return }
+                    if !store.projectDrawings.isEmpty {
+                        AppCADShaderLibrary.prewarmAsync()
+                    }
                     await CloudAutoBackupScheduler.shared.triggerIfNeeded(store: store)
+                    await IncrementalAutoBackupScheduler.shared.triggerIfNeeded(store: store)
                     await DueReminderNotificationScheduler.shared.refreshIfEnabled(
                         snapshot: DueReminderSnapshot(store: store)
                     )
                 }
             case .background, .inactive:
+                guard store.hasPendingPersistenceWork else { break }
+                needsAnotherBackgroundFlush = true
                 guard backgroundFlushTask == nil else { break }
                 backgroundFlushTask = Task { @MainActor in
                     defer { backgroundFlushTask = nil }
                     await BackgroundTaskAssertion.application.run(named: "sitekeeper.final-save") {
-                        await store.flushSave()
-                        if store.hasUnpersistedMutations {
+                        while needsAnotherBackgroundFlush {
+                            needsAnotherBackgroundFlush = false
+                            guard store.hasPendingPersistenceWork else { break }
+                            let revisionBeforeFlush = store.mutationRevision
                             await store.flushSave()
+                            if store.hasUnpersistedMutations, store.mutationRevision > revisionBeforeFlush {
+                                needsAnotherBackgroundFlush = true
+                            }
                         }
                     }
                 }
@@ -123,6 +134,17 @@ struct SitekeeperApp: App {
         }
     }
 
+    static func dayChanges(in center: NotificationCenter = .default) -> some Publisher<Void, Never> {
+        // NotificationCenter delivers on the posting thread, including at midnight.
+        Publishers.Merge3(
+            center.publisher(for: UIApplication.significantTimeChangeNotification),
+            center.publisher(for: .NSSystemTimeZoneDidChange),
+            center.publisher(for: .NSCalendarDayChanged)
+        )
+        .map { _ in () }
+        .receive(on: DispatchQueue.main)
+    }
+
     @MainActor
     private func refreshDayAndScheduleBoundaryIfActive() {
         guard scenePhase == .active else { return }
@@ -141,186 +163,146 @@ struct SitekeeperApp: App {
     }
 }
 
-#if DEBUG
-private enum UITestLaunchConfig {
-    /// Opt in for deterministic functional UI tests on simulator runtimes whose
-    /// animation-idle notification can remain pending after text entry.
-    static let disablesAnimations = ProcessInfo.processInfo.environment["UITEST_DISABLE_ANIMATIONS"] == "1"
+enum SitekeeperQuickAction: String, CaseIterable, Identifiable, Sendable {
+    case newLog
+    case newTodo
+    case watermarkCamera
+    case quickNote
+    case calculators
 
-    private static let resetArguments = ["-uitest-reset-state"]
-    private static let dynamicTypeSizeArgument = "-uitest-dynamic-type-size"
-    private static let knownUITestArguments = [
-        "-uitest-skip-onboarding",
-        "-uitest-reset-state",
-        "-uitest-backup-preview",
-        "-uitest-allow-clear-without-backup",
-        "-uitest-dynamic-type-size"
-    ]
+    var id: String { rawValue }
 
-    static var isUITestSession: Bool {
-        let processInfo = ProcessInfo.processInfo
-        if processInfo.environment.keys.contains(where: { $0.hasPrefix("UITEST_") }) {
-            return true
-        }
-        return knownUITestArguments.contains { processInfo.arguments.contains($0) }
-    }
-
-    static var shouldResetLocalState: Bool {
-        let processInfo = ProcessInfo.processInfo
-        if processInfo.environment["UITEST_RESET_STATE"] == "1" {
-            return true
-        }
-        return resetArguments.contains { processInfo.arguments.contains($0) }
-    }
-
-    static var dynamicTypeSizeOverride: DynamicTypeSize? {
-        let processInfo = ProcessInfo.processInfo
-        if let raw = processInfo.environment["UITEST_DYNAMIC_TYPE_SIZE"] {
-            return DynamicTypeSize.uiTestValue(raw)
-        }
-
-        if let index = processInfo.arguments.firstIndex(of: dynamicTypeSizeArgument),
-           processInfo.arguments.indices.contains(index + 1) {
-            return DynamicTypeSize.uiTestValue(processInfo.arguments[index + 1])
-        }
-
-        return nil
-    }
-
-    static func resetLocalState() {
-        let preferenceStore = UserPreferencesStore.shared
-        if let bundleID = Bundle.main.bundleIdentifier {
-            preferenceStore.removePersistentDomain(forName: bundleID)
-        }
-
-        if let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-            removeLocalStoreFiles(in: documentsDirectory)
-            removeStorageDirectories(in: documentsDirectory)
-        }
-
-        if let applicationSupportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            let quarantineURL = applicationSupportDirectory.appendingPathComponent("FileQuarantine", isDirectory: true)
-            do {
-                _ = try FileOps.removeIfExists(
-                    at: quarantineURL,
-                    context: .init(
-                        event: "ui_test.reset_local_state.remove_quarantine_directory",
-                        category: .fileStorage,
-                        source: "SitekeeperApp.resetLocalState"
-                    )
-                )
-            } catch {
-                StorageIssueLog.recordEvent(
-                    "ui_test.reset_local_state_remove_quarantine_directory_failed",
-                    category: .fileStorage,
-                    details: ["source": "SitekeeperApp.resetLocalState"],
-                    error: error
-                )
-            }
-        }
-
-        StorageIssueLog.clear()
-        preferenceStore.synchronize()
-    }
-
-    private static func removeLocalStoreFiles(in documentsDirectory: URL) {
-        let localStoreFiles = ["sitekeeper.json", "sitekeeper_date_provenance.json"]
-        for fileName in localStoreFiles {
-            let fileURL = documentsDirectory.appendingPathComponent(fileName)
-            do {
-                _ = try FileOps.removeIfExists(
-                    at: fileURL,
-                    context: .init(
-                        event: "ui_test.reset_local_state.remove_store_file",
-                        category: .dataStore,
-                        source: "SitekeeperApp.resetLocalState"
-                    )
-                )
-            } catch {
-                StorageIssueLog.recordEvent(
-                    "ui_test.reset_local_state_remove_file_failed",
-                    category: .dataStore,
-                    details: [
-                        "source": "SitekeeperApp.resetLocalState",
-                        "file_name": fileURL.lastPathComponent
-                    ],
-                    error: error
-                )
-            }
-        }
-    }
-
-    private static func removeStorageDirectories(in documentsDirectory: URL) {
-        // UI tests 需要可重复、可预期的冷启动；这里直接清空目录，避免大批量隔离迁移导致启动超时。
-        let storageDirectories = [
-            "Photos",
-            "PhotoThumbnails",
-            "Drawings",
-            "ProjectDocuments",
-            "QuickNoteAttachments",
-            "BusinessDrafts",
-            ".sqlite-candidates"
-        ]
-        for directoryName in storageDirectories {
-            let directoryURL = documentsDirectory.appendingPathComponent(directoryName, isDirectory: true)
-            do {
-                _ = try FileOps.removeIfExists(
-                    at: directoryURL,
-                    context: .init(
-                        event: "ui_test.reset_local_state.remove_storage_directory",
-                        category: .fileStorage,
-                        source: "SitekeeperApp.resetLocalState"
-                    )
-                )
-            } catch {
-                StorageIssueLog.recordEvent(
-                    "ui_test.reset_local_state_remove_storage_directory_failed",
-                    category: .fileStorage,
-                    details: [
-                        "source": "SitekeeperApp.resetLocalState",
-                        "directory": directoryName
-                    ],
-                    error: error
-                )
-            }
-        }
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == "sitekeeper",
+              url.host?.lowercased() == "action" else { return nil }
+        let name = url.pathComponents.dropFirst().first ?? ""
+        self.init(rawValue: name)
     }
 }
-#endif
 
-private extension DynamicTypeSize {
-    static func uiTestValue(_ rawValue: String) -> DynamicTypeSize? {
-        let key = rawValue
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+extension Notification.Name {
+    static let sitekeeperQuickActionRequested = Notification.Name("com.chengjinfang.sitekeeper.quickActionRequested")
+}
 
-        switch key {
-        case "xsmall", "x-small", ".xsmall", "uictcontentsizecategoryxs":
-            return .xSmall
-        case "small", ".small", "uictcontentsizecategorys":
-            return .small
-        case "medium", ".medium", "uictcontentsizecategorym":
-            return .medium
-        case "large", ".large", "uictcontentsizecategoryl":
-            return .large
-        case "xlarge", "x-large", ".xlarge", "uictcontentsizecategoryxl":
-            return .xLarge
-        case "xxlarge", "xx-large", ".xxlarge", "uictcontentsizecategoryxxl":
-            return .xxLarge
-        case "xxxlarge", "xxx-large", ".xxxlarge", "uictcontentsizecategoryxxxl":
-            return .xxxLarge
-        case "accessibility1", "a1", ".accessibility1", "uictcontentsizecategoryaccessibilitym":
-            return .accessibility1
-        case "accessibility2", "a2", ".accessibility2", "uictcontentsizecategoryaccessibilityl":
-            return .accessibility2
-        case "accessibility3", "a3", ".accessibility3", "uictcontentsizecategoryaccessibilityxl":
-            return .accessibility3
-        case "accessibility4", "a4", ".accessibility4", "uictcontentsizecategoryaccessibilityxxl":
-            return .accessibility4
-        case "accessibility5", "a5", ".accessibility5", "axxxl", "uictcontentsizecategoryaccessibilityxxxl":
-            return .accessibility5
-        default:
-            return nil
-        }
+@MainActor
+final class SitekeeperQuickActionBridge {
+    static let shared = SitekeeperQuickActionBridge()
+    private var pendingAction: SitekeeperQuickAction?
+    private let center: NotificationCenter
+
+    init(center: NotificationCenter = .default) {
+        self.center = center
+    }
+
+    func enqueue(_ action: SitekeeperQuickAction) {
+        pendingAction = action
+    }
+
+    func trigger(_ action: SitekeeperQuickAction) {
+        pendingAction = action
+        center.post(name: .sitekeeperQuickActionRequested, object: action.rawValue)
+    }
+
+    func consumePending() -> SitekeeperQuickAction? {
+        defer { pendingAction = nil }
+        return pendingAction
+    }
+}
+
+enum SitekeeperIntentDispatcher {
+    @TaskLocal static var receiver: SitekeeperQuickActionBridge?
+
+    @MainActor
+    static func trigger(_ action: SitekeeperQuickAction) {
+        (receiver ?? .shared).trigger(action)
+    }
+}
+
+struct NewDailyLogAppIntent: AppIntent {
+    static let title: LocalizedStringResource = "intent.newLog.title"
+    static let description = IntentDescription("intent.newLog.description")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        SitekeeperIntentDispatcher.trigger(.newLog)
+        return .result()
+    }
+}
+
+struct NewSiteTodoAppIntent: AppIntent {
+    static let title: LocalizedStringResource = "intent.newTodo.title"
+    static let description = IntentDescription("intent.newTodo.description")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        SitekeeperIntentDispatcher.trigger(.newTodo)
+        return .result()
+    }
+}
+
+struct OpenWatermarkCameraAppIntent: AppIntent {
+    static let title: LocalizedStringResource = "intent.watermark.title"
+    static let description = IntentDescription("intent.watermark.description")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        SitekeeperIntentDispatcher.trigger(.watermarkCamera)
+        return .result()
+    }
+}
+
+struct OpenQuickNoteAppIntent: AppIntent {
+    static let title: LocalizedStringResource = "intent.quickNote.title"
+    static let description = IntentDescription("intent.quickNote.description")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        SitekeeperIntentDispatcher.trigger(.quickNote)
+        return .result()
+    }
+}
+
+struct SitekeeperAppShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: NewDailyLogAppIntent(),
+            phrases: [
+                "New log in \(.applicationName)",
+                "Write daily log in \(.applicationName)"
+            ],
+            shortTitle: "intent.newLog.title",
+            systemImageName: "book.pages.fill"
+        )
+        AppShortcut(
+            intent: NewSiteTodoAppIntent(),
+            phrases: [
+                "New todo in \(.applicationName)",
+                "Add site todo in \(.applicationName)"
+            ],
+            shortTitle: "intent.newTodo.title",
+            systemImageName: "checklist"
+        )
+        AppShortcut(
+            intent: OpenWatermarkCameraAppIntent(),
+            phrases: [
+                "Take watermark photo in \(.applicationName)",
+                "Open watermark camera in \(.applicationName)"
+            ],
+            shortTitle: "intent.watermark.title",
+            systemImageName: "camera.fill"
+        )
+        AppShortcut(
+            intent: OpenQuickNoteAppIntent(),
+            phrases: [
+                "New quick note in \(.applicationName)",
+                "Open quick notes in \(.applicationName)"
+            ],
+            shortTitle: "intent.quickNote.title",
+            systemImageName: "note.text.badge.plus"
+        )
     }
 }

@@ -1,4 +1,6 @@
 import Foundation
+import SitekeeperModel
+import os
 import SwiftUI
 
 struct WidgetSignal {
@@ -41,7 +43,12 @@ func widgetLocalizedUpdate(_ key: String, _ value: String) -> String {
 
 enum WidgetDeepLinkURL {
     static let todos = staticURL("sitekeeper://widget/todos")
+    static let projects = staticURL("sitekeeper://widget/projects")
     static let lowStock = staticURL("sitekeeper://widget/low-stock")
+    static let newLog = staticURL("sitekeeper://action/newLog")
+    static let newTodo = staticURL("sitekeeper://action/newTodo")
+    static let watermarkCamera = staticURL("sitekeeper://action/watermarkCamera")
+    static let quickNote = staticURL("sitekeeper://action/quickNote")
     static let missingReceipt = staticURL("sitekeeper://widget/missing-receipt")
     static let backupOverdue = staticURL("sitekeeper://widget/backup-overdue")
     static let priceSpike = staticURL("sitekeeper://widget/price-spike")
@@ -180,17 +187,42 @@ func widgetText(_ key: String) -> String {
 }
 
 enum WidgetLocalizedText {
+    private static let bundleCache = OSAllocatedUnfairLock(initialState: [String: Bundle]())
+
+    static func resolvedResourceLanguage(for code: String) -> String {
+        let normalized = code
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        if normalized.hasPrefix("zh-hant")
+            || normalized.hasPrefix("zh-tw")
+            || normalized.hasPrefix("zh-hk")
+            || normalized.hasPrefix("zh-mo") {
+            return "zh-Hant"
+        }
+        if normalized.hasPrefix("zh") {
+            return "zh-Hans"
+        }
+        return "en"
+    }
+
     static func string(for key: String) -> String {
-        let isChinese = WidgetDataStore.languageCode.lowercased().hasPrefix("zh")
-        let resource = isChinese ? "zh-Hans" : "en"
-        let bundle = Bundle.main.path(forResource: resource, ofType: "lproj")
-            .flatMap(Bundle.init(path:)) ?? .main
+        let resource = resolvedResourceLanguage(for: WidgetDataStore.languageCode)
+        let bundle = bundleCache.withLock { cache -> Bundle in
+            if let cached = cache[resource] {
+                return cached
+            }
+            let resolved = Bundle.main.path(forResource: resource, ofType: "lproj")
+                .flatMap(Bundle.init(path:)) ?? .main
+            cache[resource] = resolved
+            return resolved
+        }
         return bundle.localizedString(forKey: key, value: key, table: nil)
     }
 }
 
 extension Color {
-    static var appWarning: Color { Color(red: 1.0, green: 0.58, blue: 0.0) }
-    static var appSuccess: Color { Color(red: 0.20, green: 0.74, blue: 0.35) }
-    static var appRisk: Color { Color(red: 0.90, green: 0.26, blue: 0.21) }
+    static var appWarning: Color { Color(red: 0.710, green: 0.384, blue: 0.000) }
+    static var appSuccess: Color { Color(red: 0.078, green: 0.478, blue: 0.282) }
+    static var appRisk: Color { Color(red: 0.788, green: 0.165, blue: 0.165) }
 }

@@ -2,9 +2,136 @@ import Foundation
 import Testing
 @testable import sitekeeper
 
+@Suite(.serialized, SharedSandbox())
 struct BackupRestoreJournalTests {
     private enum SimulatedTermination: Error { case stopped }
 
+    @Test func startupRecoversInterruptedAttachmentOnlySessionExactlyOnce() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let recovery = BackupArchiveRestoreJournal.AttachmentRecovery(directory: fixture.root)
+        let session = try BackupArchiveRestoreJournal.begin(
+            stageRoot: fixture.stage, storeURL: recovery.storeURL, metadataAfter: nil, policy: .restoreAll
+        )
+        _ = try session.commitFiles()
+        try recovery.recoverAtStartup()
+        try fixture.expectOriginalFiles()
+        let parent = BackupArchiveRestoreJournal.transactionsRoot(for: recovery.storeURL)
+        let active = parent.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
+        try recovery.recoverAtStartup()
+        #expect(FileManager.default.fileExists(atPath: active.path))
+    }
+
+    @Test func commitSpaceMustCoverRollbackAndInstallBeforeWriting() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        // Allow metadata and some copies, but not the entire planned transaction.
+        #expect(throws: CocoaError.self) {
+            try BackupArchiveRestoreJournal.begin(
+                stageRoot: fixture.stage, storeURL: fixture.storeURL, metadataAfter: fixture.after,
+                policy: .restoreAll, availableSpace: { _ in 100 * 1024 }
+            )
+        }
+        try fixture.expectOriginalFiles()
+        #expect(FileManager.default.fileExists(atPath: fixture.stage.path))
+    }
+
+    @Test func restoreBudgetIncludesCopiesPreservedByRecoveryAndMigration() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let overhead = 16 * 1024
+        let attachments = fixture.names.count * (fixture.oldFile.count + fixture.newFile.count + 2 * overhead)
+        let regularBudget = 2 * fixture.before.count + 2 * fixture.after.count + 4 * overhead + attachments
+        let requiredBudget = regularBudget + 2 * (fixture.before.count + overhead)
+        #expect(throws: CocoaError.self) {
+            try BackupArchiveRestoreJournal.begin(
+                stageRoot: fixture.stage, storeURL: fixture.storeURL, metadataAfter: fixture.after,
+                policy: .restoreAll, originalMetadataPreservations: 2, availableSpace: { _ in requiredBudget - 1 }
+            )
+        }
+        try fixture.expectOriginalFiles()
+        let journal = try BackupArchiveRestoreJournal.begin(
+            stageRoot: fixture.stage, storeURL: fixture.storeURL, metadataAfter: fixture.after,
+            policy: .restoreAll, originalMetadataPreservations: 2, availableSpace: { _ in requiredBudget }
+        )
+        try journal.rollback()
+        try fixture.expectOriginalFiles()
+    }
+
+    @MainActor
+    @Test(arguments: [ImportMode.overwrite, .merge])
+    func legacyMaterialPhotosRoundTripWithoutChangingTheirBytes(mode: ImportMode) async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = DataStore(storageDirectory: fixture.root)
+        await store.awaitInitialLoad()
+        let before = store.makeSnapshot(includePhotoFiles: false)
+        var incoming = try JSONDecoder().decode(BackupSnapshot.self, from: fixture.after)
+        let photo = Data(repeating: 42, count: MaterialSheetPhotoBudget.maximumPhotoBytes + 1)
+        let rows = (0..<17).map { MaterialSheetDraftItem(name: "Sample \($0)", attachmentData: photo) }
+        incoming.materialSheetDrafts = [MaterialSheetDraft(items: rows)]
+        let archive = try BackupArchiveService.makeArchive(from: incoming)
+        defer { try? FileManager.default.removeItem(at: archive.fileURL) }
+        let preview = try BackupArchiveService.previewBackup(from: archive.fileURL)
+        _ = try await BackupImportCoordinator.commitAndPersistImport(
+            restoreTransaction: fixture.transaction(), importedSnapshot: preview.snapshot,
+            previousSnapshot: before, importMode: mode, store: store, sourceFileName: "fixture.zip"
+        )
+        let reloaded = DataStore(storageDirectory: fixture.root)
+        await reloaded.awaitInitialLoad()
+        #expect(reloaded.materialSheetDrafts.first?.items.compactMap(\.attachmentData) == Array(repeating: photo, count: 17))
+    }
+
+    @MainActor
+    @Test(arguments: [false, true])
+    func combiningLegacyPhotosKeepsTheResultWithinTheExportBudget(atLimit: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = DataStore(storageDirectory: fixture.root)
+        await store.awaitInitialLoad()
+        // Two equal photos at 3/8 of the budget each fill the index after Base64
+        // encoding, before any JSON overhead. Smaller legacy pairs now fit v3.
+        let bytes = atLimit ? Int(BackupArchiveLimits.backup.maximumMetadataBytes / 8 * 3) : 6 * 1024 * 1024
+        let photo = Data(repeating: 21, count: bytes)
+        let localDraft = MaterialSheetDraft(items: [MaterialSheetDraftItem(name: "Local photo", attachmentData: photo)])
+        store.replaceMaterialSheetDrafts([localDraft])
+        store.cancelScheduledSave()
+        let before = store.makeSnapshot(includePhotoFiles: false)
+        var incoming = try JSONDecoder().decode(BackupSnapshot.self, from: fixture.after)
+        incoming.materialSheetDrafts = [MaterialSheetDraft(items: [MaterialSheetDraftItem(name: "Incoming photo", attachmentData: photo)])]
+        let archive = try BackupArchiveService.makeArchive(from: incoming)
+        defer { try? FileManager.default.removeItem(at: archive.fileURL) }
+        let preview = try BackupArchiveService.previewBackup(from: archive.fileURL)
+
+        if !atLimit {
+            _ = try await BackupImportCoordinator.commitAndPersistImport(
+                restoreTransaction: fixture.transaction(), importedSnapshot: preview.snapshot,
+                previousSnapshot: before, importMode: .merge, store: store, sourceFileName: "fixture.zip"
+            )
+            let reloaded = DataStore(storageDirectory: fixture.root)
+            await reloaded.awaitInitialLoad()
+            let exported = try BackupArchiveService.encodeMetadata(reloaded.makeSnapshot(includePhotoFiles: false))
+            let restored = try BackupArchiveService.decodeJSONSnapshot(from: exported)
+            #expect(restored.materialSheetDrafts.count == 2)
+            #expect(restored.materialSheetDrafts.flatMap(\.items).compactMap(\.attachmentData) == [photo, photo])
+            return
+        }
+        await #expect(throws: SimpleZipArchiveReader.ZipReadError.self) {
+            try await BackupImportCoordinator.commitAndPersistImport(
+                restoreTransaction: fixture.transaction(), importedSnapshot: preview.snapshot,
+                previousSnapshot: before, importMode: .merge, store: store, sourceFileName: "fixture.zip"
+            )
+        }
+        #expect(store.materialSheetDrafts.map(\.id) == [localDraft.id])
+        #expect(store.materialSheetDrafts.first?.items.first?.attachmentData == photo)
+        try fixture.expectOriginalFiles()
+    }
+}
+
+// MARK: - Restart, rollback and journal failures
+
+extension BackupRestoreJournalTests {
     @Test func restartRollsBackEachPreMetadataInterruption() async throws {
         for point in [BackupArchiveRestoreJournal.FaultPoint.prepared, .afterReplace(0), .filesCommitted] {
             let fixture = try Fixture()
@@ -112,8 +239,8 @@ struct BackupRestoreJournalTests {
         let cleared = await store.clearAllBusinessDataAsync(deleteStoredFiles: true)
         #expect(!cleared)
         #expect(store.projects.first?.name == "After")
-        #expect(throws: (any Error).self) {
-            _ = try StorageCleanupExecutionService.cleanupProjectFiles(
+        await #expect(throws: (any Error).self) {
+            _ = try await StorageCleanupExecutionService.cleanupProjectFiles(
                 store: store, projectId: UUID(), category: .all, retentionDays: 7,
                 summary: "must reject", videoFileExtensions: [], drawingSourceFileExtensions: []
             )

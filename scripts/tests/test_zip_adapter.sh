@@ -12,6 +12,7 @@ mkdir -p "$TASK_DIR/Sources/sitekeeper" "$TASK_DIR/Tests/ArchiveTests"
 cp "$ROOT_DIR"/Sources/Shared/Services/Archiving/*.swift "$TASK_DIR/Sources/sitekeeper/"
 cp "$ROOT_DIR/Sources/Shared/Services/Backups/BackupArchiveLimits.swift" "$TASK_DIR/Sources/sitekeeper/"
 cp "$ROOT_DIR/Tests/ZipArchiveInteropTests.swift" "$TASK_DIR/Tests/ArchiveTests/"
+cp "$ROOT_DIR/Tests/Support/LegacyBackupZipFixtureData.swift" "$TASK_DIR/Tests/ArchiveTests/"
 cat > "$TASK_DIR/Package.swift" <<'SWIFT'
 // swift-tools-version: 6.0
 import Foundation

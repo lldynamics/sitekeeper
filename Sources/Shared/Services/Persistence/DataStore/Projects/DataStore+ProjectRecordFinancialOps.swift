@@ -3,16 +3,12 @@ import Foundation
 @MainActor
 extension DataStore {
     func appendProjectFinancialRecord(_ record: ProjectFinancialRecord) {
-        replaceProjectFinancialRecords(projectFinancialRecords + [record])
+        projectStore.appendFinancialRecordIncremental(record)
     }
 
     @discardableResult
     func updateProjectFinancialRecord(_ record: ProjectFinancialRecord) -> Bool {
-        var current = projectFinancialRecords
-        guard let index = current.firstIndex(where: { $0.id == record.id }) else { return false }
-        current[index] = record
-        replaceProjectFinancialRecords(current)
-        return true
+        projectStore.updateFinancialRecordIncremental(record)
     }
 
     @discardableResult
@@ -28,7 +24,7 @@ extension DataStore {
     }
 
     func mergeProjectFinancialRecordsByID(_ records: [ProjectFinancialRecord]) {
-        replaceProjectFinancialRecords(mergedProjectRecordElementsByID(projectFinancialRecords, with: records))
+        replaceProjectFinancialRecords(mergedUniqueByID(projectFinancialRecords, with: records))
     }
 
     @discardableResult
@@ -38,7 +34,7 @@ extension DataStore {
         deferredFileCleanup: DataStoreDeferredFileCleanup? = nil,
         recordsAuditImmediately: Bool = false
     ) -> DataStoreRemovalResult<ProjectFinancialRecord> {
-        removeProjectRecordElements(
+        var result = removeElements(
             from: projectFinancialRecords,
             ids: ids,
             id: \.id,
@@ -47,5 +43,47 @@ extension DataStore {
             deferredFileCleanup: deferredFileCleanup,
             recordsAuditImmediately: recordsAuditImmediately
         )
+        if !result.isEmpty {
+            let removedIDs = Set(result.removed.map(\.id))
+            var labor = laborRecords
+            for index in labor.indices {
+                guard let id = labor[index].linkedFinancialRecordID, removedIDs.contains(id) else { continue }
+                result.laborFinancialLinks[labor[index].id] = id
+                labor[index].linkedFinancialRecordID = nil
+            }
+            if !result.laborFinancialLinks.isEmpty { replaceLaborRecords(labor) }
+            var documents = projectDocuments
+            for index in documents.indices {
+                guard let id = documents[index].linkedFinancialRecordId, removedIDs.contains(id) else { continue }
+                result.documentFinancialLinks[documents[index].id] = id
+                documents[index].linkedFinancialRecordId = nil
+            }
+            if !result.documentFinancialLinks.isEmpty { replaceProjectDocuments(documents) }
+        }
+        return result
+    }
+
+    func restoreProjectFinancialRecords(from deletion: DataStoreRemovalResult<ProjectFinancialRecord>) {
+        replaceProjectFinancialRecords(deletion.restoredItems(current: projectFinancialRecords, id: \.id))
+        restoreFinancialLaborLinks(deletion.laborFinancialLinks)
+        guard !deletion.documentFinancialLinks.isEmpty else { return }
+        let lookup = Dictionary(projectFinancialRecords.map { ($0.id, $0.projectId) }, uniquingKeysWith: { first, _ in first })
+        var documents = projectDocuments
+        for index in documents.indices where documents[index].linkedFinancialRecordId == nil {
+            guard let id = deletion.documentFinancialLinks[documents[index].id], lookup[id] == documents[index].projectId else { continue }
+            documents[index].linkedFinancialRecordId = id
+        }
+        replaceProjectDocuments(documents)
+    }
+
+    func restoreFinancialLaborLinks(_ links: [UUID: UUID]) {
+        guard !links.isEmpty else { return }
+        let lookup = Dictionary(projectFinancialRecords.map { ($0.id, $0.projectId) }, uniquingKeysWith: { first, _ in first })
+        var labor = laborRecords
+        for index in labor.indices where labor[index].linkedFinancialRecordID == nil {
+            guard let id = links[labor[index].id], let projectID = lookup[id], projectID == labor[index].projectId else { continue }
+            labor[index].linkedFinancialRecordID = id
+        }
+        replaceLaborRecords(labor)
     }
 }

@@ -74,9 +74,15 @@ struct StorageCleanupTrashSection: View {
             Text(StorageCleanupSectionCopy.cleanupBatchLabel)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text(StorageCleanupSectionCopy.recoverableUntil(Formatters.date.string(from: batch.expiresAt)))
-            .font(.caption2)
-            .foregroundStyle(.secondary)
+            if batch.interrupted == true {
+                Text(AppLocalization.string("上次操作未完成，文件已保留。请恢复并核对记录。"))
+                    .font(.caption2)
+                    .foregroundStyle(.appWarning)
+            } else {
+                Text(StorageCleanupSectionCopy.recoverableUntil(Formatters.date.string(from: batch.expiresAt)))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
 
             HStack {
                 Button {
@@ -86,12 +92,14 @@ struct StorageCleanupTrashSection: View {
                 }
                 .buttonStyle(.bordered)
 
-                Button(role: .destructive) {
-                    onPermanentlyDeleteCleanupTrash(batch)
-                } label: {
-                    Label(StorageCleanupSectionCopy.permanentDeleteActionTitle, systemImage: "trash")
+                if batch.interrupted != true {
+                    Button(role: .destructive) {
+                        onPermanentlyDeleteCleanupTrash(batch)
+                    } label: {
+                        Label(StorageCleanupSectionCopy.permanentDeleteActionTitle, systemImage: "trash")
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
             }
             .font(.caption)
         }

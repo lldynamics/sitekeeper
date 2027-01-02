@@ -1,6 +1,38 @@
 import XCTest
 
 extension SitekeeperUITests {
+    func overwriteConfirmationShortcut(in app: XCUIApplication) -> XCUIElement? {
+        let confirmations = app.buttons.matching(identifier: "ui-test-overwrite-confirm")
+        XCTAssertTrue(confirmations.firstMatch.waitForExistence(timeout: 5))
+        // The wide page also exposes this action behind the open menu.
+        // Large text can push the menu's own button below the visible rows.
+        var shortcut = confirmations.allElementsBoundByIndex.first(where: { $0.isHittable })
+        for title in ["导出交付", "健康检查", "审计"] where shortcut == nil {
+            let rows = app.buttons.matching(identifier: title)
+            guard let row = rows.allElementsBoundByIndex.first(where: { $0.isHittable }) else { continue }
+            row.swipeUp()
+            shortcut = confirmations.allElementsBoundByIndex.first(where: { $0.isHittable })
+        }
+        return shortcut
+    }
+
+    func assertLocalDataCleared(_ app: XCUIApplication) {
+        let result = app.staticTexts["clear-local-data-result"]
+        if !result.waitForExistence(timeout: 2) {
+            // With large text the clear button can be the last visible row.
+            // Load the result below its warning in the same settings list.
+            let settings = app.collectionViews.containing(.button, identifier: "清空本机全部数据（需先备份）").firstMatch
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+            let start = settings.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.75))
+            let end = settings.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.3))
+            for _ in 0..<3 where !result.exists {
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+            }
+        }
+        XCTAssertTrue(result.waitForExistence(timeout: 15))
+        XCTAssertEqual(result.label, "本机数据已清空")
+    }
+
     func testStorageFailureBlocksEditingAndRetryPreservesExistingProject() {
         let app = launchStorageFailureFixture()
         let alert = app.alerts["数据读写异常"]
@@ -46,7 +78,7 @@ extension SitekeeperUITests {
     func testClearAllIncludesTrialCopyAndKeepsItWhenCancelled() {
         let app = launchApp(resetState: true, allowClearWithoutBackup: true)
         openSafetySettings(app)
-        app.buttons["repository-workspace-entry"].tap()
+        button(app, identifier: "repository-workspace-entry", scrollingAttempts: 6).tap()
         let create = app.buttons["repository-workspace-create"]
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         create.tap()
@@ -57,12 +89,10 @@ extension SitekeeperUITests {
         XCTAssertTrue(copy.waitForExistence(timeout: 10))
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
         openClearConfirmation(app)
-        XCTAssertTrue(app.staticTexts["- 试用副本 1 条"].exists)
-        let warning = app.descendants(matching: .any)["clear-repository-copies-warning"]
-        XCTAssertTrue(warning.exists)
+        assertTrialCopyWarning(app)
         clearDataConfirmationAction(app, title: "取消").tap()
         XCTAssertTrue(app.textFields["确认删除数据"].waitForNonExistence(timeout: 5))
-        app.buttons["repository-workspace-entry"].tap()
+        button(app, identifier: "repository-workspace-entry", scrollingAttempts: 6).tap()
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
         openClearConfirmation(app)
@@ -71,25 +101,42 @@ extension SitekeeperUITests {
         phrase.typeText("确认删除数据")
         clearDataConfirmationAction(app, title: "确认清空").tap()
         XCTAssertTrue(phrase.waitForNonExistence(timeout: 15))
-        let result = app.staticTexts["clear-local-data-result"]
-        XCTAssertTrue(result.waitForExistence(timeout: 15))
-        XCTAssertEqual(result.label, "本机数据已清空")
-        app.buttons["repository-workspace-entry"].tap()
+        assertLocalDataCleared(app)
+        button(app, identifier: "repository-workspace-entry", scrollingAttempts: 6).tap()
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         XCTAssertFalse(copy.exists)
         app.terminate()
         _ = launchApp(resetState: false)
         openSafetySettings(app)
-        app.buttons["repository-workspace-entry"].tap()
+        button(app, identifier: "repository-workspace-entry", scrollingAttempts: 6).tap()
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         XCTAssertFalse(copy.exists)
         attachScreenshot(app, named: "clear-all-removes-trial-copies-after-relaunch")
     }
 
+    private func assertTrialCopyWarning(_ app: XCUIApplication) {
+        // The sheet initially focuses the confirmation field. On iPad the
+        // keyboard can scroll the copy count above the accessibility viewport.
+        let form = app.scrollViews.containing(.textField, identifier: "确认删除数据").firstMatch
+        XCTAssertTrue(form.waitForExistence(timeout: 5))
+        let copyCount = app.staticTexts["- 试用副本 1 条"]
+        for _ in 0..<3 {
+            if copyCount.waitForExistence(timeout: 1) { break }
+            form.swipeDown()
+        }
+        XCTAssertTrue(copyCount.waitForExistence(timeout: 3), form.debugDescription)
+        let warning = app.descendants(matching: .any)["clear-repository-copies-warning"]
+        for _ in 0..<3 {
+            if warning.waitForExistence(timeout: 1) { break }
+            form.swipeUp()
+        }
+        XCTAssertTrue(warning.waitForExistence(timeout: 3))
+    }
+
     func testIndividualTrialCopyDeleteKeepsOtherCopy() {
         let app = launchApp(resetState: true)
         openSafetySettings(app)
-        app.buttons["repository-workspace-entry"].tap()
+        button(app, identifier: "repository-workspace-entry", scrollingAttempts: 6).tap()
         let create = app.buttons["repository-workspace-create"]
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         for _ in 0..<2 {
@@ -131,7 +178,7 @@ extension SitekeeperUITests {
         app.terminate()
         _ = launchApp(resetState: false)
         openSafetySettings(app)
-        app.buttons["repository-workspace-entry"].tap()
+        button(app, identifier: "repository-workspace-entry", scrollingAttempts: 6).tap()
         XCTAssertTrue(app.buttons[survivor].waitForExistence(timeout: 5))
         XCTAssertEqual(copies.count, 1)
     }
@@ -153,7 +200,7 @@ extension SitekeeperUITests {
     }
 
     private func openClearConfirmation(_ app: XCUIApplication) {
-        app.buttons["清空本机全部数据（需先备份）"].tap()
+        button(app, identifier: "清空本机全部数据（需先备份）", scrollingAttempts: 6).tap()
         let next = app.buttons["继续清空"]
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         next.tap()

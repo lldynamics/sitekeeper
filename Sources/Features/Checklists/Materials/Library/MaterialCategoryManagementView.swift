@@ -140,6 +140,7 @@ struct MaterialCategoryManagementView: View {
     }
 
     private func migrateCategory(from source: String, to target: String) {
+        guard store.canEditBusinessData else { return }
         let normalizedSource = normalizedCategory(source)
         let normalizedTarget = normalizedCategory(target)
         guard !normalizedSource.isEmpty, !normalizedTarget.isEmpty, normalizedSource != normalizedTarget else { return }
@@ -153,6 +154,13 @@ struct MaterialCategoryManagementView: View {
         if didUpdateUserMaterials {
             store.replaceUserMaterials(updatedUserMaterials)
         }
+        var deleted = store.deletedUserMaterials
+        var changed = false
+        for index in deleted.indices where normalizedCategory(deleted[index].category) == normalizedSource {
+            deleted[index].category = normalizedTarget
+            changed = true
+        }
+        if changed { store.replaceDeletedUserMaterials(deleted) }
         let materialPriceEntriesToMigrate = store.materialPriceEntries.filter {
             normalizedCategory($0.category) == normalizedSource
         }

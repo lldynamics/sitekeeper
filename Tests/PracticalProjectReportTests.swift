@@ -127,7 +127,18 @@ struct PracticalProjectReportTests {
         let data = ReportBuilder.makeFieldReportPDF(report, title: "Test")
         let document = try #require(PDFDocument(data: data))
         #expect(document.pageCount > 1)
-        #expect(pdfText(data).filter { !$0.isWhitespace }.contains(text.filter { !$0.isWhitespace }))
+        // PDFKit returns each page number between the two halves of a split line.
+        // Require the exact footer on every page before joining the entire body.
+        var body = ""
+        for index in 0..<document.pageCount {
+            let page = try #require(document.page(at: index)?.string)
+            let compact = page.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
+            let footer = "\(index + 1)/\(document.pageCount)"
+            try #require(compact.hasSuffix(footer))
+            body += compact.dropLast(footer.count)
+        }
+        #expect(body.contains(text.filter { !$0.isWhitespace }))
+        #expect(body.components(separatedBy: "施工记录longtext").count == 651)
     }
 
     @Test func missingSelectedPhotoProducesExplicitCoverAndKeepsOtherPeriodsOut() async throws {
@@ -135,10 +146,160 @@ struct PracticalProjectReportTests {
         let log = DailyLog(date: date("2026-10-01"), weather: "", content: "", workers: 1,
                            photos: [LogPhoto(fileName: "missing-\(UUID().uuidString).jpg")], projectId: project.id)
         let report = ProjectFieldReport(project: project, period: period(), logs: [log], todos: [], tasks: [])
-        let data = await ReportBuilder.makeFieldReportPhotosPDF(report, selectedPhotoIDs: [report.photos[0].id, "outside-period"])
+        let preview = try await ProjectReportPreviewFile.prepare(name: "field-report-photos") {
+            #expect(!Thread.isMainThread)
+            return try ReportBuilder.makeFieldReportPhotosPDF(report, selectedPhotoIDs: [report.photos[0].id, "outside-period"])
+        }
+        defer { ExportFileURLPreparer.cleanup(fileURL: preview.url) }
+        let data = try Data(contentsOf: preview.url)
+        #expect(data == preview.data)
         let document = try #require(PDFDocument(data: data))
         #expect(document.pageCount == 2)
+        try verifyContinuousPageNumbers(document)
         let text = pdfText(data)
         #expect(text.contains(ReportBuilder.loc("照片文件缺失")))
+    }
+
+    @Test func photoReportRequiresEverySelectedPageAndRejectsStaleSelections() throws {
+        let project = Project(name: "A", location: "")
+        let photos = (0..<7).map { LogPhoto(fileName: "missing-\(UUID().uuidString)-\($0).jpg") }
+        let log = DailyLog(date: date("2026-10-01"), weather: "", content: "", workers: 1, photos: photos, projectId: project.id)
+        let report = ProjectFieldReport(project: project, period: period(), logs: [log], todos: [], tasks: [])
+        let data = try ReportBuilder.makeFieldReportPhotosPDF(report, selectedPhotoIDs: Set(report.photos.map(\.id)))
+        let document = try #require(PDFDocument(data: data))
+        #expect(document.pageCount == 3)
+        try verifyContinuousPageNumbers(document)
+        #expect(throws: ReportBuilder.FieldReportError.incompletePhotoPDF) {
+            try ReportBuilder.makeFieldReportPhotosPDF(report, selectedPhotoIDs: ["stale"])
+        }
+    }
+
+    @Test func corruptOrIncompletePhotoPDFNeverFallsBackToCoverOnly() {
+        let cover = ReportBuilder.pdfData(lines: ["Cover"])
+        let photos = ReportBuilder.pdfData(lines: ["Photo page"])
+        let failure = ReportBuilder.FieldReportError.incompletePhotoPDF
+        #expect(throws: failure) { try ReportBuilder.mergeFieldReportPhotos(Data(), photoData: photos, photoCount: 1) }
+        #expect(throws: failure) { try ReportBuilder.mergeFieldReportPhotos(cover, photoData: Data(), photoCount: 1) }
+        #expect(throws: failure) { try ReportBuilder.mergeFieldReportPhotos(cover, photoData: photos, photoCount: 7) }
+        #expect(throws: failure) {
+            try ReportBuilder.mergeFieldReportPhotos(cover, photoData: photos, photoCount: 1, expectedCoverPages: 2)
+        }
+        #expect(throws: failure) {
+            try ReportBuilder.mergeFieldReportPhotos(cover, photoData: photos, photoCount: 1) { _ in nil }
+        }
+        #expect(throws: failure) {
+            try ReportBuilder.mergeFieldReportPhotos(cover, photoData: photos, photoCount: 1) { _ in cover }
+        }
+    }
+
+    @Test func reportPreviewRejectsInvalidOutputAndChecksCancellationAfterRendering() async {
+        await #expect(throws: CocoaError.self) {
+            try await ProjectReportPreviewFile.prepare(name: "invalid") { Data() }
+        }
+        let task = Task {
+            try await ProjectReportPreviewFile.prepare(name: "cancelled") {
+                let data = ReportBuilder.pdfData(lines: ["Cancelled"])
+                withUnsafeCurrentTask { $0?.cancel() }
+                return data
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            let preview = try await task.value
+            ExportFileURLPreparer.cleanup(fileURL: preview.url)
+        }
+    }
+
+    @Test func textReportsRenderOffMainAndRemainShareableAfterPreviewCleanup() async throws {
+        let project = Project(name: "SITEPREVIEW", location: "")
+        let report = ProjectFieldReport(project: project, period: period(), logs: [], todos: [], tasks: [])
+        let ledger = ProjectLedgerMonth(projectID: project.id, month: Date(), records: [])
+        let statement = ProjectCustomerStatement(project: project, period: period(), records: [])
+        let renderers: [@Sendable () -> Data] = [
+            { ReportBuilder.makeFieldReportPDF(report, title: "Daily") },
+            { ReportBuilder.monthlyLedgerPDF(ledger, projectName: project.name) },
+            { ReportBuilder.makeCustomerStatementPDF(statement) }
+        ]
+        for render in renderers {
+            let preview = try await ProjectReportPreviewFile.prepare(name: "field-preview") {
+                #expect(!Thread.isMainThread)
+                return render()
+            }
+            #expect(FileManager.default.fileExists(atPath: preview.url.path))
+            ExportFileURLPreparer.cleanup(fileURL: preview.url)
+            #expect(!FileManager.default.fileExists(atPath: preview.url.path))
+            #expect(pdfText(preview.data).contains(project.name))
+        }
+    }
+}
+
+extension PracticalProjectReportTests {
+    private func verifyContinuousPageNumbers(_ document: PDFDocument) throws {
+        for index in 0..<document.pageCount {
+            let text = try #require(document.page(at: index)?.string)
+            let compact = text.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
+            #expect(compact.hasSuffix("\(index + 1)/\(document.pageCount)"))
+        }
+    }
+
+    @Test func combinedReportKeepsOnlySelectedPhotosAndUsesTheLogDayOnPhotoPages() async throws {
+        let project = Project(name: "SITE", location: "")
+        let saved = try PhotoStorage.saveOrThrow(original: TestFixtures.makeJPEGData(), logId: UUID())
+        defer { PhotoStorage.deletePermanently(fileNames: [saved]) }
+        let photos = [LogPhoto(fileName: saved, note: "INCLUDED"),
+                      LogPhoto(fileName: "unused.jpg", note: "UNSELECTED")]
+        let log = DailyLog(date: date("2026-09-30T16:00:00.000Z"), weather: "", content: "BODY", workers: 1,
+                           photos: photos, projectId: project.id)
+        let other = DailyLog(date: date("2026-10-09"), weather: "", content: "OUTSIDE", workers: 1,
+                             photos: [LogPhoto(fileName: saved, note: "LATE")], projectId: project.id)
+        let report = ProjectFieldReport(project: project, period: period(), logs: [log, other], todos: [], tasks: [])
+        let selection: Set<String> = [report.photos[0].id]
+        let preview = try await ProjectReportPreviewFile.prepare(name: "field-report-combined") {
+            #expect(!Thread.isMainThread)
+            return try ReportBuilder.makeFieldReportCombinedPDF(report, title: "DAILY", selectedPhotoIDs: selection)
+        }
+        defer { ExportFileURLPreparer.cleanup(fileURL: preview.url) }
+        let document = try #require(PDFDocument(data: preview.data))
+        try #require(document.pageCount >= 2)
+        try verifyContinuousPageNumbers(document)
+        let front = try #require(document.page(at: 0)?.string)
+        let last = try #require(document.page(at: document.pageCount - 1)?.string).precomposedStringWithCompatibilityMapping
+        #expect(front.contains("DAILY") && front.contains("BODY") && front.contains("INCLUDED"))
+        #expect(last.contains("2026-10-01") && last.contains("INCLUDED"))
+        #expect(!last.contains(ReportBuilder.loc("图片已丢失或不可读取")))
+        let all = pdfText(preview.data)
+        #expect(!all.contains("UNSELECTED") && !all.contains("OUTSIDE") && !all.contains("LATE"))
+        #expect(!all.contains(saved))
+        let bodyOnly = ReportBuilder.makeFieldReportPDF(report, title: "DAILY", selectedPhotoIDs: selection)
+        #expect(!pdfText(bodyOnly).contains("INCLUDED"))
+        try verifyContinuousPageNumbers(try #require(PDFDocument(data: bodyOnly)))
+    }
+
+    @Test func combinedReportPreservesLongNotesAndAllMissingPhotoPagesInOrder() throws {
+        let project = Project(name: "SITE", location: "")
+        let photos = (0..<7).map { index in
+            LogPhoto(fileName: "missing-\(UUID()).jpg", note: "PHOTO\(index)" + (index == 0 ? String(repeating: " x", count: 500) + " LASTNOTE" : ""))
+        }
+        let log = DailyLog(date: date("2026-10-01"), weather: "", content: "BODY", workers: 1, photos: photos, projectId: project.id)
+        let report = ProjectFieldReport(project: project, period: period(), logs: [log], todos: [], tasks: [])
+        let selected = Set(report.photos.map(\.id))
+        let data = try ReportBuilder.makeFieldReportCombinedPDF(report, title: "WEEKLY", selectedPhotoIDs: selected)
+        let document = try #require(PDFDocument(data: data))
+        try #require(document.pageCount >= 3)
+        try verifyContinuousPageNumbers(document)
+        // PDFKit can extract 片 as the compatibility radical ⽚. Normalize
+        // individual pages just like pdfText, including the non-missing case.
+        let firstWall = try #require(document.page(at: document.pageCount - 2)?.string).precomposedStringWithCompatibilityMapping
+        let lastWall = try #require(document.page(at: document.pageCount - 1)?.string).precomposedStringWithCompatibilityMapping
+        #expect(firstWall.contains("PHOTO0") && firstWall.contains("PHOTO5"))
+        #expect(lastWall.contains("PHOTO6") && !lastWall.contains("PHOTO0"))
+        let missing = ReportBuilder.loc("图片已丢失或不可读取").precomposedStringWithCompatibilityMapping
+        #expect(firstWall.components(separatedBy: missing).count - 1 == 6)
+        #expect(lastWall.components(separatedBy: missing).count - 1 == 1)
+        let text = pdfText(data)
+        #expect(text.contains("LASTNOTE"))
+        #expect(text.contains(ReportBuilder.loc("照片文件缺失")))
+        #expect(throws: ReportBuilder.FieldReportError.incompletePhotoPDF) {
+            try ReportBuilder.makeFieldReportCombinedPDF(report, title: "WEEKLY", selectedPhotoIDs: [])
+        }
     }
 }

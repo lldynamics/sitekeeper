@@ -44,7 +44,7 @@ struct RealtimeSearchSuggestion: Identifiable, Hashable, Sendable {
             case .quote:
                 return "doc.text"
             case .financial:
-                return "receipt"
+                return AppSymbol.receipt
             }
         }
 
@@ -175,27 +175,31 @@ enum RealtimeSearchSuggestionBuilder {
         drawings: [ProjectDrawing] = [],
         documents: [ProjectDocument] = [],
         projectID: UUID? = nil,
-        limit: Int = 8
+        limit: Int = 8,
+        masked: Bool = AppPrivacyMask.isEnabled
     ) -> [RealtimeSearchSuggestion] {
         let keyword = rawKeyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !keyword.isEmpty, !Task.isCancelled else { return [] }
         let cappedLimit = max(limit, 0)
         guard cappedLimit > 0 else { return [] }
 
-        let projectNameByID = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0.name) })
+        let usesProjectNames = !categories.isDisjoint(with: [.contact, .log, .todo, .note, .quote, .financial, .drawing, .file])
+        let projectNameByID = usesProjectNames
+            ? Dictionary(projects.lazy.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            : [:]
         var ranked = commandSuggestions(query: keyword, categories: categories)
-        ranked += projectSuggestions(query: keyword, categories: categories, projects: categories.contains(.project) ? projects.filter { projectID == nil || $0.id == projectID } : [])
-        ranked += contactSuggestions(query: keyword, categories: categories, contacts: categories.contains(.contact) ? contacts.filter { contact in
-            guard let projectID else { return true }
-            return contact.projectId == projectID || contact.relatedProjectIds.contains(projectID)
-        } : [], projectNameByID: projectNameByID)
+        if categories.contains(.project) {
+            ranked += projectMatches(query: keyword, projects: projects, projectID: projectID, limit: cappedLimit)
+        }
+        ranked += contactSuggestions(query: keyword, categories: categories, contacts: contacts,
+                                     projectID: projectID, projectNameByID: projectNameByID)
         ranked += supplierSuggestions(query: keyword, categories: categories, suppliers: projectID == nil ? suppliers : [])
-        ranked += materialSuggestions(query: keyword, categories: categories, materials: projectID == nil ? materials : [])
+        ranked += materialSuggestions(query: keyword, categories: categories, materials: projectID == nil ? materials : [], masked: masked)
         ranked += methodSuggestions(query: keyword, categories: categories, methods: projectID == nil ? methods : [])
-        ranked += logSuggestions(query: keyword, categories: categories, logs: categories.contains(.log) ? logs.filter { projectID == nil || $0.projectId == projectID } : [], projectNameByID: projectNameByID)
-        ranked += todoSuggestions(query: keyword, categories: categories, todos: categories.contains(.todo) ? todos.filter { projectID == nil || $0.projectId == projectID } : [], projectNameByID: projectNameByID)
-        ranked += noteSuggestions(query: keyword, categories: categories, notes: categories.contains(.note) ? notes.filter { projectID == nil || $0.projectId == projectID } : [], projectNameByID: projectNameByID)
-        ranked += businessSuggestions(query: keyword, categories: categories, quotes: quotes, financialRecords: financialRecords, drawings: drawings, documents: documents, projectID: projectID, projectNameByID: projectNameByID)
+        ranked += logSuggestions(query: keyword, categories: categories, logs: logs, projectID: projectID, projectNameByID: projectNameByID, limit: cappedLimit)
+        ranked += todoSuggestions(query: keyword, categories: categories, todos: todos, projectID: projectID, projectNameByID: projectNameByID, limit: cappedLimit, masked: masked)
+        ranked += noteSuggestions(query: keyword, categories: categories, notes: notes, projectID: projectID, projectNameByID: projectNameByID, limit: cappedLimit)
+        ranked += businessSuggestions(query: keyword, categories: categories, quotes: quotes, financialRecords: financialRecords, drawings: drawings, documents: documents, projectID: projectID, projectNameByID: projectNameByID, limit: cappedLimit, masked: masked)
 
         return topSuggestions(ranked, limit: cappedLimit)
     }
@@ -231,7 +235,7 @@ enum RealtimeSearchSuggestionBuilder {
         guard categories.contains(.command) else { return [] }
         return RealtimeSearchCommand.allCases.compactMap { command in
             guard !Task.isCancelled else { return nil }
-            guard let score = matchScore(query: query, fields: [command.title, command.subtitle] + command.aliases) else { return nil }
+            guard let score = matchScore(query: query, fields: [command.title, command.subtitle] + command.aliases, allowPinyin: true) else { return nil }
             return RealtimeSearchSuggestion(
                 id: command.suggestionId,
                 category: .command,
@@ -243,38 +247,51 @@ enum RealtimeSearchSuggestionBuilder {
         }
     }
 
-    private static func projectSuggestions(
+    /// The project list and the dashboard share the same scoring, including pinyin
+    /// and multi-term matches. Only the list needs every matching project.
+    static func projectMatches(
         query: String,
-        categories: Set<RealtimeSearchSuggestion.Category>,
-        projects: [Project]
+        projects: [Project],
+        projectID: UUID? = nil,
+        limit: Int,
+        onMatch: ((Project) -> Void)? = nil
     ) -> [RealtimeSearchSuggestion] {
-        guard categories.contains(.project) else { return [] }
-        return projects.compactMap { project in
-            guard !Task.isCancelled else { return nil }
+        guard !query.isEmpty, limit > 0 else { return [] }
+        var matches = CategoryMatches(category: .project, limit: limit)
+        for project in projects {
+            guard !Task.isCancelled else { return [] }
+            if let projectID, project.id != projectID { continue }
             let fields = [project.name, project.location, project.customerName, project.managerName]
-            guard let score = matchScore(query: query, fields: fields) else { return nil }
+            guard let score = matchScore(query: query, fields: fields, allowPinyin: true) else {
+                // Preserve the list's locale-aware width and diacritic matching.
+                if let onMatch, fields.contains(where: { $0.localizedStandardContains(query) }) { onMatch(project) }
+                continue
+            }
+            onMatch?(project)
             let activeBoost = project.status.isActiveOrPaused ? 20 : 0
-            return RealtimeSearchSuggestion(
-                id: "project-\(project.id.uuidString)", category: .project, entityId: project.id,
+            matches.add(
+                project.id, score: score + activeBoost,
                 title: normalizedTitle(project.name, fallback: AppLocalization.string("未命名项目")),
-                subtitleParts: [project.status.displayName, project.location, project.customerName],
-                score: score + activeBoost
+                subtitle: [project.status.displayName, project.location, project.customerName]
             )
         }
+        return matches.results
     }
 
     private static func contactSuggestions(
         query: String,
         categories: Set<RealtimeSearchSuggestion.Category>,
         contacts: [ProjectContact],
+        projectID: UUID?,
         projectNameByID: [UUID: String]
     ) -> [RealtimeSearchSuggestion] {
         guard categories.contains(.contact) else { return [] }
         return contacts.compactMap { contact in
             guard !Task.isCancelled else { return nil }
+            if let projectID, contact.projectId != projectID, !contact.relatedProjectIds.contains(projectID) { return nil }
             let projectName = projectNameByID[contact.projectId] ?? AppLocalization.string("未知项目")
             let fields = [contact.name, contact.roleDisplayName, contact.company, contact.phone, contact.note, projectName]
-            guard let score = matchScore(query: query, fields: fields) else { return nil }
+            guard let score = matchScore(query: query, fields: fields, allowPinyin: true) else { return nil }
             return RealtimeSearchSuggestion(
                 id: "contact-\(contact.id.uuidString)", category: .contact, entityId: contact.id,
                 title: normalizedTitle(contact.name, fallback: AppLocalization.string("未命名联系人")),
@@ -292,7 +309,7 @@ enum RealtimeSearchSuggestionBuilder {
         return suppliers.compactMap { supplier in
             guard !Task.isCancelled else { return nil }
             let fields = [supplier.name, supplier.category, supplier.contact, supplier.phone, supplier.note, supplier.address]
-            guard let score = matchScore(query: query, fields: fields) else { return nil }
+            guard let score = matchScore(query: query, fields: fields, allowPinyin: true) else { return nil }
             let phoneBoost = supplier.phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 8
             return RealtimeSearchSuggestion(
                 id: "supplier-\(supplier.id.uuidString)", category: .supplier, entityId: supplier.id,
@@ -305,14 +322,14 @@ enum RealtimeSearchSuggestionBuilder {
     private static func materialSuggestions(
         query: String,
         categories: Set<RealtimeSearchSuggestion.Category>,
-        materials: [MaterialPriceEntry]
+        materials: [MaterialPriceEntry], masked: Bool
     ) -> [RealtimeSearchSuggestion] {
         guard categories.contains(.material) else { return [] }
         return materials.compactMap { item in
             guard !Task.isCancelled else { return nil }
-            let fields = [item.name, item.specification, item.brand, item.supplier, item.category, item.referencePrice.wireText]
-            guard let score = matchScore(query: query, fields: fields) else { return nil }
-            let priceBoost = item.referencePrice.isEmpty ? 0 : 8
+            let fields = [item.name, item.specification, item.brand, item.supplier, item.category, masked ? "" : item.referencePrice.wireText]
+            guard let score = matchScore(query: query, fields: fields, allowPinyin: true) else { return nil }
+            let priceBoost = masked || item.referencePrice.isEmpty ? 0 : 8
             return RealtimeSearchSuggestion(
                 id: "material-\(item.id.uuidString)", category: .material, entityId: item.id,
                 title: normalizedTitle(item.name, fallback: AppLocalization.string("未命名材料")),
@@ -333,7 +350,7 @@ enum RealtimeSearchSuggestionBuilder {
                 method.title, method.trade, method.versionName, method.steps,
                 method.qualityStandard, method.safetyNotes, method.tutorialBody
             ]
-            guard let score = matchScore(query: query, fields: fields) else { return nil }
+            guard let score = matchScore(query: query, fields: fields, allowPinyin: true) else { return nil }
             let statusBoost = method.publishStatus == .published ? 12 : 0
             return RealtimeSearchSuggestion(
                 id: "method-\(method.id.uuidString)", category: .method, entityId: method.id,
@@ -345,85 +362,61 @@ enum RealtimeSearchSuggestionBuilder {
     }
 
     private static func logSuggestions(
-        query: String,
-        categories: Set<RealtimeSearchSuggestion.Category>,
-        logs: [DailyLog],
-        projectNameByID: [UUID: String]
+        query: String, categories: Set<RealtimeSearchSuggestion.Category>, logs: [DailyLog],
+        projectID: UUID?, projectNameByID: [UUID: String], limit: Int
     ) -> [RealtimeSearchSuggestion] {
-        guard categories.contains(.log) else { return [] }
-        return logs.compactMap { log in
-            guard !Task.isCancelled else { return nil }
+        guard categories.contains(.log), !logs.isEmpty else { return [] }
+        var matches = CategoryMatches(category: .log, limit: limit)
+        var matcher = RecordMatcher(query)
+        for log in logs {
+            guard !Task.isCancelled else { return [] }
+            if let projectID, log.projectId != projectID { continue }
             let projectName = log.projectId.flatMap { projectNameByID[$0] } ?? ""
-            let fields = [log.date.storageText, log.weather, log.content, log.safety, log.materials, log.tomorrowPlan, projectName]
-            guard let score = matchScore(query: query, fields: fields) else { return nil }
-            return RealtimeSearchSuggestion(
-                id: "log-\(log.id.uuidString)", category: .log, entityId: log.id,
-                title: normalizedTitle(log.content, fallback: AppLocalization.string("施工日志")),
-                subtitleParts: [log.date.storageText, projectName, log.weather], score: score + 8
-            )
+            let date = log.date.storageText
+            guard let score = matcher.score([date, log.weather, log.content, log.safety, log.materials, log.tomorrowPlan, projectName]) else { continue }
+            matches.add(log.id, score: score + 8,
+                        title: normalizedTitle(log.content, fallback: AppLocalization.string("施工日志")),
+                        subtitle: [date, projectName, log.weather])
         }
+        return matches.results
     }
 
     private static func todoSuggestions(
-        query: String,
-        categories: Set<RealtimeSearchSuggestion.Category>,
-        todos: [SiteTodo],
-        projectNameByID: [UUID: String]
+        query: String, categories: Set<RealtimeSearchSuggestion.Category>, todos: [SiteTodo],
+        projectID: UUID?, projectNameByID: [UUID: String], limit: Int, masked: Bool
     ) -> [RealtimeSearchSuggestion] {
-        guard categories.contains(.todo) else { return [] }
-        return todos.compactMap { todo in
-            guard !Task.isCancelled else { return nil }
+        guard categories.contains(.todo), !todos.isEmpty else { return [] }
+        var matches = CategoryMatches(category: .todo, limit: limit)
+        var matcher = RecordMatcher(query)
+        for todo in todos {
+            guard !Task.isCancelled else { return [] }
+            if let projectID, todo.projectId != projectID { continue }
             let projectName = todo.projectId.flatMap { projectNameByID[$0] } ?? ""
-            let fields = [todo.title, todo.owner, todo.note, todo.dueDate.storageText, projectName]
-            guard let score = matchScore(query: query, fields: fields) else { return nil }
-            return RealtimeSearchSuggestion(
-                id: "todo-\(todo.id.uuidString)", category: .todo, entityId: todo.id,
-                title: normalizedTitle(todo.title, fallback: AppLocalization.string("现场待办")),
-                subtitleParts: [todo.dueDate.storageText, projectName, todo.owner],
-                score: score + (todo.isDone ? 0 : 14)
-            )
+            let date = todo.dueDate.storageText
+            guard let score = matcher.score([todo.title, todo.owner, todo.visibleNote(masked: masked), date, projectName]) else { continue }
+            matches.add(todo.id, score: score + (todo.isDone ? 0 : 14),
+                        title: normalizedTitle(todo.title, fallback: AppLocalization.string("现场待办")),
+                        subtitle: [date, projectName, todo.owner])
         }
+        return matches.results
     }
 
     private static func noteSuggestions(
-        query: String,
-        categories: Set<RealtimeSearchSuggestion.Category>,
-        notes: [QuickNote],
-        projectNameByID: [UUID: String]
+        query: String, categories: Set<RealtimeSearchSuggestion.Category>, notes: [QuickNote],
+        projectID: UUID?, projectNameByID: [UUID: String], limit: Int
     ) -> [RealtimeSearchSuggestion] {
-        guard categories.contains(.note) else { return [] }
-        return notes.compactMap { note in
-            guard !Task.isCancelled else { return nil }
+        guard categories.contains(.note), !notes.isEmpty else { return [] }
+        var matches = CategoryMatches(category: .note, limit: limit)
+        var matcher = RecordMatcher(query)
+        for note in notes {
+            guard !Task.isCancelled else { return [] }
+            if let projectID, note.projectId != projectID { continue }
             let projectName = note.projectId.flatMap { projectNameByID[$0] } ?? ""
-            let fields = [note.title, note.content, note.createdAt.storageText, projectName]
-            guard let score = matchScore(query: query, fields: fields) else { return nil }
-            return RealtimeSearchSuggestion(
-                id: "note-\(note.id.uuidString)", category: .note, entityId: note.id,
-                title: normalizedTitle(note.title, fallback: AppLocalization.string("随手记")),
-                subtitleParts: [projectName, Formatters.displayDateText(note.createdAt)], score: score + 6
-            )
+            guard let score = matcher.score([note.title, note.content, note.createdAt.storageText, projectName]) else { continue }
+            matches.add(note.id, score: score + 6,
+                        title: normalizedTitle(note.title, fallback: AppLocalization.string("随手记")),
+                        subtitle: [projectName, Formatters.displayDateText(note.createdAt)])
         }
-    }
-
-    static func matchScore(query: String, fields: [String]) -> Int? {
-        var bestScore = 0
-        for field in fields {
-            guard !Task.isCancelled else { return nil }
-            let normalized = field.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !normalized.isEmpty else { continue }
-            if normalized == query {
-                bestScore = max(bestScore, 300)
-            } else if normalized.hasPrefix(query) {
-                bestScore = max(bestScore, 220)
-            } else if normalized.contains(query) {
-                bestScore = max(bestScore, 140)
-            }
-        }
-        return bestScore > 0 ? bestScore : nil
-    }
-
-    static func normalizedTitle(_ raw: String, fallback: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? fallback : trimmed
+        return matches.results
     }
 }

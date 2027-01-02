@@ -1,6 +1,6 @@
 import Foundation
 
-enum CloudBackupExecutionGateDecision {
+enum CloudBackupExecutionGateDecision: Sendable {
     case allow
     case skip(statusMessage: String?)
 }
@@ -26,7 +26,7 @@ enum CloudBackupExecutionGate {
             return .skip(statusMessage: nil)
         }
         guard options.hasSelectedContent else {
-            return .skip(statusMessage: "自动备份已跳过：请先选择需要备份的内容。")
+            return .skip(statusMessage: AppLocalization.string("自动备份已跳过：请先选择需要备份的内容。"))
         }
         return .allow
     }
@@ -49,7 +49,7 @@ enum CloudBackupExecutionGate {
 
     static func evaluateSnapshot(_ snapshot: BackupSnapshot) -> CloudBackupExecutionGateDecision {
         guard snapshot.hasAnyBackupContent else {
-            return .skip(statusMessage: "自动备份已跳过：当前所选范围暂无可备份数据。")
+            return .skip(statusMessage: AppLocalization.string("自动备份已跳过：当前所选范围暂无可备份数据。"))
         }
 
         switch CloudBackupCapacityPolicy.evaluate(snapshot: snapshot) {

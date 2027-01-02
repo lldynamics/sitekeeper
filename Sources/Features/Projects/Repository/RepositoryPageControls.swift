@@ -1,5 +1,44 @@
 import SwiftUI
 
+struct RepositoryEditorDestination: Identifiable {
+    let id = UUID()
+    let recordID: UUID?
+}
+
+extension View {
+    func repositoryPageRefresh<Query: Equatable>(
+        query: Query, changeID: UUID, cancel: @escaping @MainActor () -> Void,
+        reload: @escaping @MainActor (Query) async -> Void
+    ) -> some View {
+        modifier(RepositoryPageRefresh(query: query, changeID: changeID, cancel: cancel, reload: reload))
+    }
+}
+
+private struct RepositoryPageRefresh<Query: Equatable>: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var activation = 0
+    let query: Query
+    let changeID: UUID
+    let cancel: @MainActor () -> Void
+    let reload: @MainActor (Query) async -> Void
+
+    private struct Request: Equatable {
+        let query: Query
+        let changeID: UUID
+        let activation: Int
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: Request(query: query, changeID: changeID, activation: activation)) { await reload(query) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { activation &+= 1 }
+            }
+            .refreshable { await reload(query) }
+            .onDisappear { cancel() }
+    }
+}
+
 struct RepositorySummaryRow: View {
     let item: RepositoryListItem
     var body: some View {

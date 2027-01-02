@@ -13,9 +13,12 @@ struct DailyLogView: View {
     let focusedLogId: UUID?
     let initialPhotoDrafts: [DailyLogSeedPhoto]
     let initialContent: String
-    @State var searchText = ""
+    let onLogCreated: (() -> Void)?
+    @Environment(\.locale) var queryLocale
+    @State var queryModel: DailyLogQueryModel
     @State var viewMode: DailyLogMode = .list
     @State var showAdd = false
+    @State var dictation = FieldDictation()
     @State var didAutoOpenComposer = false
     @State var didOpenFocusedLog = false
     @State var composer = DailyLogComposerState()
@@ -27,24 +30,16 @@ struct DailyLogView: View {
     @State var draftError: String?
     @State var isSavingLog = false
     @State var showDiscardLogDraft = false
-    @State var pendingEditorDraft: DailyLogEditorState?
-    @State var editorDraftReady = false
+    @State var editSession: DailyLogEditSession?
+    @State var restoredComposer = false
     @State var showDateFilter = false
-    @State var isDateFilterActive = false
-    @State var filterStart = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
-    @State var filterEnd = Date()
-    @State var filterProjectId: UUID?
+    @State private var todayReportProjectID: UUID?
     @State var calendarMonth = Date()
     @State var selectedCalendarDate = Date()
     @State var selectedPhotoContext: SelectedPhotoContext?
-    @State var photoTagFilter: PhotoTag?
-    @State var isPhotoSelecting = false
-    @State var selectedPhotoKeys: Set<String> = []
-    @State var batchPhotoTag: PhotoTag = .general
+    @State var photoSelection = DailyLogPhotoSelection()
     @State var exportPayload: ExportPayload?
     @State var showExporter = false
-    @State var showEdit = false
-    @State var editor = DailyLogEditorState()
     @State var alertMessage = ""
     @State var showAlert = false
     @State var photoWallExportTask: Task<Void, Never>?
@@ -59,7 +54,8 @@ struct DailyLogView: View {
         autoOpenComposer: Bool = false,
         focusedLogId: UUID? = nil,
         initialPhotoDrafts: [DailyLogSeedPhoto] = [],
-        initialContent: String = ""
+        initialContent: String = "",
+        onLogCreated: (() -> Void)? = nil
     ) {
         self.standaloneComposer = standaloneComposer
         self.initialProjectId = initialProjectId
@@ -67,6 +63,7 @@ struct DailyLogView: View {
         self.focusedLogId = focusedLogId
         self.initialPhotoDrafts = initialPhotoDrafts
         self.initialContent = initialContent
+        self.onLogCreated = onLogCreated
         _composer = State(
             initialValue: DailyLogComposerState(
                 initialProjectId: initialProjectId,
@@ -75,7 +72,7 @@ struct DailyLogView: View {
                 initialPhotoDrafts: initialPhotoDrafts.map(\.photoDraft)
             )
         )
-        _filterProjectId = State(initialValue: initialProjectId)
+        _queryModel = State(initialValue: DailyLogQueryModel(initialProjectID: initialProjectId))
         _draftScopeID = State(initialValue: initialProjectId)
     }
 
@@ -96,6 +93,13 @@ struct DailyLogView: View {
         AppLocalization.string("暂无新增材料进场")
     ]
 
+    var todayReportEntry: some View {
+        TodayFieldReportEntry(
+            projects: store.projects, selectedProjectID: queryModel.projectID,
+            identifier: "dailylog-today-report", destination: $todayReportProjectID
+        )
+    }
+
     var body: some View {
         Group {
             if standaloneComposer {
@@ -106,6 +110,7 @@ struct DailyLogView: View {
                 } secondary: {
                     List { splitFilterSection }
                 }
+                .todayFieldReportDestination($todayReportProjectID, projects: store.projects)
             }
         }
         .navigationTitle(AppLocalization.string("施工日志"))
@@ -118,8 +123,8 @@ struct DailyLogView: View {
         .sheet(isPresented: $showAdd) {
             addLogForm
         }
-        .sheet(isPresented: $showEdit) {
-            editLogForm
+        .sheet(item: $editSession) { session in
+            editLogForm(session)
         }
         .sheet(item: $selectedPhotoContext) { context in
             PhotoDetailSheet(
@@ -148,18 +153,19 @@ struct DailyLogView: View {
         }
         .operationToast(notice: $operationNotice)
         .onAppear {
-            restoreComposerDraft()
+            if standaloneComposer || (autoOpenComposer && !didAutoOpenComposer) { prepareComposer() }
             openFocusedLogIfNeeded()
             guard autoOpenComposer, !didAutoOpenComposer else { return }
             didAutoOpenComposer = true
             showAdd = true
         }
-        .onChange(of: composer.projectId) { _, projectID in switchComposerDraftScope(to: projectID) }
-        .onChange(of: composerDraft) { _, _ in persistComposerDraft() }
-        .onChange(of: editor) { _, _ in persistEditorDraft() }
+        .onChange(of: composerDraft) { _, _ in persistComposerDraft(background: true) }
+        .onChange(of: editSession?.fields) { _, _ in persistEditorDraft(background: true) }
         .onChange(of: draftScenePhase) { _, phase in
-            if phase != .active { persistComposerDraft()
-            persistEditorDraft() }
+            if phase != .active {
+                persistComposerDraft()
+                persistEditorDraft()
+            }
         }
         .onDisappear {
             persistComposerDraft()
@@ -170,11 +176,6 @@ struct DailyLogView: View {
             undoableDeletion.flushPendingCommit()
         }
         .onChange(of: showAdd) { _, isPresented in
-            if isPresented, draftCompleted {
-                draftCompleted = false
-                draftLoaded = false
-                restoreComposerDraft()
-            }
             if !isPresented {
                 persistComposerDraft()
                 cancelPhotoImportAndResetSession()

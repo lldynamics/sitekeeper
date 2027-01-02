@@ -6,7 +6,11 @@ enum WorkflowOptimizationFixture {
     static func prepareIfRequested(store: DataStore) async {
         guard ProcessInfo.processInfo.environment["UITEST_WORKFLOW_OPTIMIZATION_FIXTURE"] == "1" else { return }
         await store.awaitInitialLoad()
-        guard store.loadState == .ready, !store.projects.contains(where: { $0.name == "Workflow Alpha" }) else { return }
+        guard store.loadState == .ready else { return }
+        if let existing = store.projects.first(where: { $0.name == "Workflow Alpha" }) {
+            await addCADSampleIfRequested(to: existing, store: store)
+            return
+        }
         let first = Project(id: UUID(uuidString: "60000000-0000-0000-0000-000000000001")!, name: "Workflow Alpha", location: "North")
         let second = Project(id: UUID(uuidString: "60000000-0000-0000-0000-000000000002")!, name: "Workflow Beta", location: "South")
         store.appendProject(first)
@@ -37,8 +41,46 @@ enum WorkflowOptimizationFixture {
             try drafts.savePhoto(image, id: before, key: key)
             try drafts.savePhoto(image, id: after, key: key)
             try drafts.save(SiteTodoFormDraft(record: SiteTodo(id: UUID(uuidString: "60000000-0000-0000-0000-000000000050")!, title: ""), beforePhotoID: before, afterPhotoID: after), key: key)
+            if ProcessInfo.processInfo.environment["UITEST_FIELD_REPORT_FIXTURE"] == "1" {
+                try addReportLog(to: first, store: store, orangePhoto: image)
+            }
             try await store.flushSaveOrThrow()
         } catch { assertionFailure("Workflow fixture failed: \(error)") }
+        await addCADSampleIfRequested(to: first, store: store)
+    }
+
+    private static func addReportLog(to project: Project, store: DataStore, orangePhoto: Data) throws {
+        let bluePhoto = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).jpegData(withCompressionQuality: 0.8) { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let logID = UUID()
+        let names = try PhotoStorage.saveManyOrThrow(originals: [orangePhoto, bluePhoto], logId: logID)
+        let photos = zip(names, ["Orange conduit", "Blue panel"]).map { LogPhoto(fileName: $0.0, note: $0.1) }
+        store.appendDailyLog(DailyLog(
+            id: logID, date: .day(CalendarDay(date: Date())), weather: "", content: "Conduit inspection",
+            workers: QuantityValue(2), photos: photos, projectId: project.id
+        ))
+    }
+
+    private static func addCADSampleIfRequested(to project: Project, store: DataStore) async {
+        let environment = ProcessInfo.processInfo.environment
+        guard let key = environment["UITEST_CAD_SAMPLE_ID"], let id = UUID(uuidString: key),
+              let ext = environment["UITEST_CAD_SAMPLE_TYPE"], ["dwg", "dxf"].contains(ext),
+              !store.projectDrawings.contains(where: { $0.id == id }) else { return }
+        do {
+            let number = "CAD-" + key.prefix(8)
+            var drawing = try DrawingStorage.saveImportedDrawing(
+                sourceFileName: "\(number).\(ext)", projectId: project.id
+            ) { url in
+                let written = ext == "dwg" ? AppCADLoader.writeSampleDWG(to: url) : AppCADLoader.writeSampleDXF(to: url)
+                guard written else { throw CocoaError(.fileWriteUnknown) }
+            }
+            drawing.id = id
+            drawing.drawingNumber = number
+            store.appendProjectDrawing(drawing)
+            try await store.flushSaveOrThrow()
+        } catch { assertionFailure("CAD fixture failed: \(error)") }
     }
 }
 #endif

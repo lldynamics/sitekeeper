@@ -269,11 +269,23 @@ def build_adapter(reference: Path) -> tuple[bytes, list[dict]]:
     return result.encode(), provenance
 
 
+def widget_identity_path(output: Path) -> Path:
+    """Allow a pre-package reference checkout, but never leave two identities in a fixture."""
+    paths = (
+        Path("Sources/Shared/Core/Sources/SitekeeperModel/WidgetSharedModels.swift"),
+        Path("Sources/Shared/Services/Widgets/WidgetSharedModels.swift"),
+    )
+    matches = [path for path in paths if (output / path).is_file()]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one WidgetSharedModels.swift in the validation copy, found {matches}")
+    return matches[0]
+
+
 def isolate_candidate(output: Path, phase: str, manifest: dict) -> None:
     identities = [
         Path("project.yml"), Path("Sources/Resources/sitekeeper.entitlements"),
         Path("Widget/WidgetExtension.entitlements"),
-        Path("Sources/Shared/Services/Widgets/WidgetSharedModels.swift"),
+        widget_identity_path(output),
         Path("Sources/Shared/Services/Backups/Cloud/CloudBackupService.swift"),
     ]
     isolated = f"{IDENTITY}.phase1.{phase}"

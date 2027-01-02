@@ -50,6 +50,7 @@ struct RepositoryDataset: Equatable, Sendable {
         for row in records.values.flatMap({ $0 }) {
             for link in try Self.links(for: row) {
                 guard let target = byKey[link.target.rawValue + "/" + link.targetID] else {
+                    if link.isHistorical { continue }
                     throw RepositoryError.danglingReference(link.field + "/" + link.targetID)
                 }
                 try Self.checkProjectScope(owner: row, targetProjectID: target.projectID, link: link)
@@ -59,19 +60,46 @@ struct RepositoryDataset: Equatable, Sendable {
     }
 
     static func checkProjectScope(owner: RepositoryRecord, targetProjectID: String?, link: RepositoryLink) throws {
-        guard link.target != .projects, link.target != .constructionMethods else { return }
-        if owner.projectID != targetProjectID { throw RepositoryError.crossProjectReference(link.field) }
+        guard link.target != .projects, link.target != .constructionMethods, link.target != .materialPriceEntries else { return }
+        if link.target == .materialItems && targetProjectID == nil { return }
+        let projectID = owner.collection == .projects ? owner.id : owner.projectID
+        if projectID != targetProjectID { throw RepositoryError.crossProjectReference(link.field) }
     }
 
     static func links(for row: RepositoryRecord) throws -> [RepositoryLink] {
-        let object = try RepositoryJSON.object(row.payload)
+        var object = try RepositoryJSON.object(row.payload)
         var specifications: [(String, RepositoryCollection)] = []
         switch row.collection {
+        case .projects:
+            let orders = object["changeOrders"] as? [[String: Any]] ?? []
+            object["changeOrders.documentIDs"] = orders.flatMap { $0["documentIDs"] as? [String] ?? [] }
+            let acceptances = object["acceptanceRecords"] as? [[String: Any]] ?? []
+            object["acceptanceRecords.archivedDocumentID"] = acceptances.compactMap { $0["archivedDocumentID"] as? String }
+            specifications = [("changeOrders.documentIDs", .projectDocuments), ("acceptanceRecords.archivedDocumentID", .projectDocuments)]
         case .projectDrawings:
-            specifications = [("linkedTodoIDs", .siteTodos), ("linkedLogIDs", .dailyLogs), ("linkedDocumentIDs", .projectDocuments)]
+            let workspace = object["cadWorkspace"] as? [String: Any]
+            let references = workspace?["references"] as? [String: String] ?? [:]
+            object["cadWorkspace.references"] = Array(references.values)
+            let prices = workspace?["materialLinks"] as? [String: String] ?? [:]
+            object["cadWorkspace.materialLinks"] = Array(prices.values)
+            let pdf = object["pdfWorkspace"] as? [String: Any]
+            let pins = pdf?["issuePins"] as? [[String: Any]] ?? []
+            object["pdfWorkspace.issuePins.todoID"] = pins.compactMap { $0["todoID"] as? String }
+            specifications = [("cadWorkspace.references", .projectDrawings), ("cadWorkspace.materialLinks", .materialPriceEntries),
+                              ("pdfWorkspace.issuePins.todoID", .siteTodos),
+                              ("linkedTodoIDs", .siteTodos), ("linkedLogIDs", .dailyLogs), ("linkedDocumentIDs", .projectDocuments)]
+        case .laborRecords: specifications = [("linkedFinancialRecordID", .projectFinancialRecords)]
         case .projectContacts: specifications = [("relatedProjectIds", .projects)]
-        case .dailyLogs, .siteTodos: specifications = [("linkedConstructionMethodIDs", .constructionMethods)]
-        case .projectFinancialRecords, .projectWarehouseMovements: specifications = [("linkedDocumentIds", .projectDocuments)]
+        case .dailyLogs, .siteTodos:
+            object["cadAnchor.drawingID"] = (object["cadAnchor"] as? [String: Any])?["drawingID"]
+            specifications = [("cadAnchor.drawingID", .projectDrawings), ("linkedConstructionMethodIDs", .constructionMethods)]
+        case .projectFinancialRecords, .projectWarehouseMovements:
+            let origin = object["origin"] as? [String: Any]
+            object["origin.materialItemID"] = origin?["materialItemID"]
+            object["origin.warehouseMovementID"] = origin?["warehouseMovementID"]
+            object["origin.laborRecordIDs"] = origin?["laborRecordIDs"]
+            specifications = [("linkedDocumentIds", .projectDocuments), ("origin.materialItemID", .materialItems),
+                              ("origin.warehouseMovementID", .projectWarehouseMovements), ("origin.laborRecordIDs", .laborRecords)]
         case .projectDocuments:
             specifications = [("linkedFinancialRecordId", .projectFinancialRecords), ("replacedByDocumentId", .projectDocuments), ("replacesDocumentId", .projectDocuments), ("linkedConstructionMethodIDs", .constructionMethods)]
         default: break
@@ -92,6 +120,9 @@ struct RepositoryDataset: Equatable, Sendable {
             if let name = object[key] as? String, !name.isEmpty { files.append((family, name)) }
         }
         switch row.collection {
+        case .projects:
+            let acceptances = object["acceptanceRecords"] as? [[String: Any]] ?? []
+            files += acceptances.flatMap { $0["photoFileNames"] as? [String] ?? [] }.map { (.photos, $0) }
         case .dailyLogs:
             add("photoFileName", .photos)
             files += (object["photos"] as? [[String: Any]] ?? []).compactMap { ($0["fileName"] as? String).map { (.photos, $0) } }

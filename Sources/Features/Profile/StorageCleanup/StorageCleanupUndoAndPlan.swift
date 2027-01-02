@@ -1,13 +1,14 @@
 import Foundation
 
 struct StorageCleanupUndoSnapshot: Codable, Sendable {
-    let dailyLogs: [DailyLog]
-    let siteTodos: [SiteTodo]
-    let quickNotes: [QuickNote]
-    let projectDrawings: [ProjectDrawing]
-    let projectDocuments: [ProjectDocument]
-    let projectFinancialRecords: [ProjectFinancialRecord]
-    let projectWarehouseMovements: [ProjectWarehouseMovement]
+    var dailyLogs: [DailyLog]
+    var siteTodos: [SiteTodo]
+    var quickNotes: [QuickNote]
+    var projectDrawings: [ProjectDrawing]
+    var projectDocuments: [ProjectDocument]
+    var projectFinancialRecords: [ProjectFinancialRecord]
+    var projectWarehouseMovements: [ProjectWarehouseMovement]
+    var projects: [Project]?
     var delta: StorageCleanupRestoreDelta?
 
     @MainActor
@@ -19,17 +20,22 @@ struct StorageCleanupUndoSnapshot: Codable, Sendable {
             projectDrawings: store.projectDrawings,
             projectDocuments: store.projectDocuments,
             projectFinancialRecords: store.projectFinancialRecords,
-            projectWarehouseMovements: store.projectWarehouseMovements
+            projectWarehouseMovements: store.projectWarehouseMovements,
+            projects: store.projects
         )
     }
 
     @MainActor
     func scopedForRestoration(after store: DataStore) throws -> StorageCleanupUndoSnapshot {
+        try scopedForRestoration(after: .capture(from: store))
+    }
+
+    func scopedForRestoration(after value: StorageCleanupUndoSnapshot) throws -> StorageCleanupUndoSnapshot {
         var snapshot = StorageCleanupUndoSnapshot(
             dailyLogs: [], siteTodos: [], quickNotes: [], projectDrawings: [],
             projectDocuments: [], projectFinancialRecords: [], projectWarehouseMovements: []
         )
-        snapshot.delta = try StorageCleanupRestoreDelta(before: self, after: store)
+        snapshot.delta = try StorageCleanupRestoreDelta(before: self, after: value)
         return snapshot
     }
 
@@ -43,9 +49,10 @@ struct StorageCleanupUndoSnapshot: Codable, Sendable {
         delta?.restore(into: store)
     }
 
-    /// Immediate rollback only: cleanup is synchronous, so no later user edits can intervene.
+    /// Only for an unchanged revision. Merging a later user edit requires the scoped delta.
     @MainActor
     func rollback(into store: DataStore) {
+        if let projects { store.replaceProjects(projects) }
         store.replaceDailyLogs(dailyLogs)
         store.replaceSiteTodos(siteTodos)
         store.replaceQuickNotes(quickNotes)

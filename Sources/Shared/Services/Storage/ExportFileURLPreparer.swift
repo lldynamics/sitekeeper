@@ -109,13 +109,40 @@ enum ExportCompletionHandler {
 enum ExportFileURLPreparer {
     private static let exportDirectoryPrefix = "sitekeeper-export-"
 
-    static func prepare(sourceFileURL: URL, suggestedFileName: String) throws -> URL {
+    /// Takes ownership of a newly generated archive, including on failure.
+    static func prepareTemporaryArchive(
+        _ archive: URL, suggestedFileName: String,
+        move: (URL, URL) throws -> Void = FileManager.default.moveItem(at:to:)
+    ) throws -> URL {
+        guard archive.isFileURL, archive.pathExtension == "zip",
+              archive.deletingLastPathComponent().standardizedFileURL.path == FileManager.default.temporaryDirectory.standardizedFileURL.path else {
+            throw FileStorageError.unsafeAttachmentPath(archive.lastPathComponent)
+        }
+        try AttachmentStoragePath.validateFile(archive)
+        do {
+            return try prepare(sourceFileURL: archive, suggestedFileName: suggestedFileName, move: move)
+        } catch {
+            cleanup(fileURL: archive)
+            throw error
+        }
+    }
+
+    static func prepare(
+        sourceFileURL: URL, suggestedFileName: String,
+        move: (URL, URL) throws -> Void = FileManager.default.moveItem(at:to:)
+    ) throws -> URL {
         let fileName = sanitizedFileName(suggestedFileName, fallbackExtension: sourceFileURL.pathExtension)
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(exportDirectoryPrefix)\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let targetURL = directory.appendingPathComponent(fileName)
-        try FileManager.default.moveItem(at: sourceFileURL, to: targetURL)
+        do {
+            try move(sourceFileURL, targetURL)
+        } catch {
+            cleanup(fileURL: targetURL)
+            throw error
+        }
+        _ = BackupArchiveSecurity.applyDataProtection(to: targetURL)
         return targetURL
     }
 
@@ -160,16 +187,33 @@ enum ExportFileURLPreparer {
         }
     }
 
-    private static func sanitizedFileName(_ raw: String, fallbackExtension: String) -> String {
+    static func sanitizedFileName(_ raw: String, fallbackExtension: String) -> String {
         let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
-        var cleaned = raw.components(separatedBy: invalid).joined(separator: "_")
+        var cleaned = raw.components(separatedBy: invalid.union(.controlCharacters)).joined(separator: "_")
+            .replacingOccurrences(of: "..", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.isEmpty {
+        if cleaned.isEmpty || cleaned == "." {
             cleaned = "导出文件"
         }
-        if cleaned.split(separator: ".").count == 1, !fallbackExtension.isEmpty {
+        if (cleaned as NSString).pathExtension.isEmpty, !fallbackExtension.isEmpty {
             cleaned += ".\(fallbackExtension)"
         }
-        return cleaned
+        return boundedLeaf(cleaned)
+    }
+
+    static func boundedLeaf(_ leaf: String) -> String {
+        let ext = (leaf as NSString).pathExtension
+        let suffix = ext.isEmpty || ext.utf8.count > 48 ? "" : "." + ext
+        let base = leaf.dropLast(suffix.count)
+        var result = ""
+        var remaining = 220 - suffix.utf8.count
+        for character in base {
+            let size = character.utf8.count
+            guard size <= remaining else { break }
+            result.append(character)
+            remaining -= size
+        }
+        if result.isEmpty || result == "." || result == ".." { result = "untitled" }
+        return result + suffix
     }
 }

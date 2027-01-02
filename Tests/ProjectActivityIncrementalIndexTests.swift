@@ -102,6 +102,32 @@ struct ProjectActivityIncrementalIndexTests {
         #expect(store.projectActivityIndexByID.isEmpty)
     }
 
+    @Test func financialReminderDoneTransitionUpdatesUnsettledFinancialCountIncrementally() {
+        let store = makeStore()
+        let projectID = UUID()
+        var record = ProjectFinancialRecord(
+            projectId: projectID,
+            direction: .expense,
+            category: .material,
+            amount: 100,
+            dueDate: date("2026-10-29"),
+            reminderStatus: .pending
+        )
+        store.setProjectFinancialRecords([record])
+        #expect(store.projectActivitySummary(for: projectID).unsettledFinancialCount == 1)
+        assertMatchesFullBuild(store)
+
+        record.reminderStatus = .done
+        store.setProjectFinancialRecords([record])
+        #expect(store.projectActivitySummary(for: projectID).unsettledFinancialCount == 0)
+        assertMatchesFullBuild(store)
+
+        record.reminderStatus = .none
+        store.setProjectFinancialRecords([record])
+        #expect(store.projectActivitySummary(for: projectID).unsettledFinancialCount == 1)
+        assertMatchesFullBuild(store)
+    }
+
     @Test func midnightAndTimezoneChangesRefreshUntouchedProjectsEvenInBatch() {
         let clock = ActivityIndexClock()
         let store = ProjectStore(now: { clock.now }, calendar: { clock.calendar })
@@ -128,7 +154,11 @@ struct ProjectActivityIncrementalIndexTests {
         #expect(store.todayLogProjectIDs == [a])
         assertMatchesFullBuild(store)
     }
+}
 
+// MARK: - Seeded mixed-domain mutations
+
+extension ProjectActivityIncrementalIndexTests {
     @Test func seededMixedDomainMutationsMatchFullBuilderAfterEveryStep() {
         let store = makeStore()
         var random = ActivityIndexRandom()
@@ -156,31 +186,11 @@ struct ProjectActivityIncrementalIndexTests {
                     $0.isDone.toggle()
                 })
             case 3:
-                let linkedID = store.projectFinancialRecords.first?.id
-                let doc = ProjectDocument(projectId: id, title: "Doc", fileName: "doc.pdf", linkedFinancialRecordId: linkedID, createdAt: date(text))
-                store.setProjectDocuments(mutated(store.projectDocuments, appending: doc, random: &random) {
-                    $0.projectId = id
-                    $0.createdAt = date(text)
-                    $0.linkedFinancialRecordId = step % 3 == 0 ? nil : linkedID
-                })
+                mutateDocument(store: store, step: step, id: id, text: text, random: &random)
             case 4:
-                let drawing = ProjectDrawing(projectId: id, name: "Drawing", fileName: "drawing.pdf", fileType: "pdf", importedAt: date(text))
-                store.setProjectDrawings(mutated(store.projectDrawings, appending: drawing, random: &random) {
-                    $0.projectId = id
-                    $0.importedAt = date(text)
-                })
+                mutateDrawing(store: store, id: id, text: text, random: &random)
             case 5:
-                let record = ProjectFinancialRecord(projectId: id, date: date(text), amount: 5)
-                store.setProjectFinancialRecords(mutated(store.projectFinancialRecords, appending: record, random: &random) {
-                    $0.projectId = id
-                    $0.date = date(text)
-                    $0.amount = MoneyValue(Decimal(step))
-                    $0.direction = step % 3 == 0 ? .income : .expense
-                    $0.category = step % 3 == 0 ? .collection : .material
-                    $0.status = step % 3 == 0 ? .archived : .active
-                    $0.dueDate = date(text)
-                    $0.linkedDocumentIds = step % 3 == 0 ? [UUID()] : []
-                })
+                mutateFinancialRecord(store: store, step: step, id: id, text: text, random: &random)
             case 6:
                 let movement = ProjectWarehouseMovement(projectId: id, date: date(text))
                 store.setProjectWarehouseMovements(mutated(store.projectWarehouseMovements, appending: movement, random: &random) {
@@ -196,6 +206,39 @@ struct ProjectActivityIncrementalIndexTests {
             }
             assertMatchesFullBuild(store)
         }
+    }
+
+    private func mutateDocument(store: ProjectStore, step: Int, id: UUID, text: String, random: inout ActivityIndexRandom) {
+        let linkedID = store.projectFinancialRecords.first?.id
+        let doc = ProjectDocument(projectId: id, title: "Doc", fileName: "doc.pdf", linkedFinancialRecordId: linkedID, createdAt: date(text))
+        store.setProjectDocuments(mutated(store.projectDocuments, appending: doc, random: &random) {
+            $0.projectId = id
+            $0.createdAt = date(text)
+            $0.linkedFinancialRecordId = step % 3 == 0 ? nil : linkedID
+        })
+    }
+
+    private func mutateDrawing(store: ProjectStore, id: UUID, text: String, random: inout ActivityIndexRandom) {
+        let drawing = ProjectDrawing(projectId: id, name: "Drawing", fileName: "drawing.pdf", fileType: "pdf", importedAt: date(text))
+        store.setProjectDrawings(mutated(store.projectDrawings, appending: drawing, random: &random) {
+            $0.projectId = id
+            $0.importedAt = date(text)
+        })
+    }
+
+    private func mutateFinancialRecord(store: ProjectStore, step: Int, id: UUID, text: String, random: inout ActivityIndexRandom) {
+        let record = ProjectFinancialRecord(projectId: id, date: date(text), amount: 5)
+        store.setProjectFinancialRecords(mutated(store.projectFinancialRecords, appending: record, random: &random) {
+            $0.projectId = id
+            $0.date = date(text)
+            $0.amount = MoneyValue(Decimal(step))
+            $0.direction = step % 3 == 0 ? .income : .expense
+            $0.category = step % 3 == 0 ? .collection : .material
+            $0.status = step % 3 == 0 ? .archived : .active
+            $0.dueDate = date(text)
+            $0.reminderStatus = step % 4 == 0 ? .done : .pending
+            $0.linkedDocumentIds = step % 3 == 0 ? [UUID()] : []
+        })
     }
 
     private func mutated<Value>(_ values: [Value], appending newValue: Value, random: inout ActivityIndexRandom, edit: (inout Value) -> Void) -> [Value] {

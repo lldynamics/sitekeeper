@@ -8,22 +8,63 @@ struct CalendarDay: Hashable, Sendable, Comparable, CustomStringConvertible {
     let day: Int
 
     init?(year: Int, month: Int, day: Int) {
-        guard (1...9999).contains(year), (1...12).contains(month), (1...31).contains(day) else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let components = DateComponents(year: year, month: month, day: day)
-        guard let date = calendar.date(from: components),
-              calendar.dateComponents([.year, .month, .day], from: date) == components else { return nil }
+        guard Self.isValidGregorian(year: year, month: month, day: day) else { return nil }
         self.year = year
         self.month = month
         self.day = day
     }
 
     init?(_ text: String) {
-        guard text.range(of: #"^\d{4}[-/]\d{1,2}[-/]\d{1,2}$"#, options: .regularExpression) != nil else { return nil }
-        let parts = text.split(whereSeparator: { $0 == "-" || $0 == "/" }).compactMap { Int($0) }
-        guard parts.count == 3 else { return nil }
-        self.init(year: parts[0], month: parts[1], day: parts[2])
+        guard let parsed = Self.parseASCII(text) else { return nil }
+        self.init(year: parsed.year, month: parsed.month, day: parsed.day)
+    }
+
+    private static func isValidGregorian(year: Int, month: Int, day: Int) -> Bool {
+        guard (1...9999).contains(year), (1...12).contains(month), day >= 1 else { return false }
+        let maxDay: Int
+        switch month {
+        case 2:
+            let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            maxDay = isLeap ? 29 : 28
+        case 4, 6, 9, 11:
+            maxDay = 30
+        default:
+            maxDay = 31
+        }
+        return day <= maxDay
+    }
+
+    private static func parseASCII(_ text: String) -> (year: Int, month: Int, day: Int)? {
+        let bytes = Array(text.utf8)
+        let count = bytes.count
+        guard count >= 8, count <= 10 else { return nil }
+        func digit(_ byte: UInt8) -> Int? {
+            byte >= 48 && byte <= 57 ? Int(byte - 48) : nil
+        }
+        func isSep(_ byte: UInt8) -> Bool { byte == 45 || byte == 47 } // '-' or '/'
+        guard let y0 = digit(bytes[0]), let y1 = digit(bytes[1]),
+              let y2 = digit(bytes[2]), let y3 = digit(bytes[3]),
+              isSep(bytes[4]) else { return nil }
+        let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+        var idx = 5
+        guard idx < count, let m0 = digit(bytes[idx]) else { return nil }
+        idx += 1
+        var month = m0
+        if idx < count, let m1 = digit(bytes[idx]) {
+            month = month * 10 + m1
+            idx += 1
+        }
+        guard idx < count, isSep(bytes[idx]) else { return nil }
+        idx += 1
+        guard idx < count, let d0 = digit(bytes[idx]) else { return nil }
+        idx += 1
+        var day = d0
+        if idx < count, let d1 = digit(bytes[idx]) {
+            day = day * 10 + d1
+            idx += 1
+        }
+        guard idx == count else { return nil }
+        return (year, month, day)
     }
 
     init(date: Date, timeZone: TimeZone = .current) {
@@ -135,6 +176,11 @@ struct BusinessDateValue: Hashable, Sendable, Codable, Comparable, CustomStringC
         }
     }
 
+    var isDay: Bool {
+        if case .day = kind { return true }
+        return false
+    }
+
     func date(in timeZone: TimeZone = .current) -> Date? {
         switch kind {
         case let .day(day): return day.date(in: timeZone)
@@ -164,12 +210,16 @@ struct BusinessDateValue: Hashable, Sendable, Codable, Comparable, CustomStringC
         case (.unresolved, _): return true
         case (_, .unresolved): return false
         default:
-            let utc = TimeZone(secondsFromGMT: 0)!
-            guard let left = lhs.date(in: utc), let right = rhs.date(in: utc) else { return false }
-            if left != right { return left < right }
-            if case .day = lhs.kind { return true }
-            return false
+            return mixedDatePrecedes(lhs, rhs)
         }
+    }
+
+    private static func mixedDatePrecedes(_ lhs: Self, _ rhs: Self) -> Bool {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        guard let left = lhs.date(in: utc), let right = rhs.date(in: utc) else { return false }
+        if left != right { return left < right }
+        if case .day = lhs.kind { return true }
+        return false
     }
 
     private static let isoCodec = ISOCodec()

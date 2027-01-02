@@ -13,6 +13,9 @@ excluded:
   - sitekeeper.xcodeproj
   - AppStoreShots
   - docs
+  - contracts
+  - Native
+  - Vendor
 
 reporter: xcode
 baseline: .swiftlint-baseline.json

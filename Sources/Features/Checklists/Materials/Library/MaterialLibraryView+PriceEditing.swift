@@ -21,11 +21,13 @@ extension MaterialLibraryView {
     }
 
     func upsertMaterialPriceEntry(_ entry: MaterialPriceEntry) {
+        guard store.canEditBusinessData else { return }
         store.upsertMaterialPriceEntry(entry)
         store.scheduleSave()
     }
 
     func handleAddMaterialSave(_ material: UserMaterial, price: String) {
+        guard store.canEditBusinessData else { return }
         let key = materialKey(name: material.name, specification: material.specification, unit: material.unit)
         if !userMaterials.contains(where: { materialKey(name: $0.name, specification: $0.specification, unit: $0.unit) == key }) {
             store.appendUserMaterial(material)
@@ -40,20 +42,11 @@ extension MaterialLibraryView {
             )
             upsertMaterialPriceEntry(entry)
         }
-        let displayName = material.specification.isEmpty ? material.name : "\(material.name) \(material.specification)"
-        store.appendMaterialItem(
-            MaterialItem(
-                name: displayName,
-                quantity: NumericInputSupport.quantity("1"),
-                unit: material.unit,
-                unitPrice: NumericInputSupport.money(price),
-                specification: material.specification
-            )
-        )
         store.scheduleSave()
     }
 
     func handleDeletePriceEntry(_ entry: MaterialPriceEntry) {
+        guard store.canEditBusinessData else { return }
         MaterialLibraryLogicHelpers.deleteMaterialPriceEntryWithUndo(
             entry,
             store: store,

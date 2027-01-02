@@ -4,8 +4,10 @@ struct QuickNoteFinancialMemoSheet: View {
     @Environment(\.dismiss) private var dismiss
     let projectId: UUID
     let initialNote: String
-    let onSave: (ProjectFinancialRecord) -> Void
+    let onSave: @MainActor (ProjectFinancialRecord) async throws -> Void
 
+    @State private var isSaving = false
+    @State private var saveError: String?
     @State private var date = Date()
     @State private var direction: ProjectFinancialDirection = .expense
     @State private var category: ProjectFinancialCategory = ProjectFinancialDirection.expense.defaultCategory
@@ -18,11 +20,23 @@ struct QuickNoteFinancialMemoSheet: View {
         ProjectFinancialCategory.allowed(for: direction)
     }
 
-    init(projectId: UUID, initialNote: String, onSave: @escaping (ProjectFinancialRecord) -> Void) {
+    init(
+        projectId: UUID,
+        initialNote: String,
+        prefill: QuickNoteParsedFinancial? = nil,
+        onSave: @escaping @MainActor (ProjectFinancialRecord) async throws -> Void
+    ) {
         self.projectId = projectId
         self.initialNote = initialNote
         self.onSave = onSave
         _note = State(initialValue: initialNote)
+        if let prefill {
+            _date = State(initialValue: prefill.date)
+            _direction = State(initialValue: prefill.direction)
+            _category = State(initialValue: ProjectFinancialCategory.normalized(prefill.category, for: prefill.direction))
+            _amount = State(initialValue: prefill.amountText)
+            _counterparty = State(initialValue: prefill.counterparty)
+        }
     }
 
     var body: some View {
@@ -43,6 +57,7 @@ struct QuickNoteFinancialMemoSheet: View {
                     }
                     TextField(AppLocalization.string("金额"), text: $amount)
                         .keyboardType(.decimalPad)
+                        .monospacedDigit()
                     TextField(AppLocalization.string("对方单位/个人"), text: $counterparty)
                     TextField(AppLocalization.string("发票号/收据号"), text: $invoiceNumber)
                     TextField(AppLocalization.string("备注"), text: $note, axis: .vertical)
@@ -53,6 +68,12 @@ struct QuickNoteFinancialMemoSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if let saveError { Text(saveError).foregroundStyle(Color.appRisk) }
+            }
+            .disabled(isSaving)
+            .interactiveDismissDisabled(isSaving)
+            .appKeyboardToolbar {
+                KeyboardDismissToolbar { AppKeyboard.dismiss() }
             }
             .navigationTitle(AppLocalization.string("转为项目记账"))
             .navigationBarTitleDisplayMode(.inline)
@@ -61,11 +82,11 @@ struct QuickNoteFinancialMemoSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(AppLocalization.string("取消")) { dismiss() }
+                    Button(AppLocalization.string("取消")) { dismiss() }.disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(AppLocalization.string("保存")) {
-                        onSave(ProjectFinancialRecord(
+                        let record = ProjectFinancialRecord(
                             projectId: projectId,
                             date: .day(CalendarDay(date: date)),
                             direction: direction,
@@ -74,10 +95,19 @@ struct QuickNoteFinancialMemoSheet: View {
                             counterparty: counterparty,
                             invoiceNumber: invoiceNumber,
                             note: note.trimmingCharacters(in: .whitespacesAndNewlines)
-                        ))
-                        dismiss()
+                        )
+                        isSaving = true
+                        Task { @MainActor in
+                            defer { isSaving = false }
+                            do {
+                                try await onSave(record)
+                                dismiss()
+                            } catch {
+                                saveError = error.localizedDescription
+                            }
+                        }
                     }
-                    .disabled(!InputValidator.nonNegativeNumber(amount) || !NumericInputSupport.money(amount).isPositive)
+                    .disabled(isSaving || !InputValidator.nonNegativeNumber(amount) || !NumericInputSupport.money(amount).isPositive)
                 }
             }
         }

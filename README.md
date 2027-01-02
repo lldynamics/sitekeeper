@@ -14,7 +14,7 @@ not offered under an open-source license. See [COPYRIGHT.md](COPYRIGHT.md) and
 
 Install **工地掌柜** for iPhone or iPad from the [App Store (United States)](https://apps.apple.com/us/app/%E5%B7%A5%E5%9C%B0%E6%8E%8C%E6%9F%9C/id6766023111?uo=4) or the [Hong Kong storefront](https://apps.apple.com/hk/app/%E5%B7%A5%E5%9C%B0%E6%8E%8C%E6%9F%9C/id6766023111?uo=4). Requires iOS 17.0 or iPadOS 17.0 or later. No app account or registration is required.
 
-**Regional availability — 30 October 2026:** version 1.0.4 is listed in the US and Hong Kong storefronts. It is currently unavailable in the mainland China App Store while the required ICP filing information is incomplete. Availability depends on your Apple Account's storefront; check its App Store listing before downloading.
+The [source configuration](project.yml) is **1.0.5 (build 5)**. Check the [App Store version history](https://apps.apple.com/us/app/%E5%B7%A5%E5%9C%B0%E6%8E%8C%E6%9F%9C/id6766023111?uo=4) in your Apple Account's region for release notes and availability.
 
 ## Get started in 3 steps
 
@@ -23,16 +23,6 @@ Install **工地掌柜** for iPhone or iPad from the [App Store (United States)]
 3. **Preview and share.** Open **More Actions → Site reports and checks → Daily and weekly site reports → Preview text PDF**. Review the project, dates and content, then choose whether to share.
 
 **Keep a backup:** open **My Profile → Data Management → Backup & Restore** and choose **Export Full Backup ZIP** under **Local Backup**. On iPad, a **Create Local Backup ZIP** shortcut is also available. Records are stored locally by default. Optional iCloud backup and restore is for your own Apple ID; it is not real-time team collaboration.
-
-## What's improved in 1.0.4
-
-- Clearer project income, expenses, outstanding payments, and material and labor cost figures, with calculation notes and review prompts.
-- Refined quotation filters, totals, and amount explanations in exported PDFs.
-- Improved field navigation and cancellation with the iPad floating keyboard.
-- Better filtering and position retention in to-do and progress lists on iPhone and iPad.
-- Selecting **Cost** again now returns to that section after manually scrolling an iPad project detail page.
-
-See the [App Store version history](https://apps.apple.com/us/app/%E5%B7%A5%E5%9C%B0%E6%8E%8C%E6%9F%9C/id6766023111?uo=4) for the published release notes. The source-build instructions below are for developers.
 
 ## Current Features
 
@@ -55,7 +45,7 @@ See the [App Store version history](https://apps.apple.com/us/app/%E5%B7%A5%E5%9
 
 ## Build from source (developers)
 
-1. Use Xcode 27.1 (the same version checked by CI and release preflight):
+1. Use Xcode 27.3 (the same version checked by CI and release preflight):
 
    ```sh
    sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
@@ -83,28 +73,11 @@ bash bootstrap.sh
 
 ## Verification
 
-Find an available simulator UDID first (tests require a concrete device):
+The simulator checks acquire the shared device lock and preserve existing devices. Set SITEKEEPER_SIMULATOR_COORDINATOR to select the coordinator.
 
 ```sh
-xcrun simctl list devices available
-```
-
-Build (app only):
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project sitekeeper.xcodeproj -scheme sitekeeper-iOS -configuration Debug -destination 'id=<SIMULATOR_UDID>' build
-```
-
-Unit tests:
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test -project sitekeeper.xcodeproj -scheme sitekeeper-iOS -destination 'id=<SIMULATOR_UDID>'
-```
-
-UI tests:
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test -project sitekeeper.xcodeproj -scheme sitekeeper-iOS-UITests -destination 'id=<SIMULATOR_UDID>'
+scripts/release/preflight.sh --skip-tests
+bash scripts/release/run_ui_smoke.sh --device-family ipad
 ```
 
 Ordinary Debug builds skip the full release boundary scans. To opt in, set
@@ -139,6 +112,7 @@ scripts/dev/install_git_hooks.sh
 
 - `Sources/App`: app entry point and tab navigation.
 - `Sources/Features`: English feature paths (`Calculators`, `Checklists`, `Dashboard`, `QuickNotes`, `Profile`, `Projects`), grouped further by business domain.
+- [Sources/Shared/Core](Sources/Shared/Core/Package.swift) is one local Swift 6 package. It exposes `SitekeeperCalc` for calculations and `SitekeeperModel` for shared Widget models and runtime helpers. The app uses Swift 5 language mode with complete concurrency checking.
 - `Sources/Shared/Models`: shared domain models.
 - `Sources/Shared/Services`: persistence, backups, archiving, storage, reporting, search, and other focused services.
 - `Sources/Shared/Helpers` and `Views`: helpers and reusable components.
@@ -148,8 +122,10 @@ scripts/dev/install_git_hooks.sh
 ## Extending
 
 - Add a calculator view under `Sources/Features/Calculators`, then add its metadata and destination to `CalculatorDestination.swift`. The toolbox uses this registry through `QuickToolViews.swift`; a separate top-level calculator tab is not needed.
-- Add shared persisted data in `DataStore.swift` and include it in backup/export when needed.
-- Add reusable engineering formulas in `EngineeringCalculations.swift` and cover them with tests.
+- Define record fields on the domain model and preserve decoding of older records. For a new collection, update [domain stores](Sources/Shared/Services/Persistence/DomainStores), [DataStore write and snapshot paths](Sources/Shared/Services/Persistence/DataStore) and [BackupSnapshot](Sources/Shared/Services/Backups/BackupSnapshot.swift). Test reload, backup restore and deletion.
+- Add reusable engineering formulas to `SitekeeperCalc` and cover them with tests.
+
+Production records live in `sitekeeper.json`. The SQLite trial workspace stores edits separately. Standard backups exclude those edits, so export a trial copy separately before deleting it. New trial features are on hold under the [storage migration plan](docs/architecture/database-migration.md).
 
 See [source organization and extension rules](docs/architecture/source-organization.md) for domain boundaries, file splitting, and the ZIP adapter contract.
 

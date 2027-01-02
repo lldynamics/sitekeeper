@@ -147,9 +147,8 @@ struct QuickNoteDrawingSheet: View {
 
     private func loadBackgroundImage(_ item: PhotosPickerItem?) async {
         guard let item,
-              let data = try? await item.loadTransferable(type: Data.self),
-              !Task.isCancelled,
-              let image = UIImage(data: data) else { return }
+              let image = await ImageDownsampleService.pickerImage(item),
+              !Task.isCancelled else { return }
         await MainActor.run { backgroundImage = image }
     }
 
@@ -166,9 +165,10 @@ struct QuickNoteDrawingSheet: View {
         let bounds = canvasView.bounds.width > 1 && canvasView.bounds.height > 1
             ? canvasView.bounds
             : CGRect(x: 0, y: 0, width: 900, height: 650)
-        let drawingImage = canvasView.drawing.image(from: bounds, scale: UIScreen.main.scale)
-        let output = renderComposite(bounds: bounds, drawingImage: drawingImage)
-        onSave(output)
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            let drawingImage = canvasView.drawing.image(from: bounds, scale: UIScreen.main.scale)
+            onSave(renderComposite(bounds: bounds, drawingImage: drawingImage))
+        }
         dismiss()
     }
 
@@ -202,6 +202,7 @@ struct PencilCanvasView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> PKCanvasView {
+        canvasView.overrideUserInterfaceStyle = .light
         canvasView.backgroundColor = .clear
         canvasView.isOpaque = false
         canvasView.drawingPolicy = .anyInput

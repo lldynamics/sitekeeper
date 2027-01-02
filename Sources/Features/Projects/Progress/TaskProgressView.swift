@@ -1,23 +1,30 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TaskProgressView: View {
-    @Environment(DataStore.self) private var store
+    @Environment(DataStore.self) var store
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let initialProjectId: UUID?
-    @State private var showAdd = false
-    @State private var newProjectId: UUID?
-    @State private var newTitle = ""
-    @State private var newStartDate = Date()
-    @State private var newDueDate = Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
-    @State private var newCompletion = 0.0
-    @State private var newNote = ""
+    @State var showAdd = false
+    @State var newProjectId: UUID?
+    @State var newTitle = ""
+    @State var newStartDate = Date()
+    @State var newDueDate = Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
+    @State var newCompletion = 0.0
+    @State var newNote = ""
+    @State var newLinkedInstallmentID: UUID?
     @State private var mode: ProgressDisplayMode = .timeline
-    @State private var projectFilter: UUID?
+    @State var projectFilter: UUID?
     @State private var statusFilter: ProgressStatusFilter = .all
-    @State private var operationNotice: OperationToastNotice?
+    @State var operationNotice: OperationToastNotice?
     @State private var undoableDeletion = UndoableDeletionCoordinator()
     @State private var preferredColumn: NavigationSplitViewColumn = .detail
+    @State private var ganttExportPayload: ExportPayload?
+    @State private var showGanttExporter = false
+    @State var weeklyReportPreview: ShareablePDF?
+    @State var milestonePaymentPrompt: ProgressMilestonePaymentMatch?
+    @State private var paymentPlanSheetProjectID: UUID?
 
     init(initialProjectId: UUID? = nil) {
         self.initialProjectId = initialProjectId
@@ -52,6 +59,15 @@ struct TaskProgressView: View {
         }
     }
 
+    private func openNewTask() {
+        if newTitle.isEmpty {
+            let projectID = projectFilter ?? initialProjectId ?? store.currentEntryProjectID
+            if newProjectId != projectID { newLinkedInstallmentID = nil }
+            newProjectId = projectID
+        }
+        showAdd = true
+    }
+
     private var usesSplitLayout: Bool {
         horizontalSizeClass == .regular
     }
@@ -67,6 +83,63 @@ struct TaskProgressView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showAdd) {
             addTaskForm
+        }
+        .sheet(item: $weeklyReportPreview) { pdf in
+            AppPDFPreviewSheet(
+                url: pdf.url,
+                title: AppLocalization.string("progress.weeklyPDF.title"),
+                shareablePDF: pdf,
+                onClose: { weeklyReportPreview = nil }
+            )
+            .onDisappear { ExportFileURLPreparer.cleanup(fileURL: pdf.url) }
+        }
+        .sheet(isPresented: Binding(
+            get: { paymentPlanSheetProjectID != nil },
+            set: { if !$0 { paymentPlanSheetProjectID = nil } }
+        )) {
+            if let pid = paymentPlanSheetProjectID {
+                NavigationStack {
+                    ProjectPaymentPlanView(projectID: pid)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(AppLocalization.string("关闭")) { paymentPlanSheetProjectID = nil }
+                            }
+                        }
+                }
+            }
+        }
+        .alert(
+            AppLocalization.string("progress.milestone.promptTitle"),
+            isPresented: Binding(
+                get: { milestonePaymentPrompt != nil },
+                set: { if !$0 { milestonePaymentPrompt = nil } }
+            ),
+            presenting: milestonePaymentPrompt
+        ) { match in
+            Button(AppLocalization.string("取消"), role: .cancel) {
+                milestonePaymentPrompt = nil
+            }
+            Button(AppLocalization.string("progress.milestone.openPaymentPlan")) {
+                paymentPlanSheetProjectID = match.projectID
+                milestonePaymentPrompt = nil
+            }
+        } message: { match in
+            Text(String(
+                format: AppLocalization.string("progress.milestone.promptMessageFormat"),
+                match.installment.title,
+                match.direction.displayName,
+                AppPrivacyMask.displayMoney(match.remainingAmount)
+            ))
+        }
+        .fileExporter(
+            isPresented: $showGanttExporter,
+            document: ExportDocument(data: ganttExportPayload?.data ?? Data()),
+            contentType: ganttExportPayload?.contentType ?? .pdf,
+            defaultFilename: ganttExportPayload?.defaultFilename ?? AppLocalization.string("progress_gantt_pdf_filename")
+        ) { result in
+            if case .success = result {
+                operationNotice = .info(AppLocalization.string("progress_gantt_pdf_exported"))
+            }
         }
         .operationToast(notice: $operationNotice)
         .onDisappear {
@@ -116,11 +189,19 @@ struct TaskProgressView: View {
             }
             Section(AppLocalization.string("快捷操作")) {
                 Button {
-                    showAdd = true
+                    openNewTask()
                 } label: {
                     Label(AppLocalization.string("新建进度任务"), systemImage: "plus.circle.fill")
                 }
                 .buttonStyle(.appProminent())
+                if let project = selectedSingleProject {
+                    Button {
+                        exportWeeklyProgressReport(for: project)
+                    } label: {
+                        Label(AppLocalization.string("progress.weeklyPDF.exportButton"), systemImage: "doc.richtext")
+                    }
+                    .accessibilityIdentifier("progress-weekly-pdf-sidebar")
+                }
             }
         }
         .navigationTitle(AppLocalization.string("进度筛选"))
@@ -142,7 +223,9 @@ struct TaskProgressView: View {
             modePicker.pickerStyle(.segmented)
         }
     }
+}
 
+extension TaskProgressView {
     private var progressDetail: some View {
         List {
             if !usesSplitLayout { compactProgressFilters }
@@ -153,11 +236,35 @@ struct TaskProgressView: View {
                     description: Text(AppLocalization.string("添加任务后可按项目跟踪节点、完成率和延期情况"))
                 )
                 if !usesSplitLayout {
-                    Button { showAdd = true } label: {
+                    Button { openNewTask() } label: {
                         Label(AppLocalization.string("新建进度任务"), systemImage: "plus.circle.fill")
                     }
                     .buttonStyle(.appProminent())
                 }
+            } else if mode == .gantt {
+                Section {
+                    ProgressGanttChartView(
+                        projects: visibleProjects,
+                        tasks: visibleTasks,
+                        today: store.projectStore.dayContext.day,
+                        onUpdateCompletion: { task, value in
+                            applyCompletionUpdate(task: task, newValue: value)
+                        },
+                        onExportPDF: { plan in
+                            let title = projectFilter.flatMap { id in
+                                store.projects.first(where: { $0.id == id })?.name
+                            } ?? AppLocalization.string("施工进度")
+                            let pdfData = ProgressGanttPDFBuilder.makePDF(plan: plan, title: title)
+                            ganttExportPayload = ExportPayload(
+                                data: pdfData,
+                                contentType: .pdf,
+                                defaultFilename: AppLocalization.string("progress_gantt_pdf_filename")
+                            )
+                            showGanttExporter = true
+                        }
+                    )
+                }
+                .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
             } else if mode == .timeline {
                 timelineContent
             } else {
@@ -170,8 +277,18 @@ struct TaskProgressView: View {
         ))
         .toolbar {
             if !usesSplitLayout {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showAdd = true } label: {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let project = selectedSingleProject {
+                        Button {
+                            exportWeeklyProgressReport(for: project)
+                        } label: {
+                            Image(systemName: "doc.richtext").visibleIconStyle()
+                        }
+                        .buttonStyle(.appIcon())
+                        .accessibilityLabel(AppLocalization.string("progress.weeklyPDF.exportButton"))
+                        .accessibilityIdentifier("progress-weekly-pdf-button")
+                    }
+                    Button { openNewTask() } label: {
                         Image(systemName: "plus").visibleIconStyle()
                     }
                     .buttonStyle(.appIcon())
@@ -202,6 +319,8 @@ struct TaskProgressView: View {
                         }
                     }
                 }
+            } else {
+                listContent
             }
         }
     }
@@ -225,164 +344,29 @@ struct TaskProgressView: View {
             }
         }
     }
+}
 
-    private func taskRow(_ task: ProgressTask) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(task.title).font(.body.weight(.medium))
-                Spacer()
-                statusLabel(task)
-            }
-            SwiftUI.ProgressView(value: task.clampedCompletion)
-                .tint(taskColor(task))
-            HStack {
-                Text("\(task.startDate) → \(task.dueDate)")
-                Spacer()
-                Text("\(Int(task.clampedCompletion * 100))%")
-                    .foregroundStyle(taskColor(task))
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            if !task.note.isEmpty {
-                Text(task.note).font(.caption).foregroundStyle(.secondary)
-            }
-            Slider(value: completionBinding(for: task), in: 0...1, step: 0.05)
-        }
-        .padding(.vertical, 4)
-    }
-
-    private func timelineRow(_ task: ProgressTask, range: DateInterval) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(task.title)
-                        .font(.callout.weight(.medium))
-                    Text("\(task.startDate) → \(task.dueDate)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                statusLabel(task)
-            }
-            GeometryReader { proxy in
-                let span = timelineSpan(task, range: range, width: proxy.size.width)
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.appMutedSurface)
-                        .frame(height: 12)
-                    Capsule()
-                        .fill(taskColor(task).opacity(0.28))
-                        .frame(width: span.width, height: 12)
-                        .offset(x: span.offset)
-                    Capsule()
-                        .fill(taskColor(task))
-                        .frame(width: span.width * task.clampedCompletion, height: 12)
-                        .offset(x: span.offset)
-                }
-            }
-            .frame(height: 16)
-            Slider(value: completionBinding(for: task), in: 0...1, step: 0.05)
-        }
-        .padding(.vertical, 6)
-    }
-
-    private func statusLabel(_ task: ProgressTask) -> some View {
-        let text = task.clampedCompletion >= 1 ? AppLocalization.string("完成") : isOverdue(task) ? AppLocalization.string("延期") : "\(Int(task.clampedCompletion * 100))%"
-        return Text(text)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(taskColor(task))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(taskColor(task).opacity(0.14)))
-    }
-
-    private var addTaskForm: some View {
-        NavigationStack {
-            Form {
-                Section(AppLocalization.string("任务")) {
-                    TextField(AppLocalization.string("任务名称"), text: $newTitle)
-                    Picker(AppLocalization.string("所属项目"), selection: $newProjectId) {
-                        Text(AppLocalization.string("选择项目")).tag(nil as UUID?)
-                        ForEach(store.projects) { project in
-                            Text(project.name).tag(project.id as UUID?)
-                        }
-                    }
-                }
-                Section(AppLocalization.string("日期")) {
-                    DatePicker(AppLocalization.string("开始"), selection: $newStartDate, displayedComponents: .date)
-                    DatePicker(AppLocalization.string("截止"), selection: $newDueDate, displayedComponents: .date)
-                }
-                Section(AppLocalization.string("完成率")) {
-                    Slider(value: $newCompletion, in: 0...1, step: 0.05)
-                    LabeledContent(AppLocalization.string("当前"), value: "\(Int(newCompletion * 100))%")
-                }
-                Section(AppLocalization.string("备注")) {
-                    TextField(AppLocalization.string("备注"), text: $newNote, prompt: Text(verbatim: ""), axis: .vertical)
-                        .lineLimit(2...4)
-                }
-            }
-            .navigationTitle(AppLocalization.string("添加进度任务"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(AppLocalization.string("取消")) { showAdd = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(AppLocalization.string("保存")) {
-                        addTask()
-                        showAdd = false
-                    }
-                    .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newProjectId == nil)
-                }
-            }
-        }
-    }
-
+extension TaskProgressView {
     private func tasks(for projectId: UUID) -> [ProgressTask] {
         visibleTasks
             .filter { $0.projectId == projectId }
             .sorted { $0.startDate < $1.startDate }
     }
 
-    private func completionBinding(for task: ProgressTask) -> Binding<Double> {
+    func completionBinding(for task: ProgressTask) -> Binding<Double> {
         Binding(
             get: {
                 store.progressTasks.first(where: { $0.id == task.id })?.clampedCompletion ?? task.clampedCompletion
             },
             set: { value in
-                if let index = store.progressTasks.firstIndex(where: { $0.id == task.id }) {
-                    var updated = store.progressTasks[index]
-                    updated.completion = value
-                    store.updateProgressTask(updated)
-                    store.scheduleSave()
-                }
+                applyCompletionUpdate(task: task, newValue: value)
             }
         )
     }
 
-    private func addTask() {
-        guard let projectId = newProjectId else { return }
-        store.appendProgressTask(ProgressTask(
-            projectId: projectId,
-            title: newTitle,
-            startDate: .day(CalendarDay(date: newStartDate)),
-            dueDate: .day(CalendarDay(date: newDueDate)),
-            completion: newCompletion,
-            note: newNote
-        ))
-        store.scheduleSave()
-        operationNotice = .info(AppLocalization.string("已新增进度任务"))
-        newTitle = ""
-        newProjectId = nil
-        newCompletion = 0
-        newNote = ""
-        newStartDate = Date()
-        newDueDate = Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
-    }
-
     private func delete(tasks: [ProgressTask], offsets: IndexSet) {
         let ids = Set(offsets.compactMap { tasks.indices.contains($0) ? tasks[$0].id : nil })
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty, store.canEditBusinessData else { return }
 
         undoableDeletion.flushPendingCommit()
         let snapshot = store.progressTasks
@@ -421,14 +405,8 @@ struct TaskProgressView: View {
             .joined(separator: " · ")
     }
 
-    private func isOverdue(_ task: ProgressTask) -> Bool {
+    func isOverdue(_ task: ProgressTask) -> Bool {
         task.clampedCompletion < 1 && store.projectStore.dayContext.isOverdue(date: task.dueDate)
-    }
-
-    private func taskColor(_ task: ProgressTask) -> Color {
-        if task.clampedCompletion >= 1 { return .appSuccess }
-        if isOverdue(task) { return .appRisk }
-        return .appWarning
     }
 
     private func timelineRange(for tasks: [ProgressTask]) -> DateInterval? {
@@ -440,76 +418,5 @@ struct TaskProgressView: View {
         let start = calendar.date(byAdding: .day, value: -1, to: minDate) ?? minDate
         let end = calendar.date(byAdding: .day, value: 1, to: maxDate) ?? maxDate
         return DateInterval(start: start, end: max(end, start.addingTimeInterval(24 * 60 * 60)))
-    }
-
-    private func timelineSpan(_ task: ProgressTask, range: DateInterval, width: CGFloat) -> (offset: CGFloat, width: CGFloat) {
-        guard let start = Formatters.date.date(from: task.startDate),
-              let due = Formatters.date.date(from: task.dueDate) else {
-            return (0, max(width * 0.1, 18))
-        }
-        let total = max(range.duration, 1)
-        let offset = max(0, start.timeIntervalSince(range.start) / total) * width
-        let taskWidth = max(18, due.timeIntervalSince(start) / total * width)
-        return (offset, min(taskWidth, max(width - offset, 18)))
-    }
-}
-
-private enum ProgressDisplayMode: String, CaseIterable {
-    case timeline
-    case list
-
-    var displayName: String {
-        switch self {
-        case .timeline: AppLocalization.string("时间轴")
-        case .list: AppLocalization.string("列表")
-        }
-    }
-}
-
-private enum ProgressStatusFilter: String, CaseIterable {
-    case all
-    case thisWeek
-    case overdue
-    case done
-
-    var displayName: String {
-        switch self {
-        case .all: AppLocalization.string("全部")
-        case .thisWeek: AppLocalization.string("本周")
-        case .overdue: AppLocalization.string("逾期")
-        case .done: AppLocalization.string("已完成")
-        }
-    }
-}
-
-private struct TimelineScale: View {
-    let start: Date
-    let end: Date
-
-    var body: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Text(Formatters.date.string(from: start))
-                Spacer()
-                Text(Formatters.date.string(from: end))
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            GeometryReader { proxy in
-                Path { path in
-                    let width = proxy.size.width
-                    path.move(to: CGPoint(x: 0, y: 6))
-                    path.addLine(to: CGPoint(x: width, y: 6))
-                    for index in 0...4 {
-                        let x = width * CGFloat(index) / 4
-                        path.move(to: CGPoint(x: x, y: 0))
-                        path.addLine(to: CGPoint(x: x, y: 12))
-                    }
-                }
-                .stroke(Color.appStrokeNeutral, lineWidth: 1)
-            }
-            .frame(height: 12)
-        }
-        .padding(.vertical, 4)
     }
 }

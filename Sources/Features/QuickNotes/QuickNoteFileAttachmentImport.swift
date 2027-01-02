@@ -35,10 +35,14 @@ enum QuickNoteFileAttachmentImport {
 enum QuickNoteFileAttachmentImportError: LocalizedError {
     case tooLarge(Int)
 
+    var errorDescription: String? { userMessage }
+
     var userMessage: String {
         switch self {
         case .tooLarge(let size):
-            return ImportLimitPolicy.genericTooLargeMessage(itemName: "附件", size: size, limit: QuickNoteFileAttachmentImport.maxAttachmentBytes)
+            return ImportLimitPolicy.genericTooLargeMessage(
+                itemName: AppLocalization.string("quick_note_attachment_kind_file"), size: size, limit: QuickNoteFileAttachmentImport.maxAttachmentBytes
+            )
         }
     }
 }

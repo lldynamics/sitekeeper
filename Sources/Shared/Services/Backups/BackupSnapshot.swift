@@ -35,6 +35,10 @@ struct BackupArchiveManifest: Codable, Equatable, Sendable {
     }
 }
 
+extension CodingUserInfoKey {
+    static let isExternalBackup = CodingUserInfoKey(rawValue: "sitekeeper.external-backup")!
+}
+
 struct BackupSchemaHeader: Decodable {
     let schemaVersion: Int
 }
@@ -161,6 +165,9 @@ struct BackupSnapshot: Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         guard Self.supportedSchemaVersions.contains(schemaVersion) else {
+            if decoder.userInfo[.isExternalBackup] as? Bool == true {
+                throw BackupArchiveError.unsupportedSchemaVersion(schemaVersion)
+            }
             throw DecodingError.dataCorruptedError(
                 forKey: .schemaVersion,
                 in: container,
@@ -274,6 +281,13 @@ extension BackupSnapshot {
         try requireUnique(progressTasks, "progressTasks")
         try requireUnique(siteTodos, "siteTodos")
         try requireUnique(projectDrawings, "projectDrawings")
+        for drawing in projectDrawings {
+            try requireUnique(drawing.cadWorkspace?.markups ?? [], "cadWorkspace.markups")
+            try requireUnique(drawing.cadWorkspace?.records ?? [], "cadWorkspace.records")
+            try requireUnique(drawing.pdfWorkspace?.measurements ?? [], "pdfWorkspace.measurements")
+            try requireUnique(drawing.pdfWorkspace?.strokes ?? [], "pdfWorkspace.strokes")
+            try requireUnique(drawing.pdfWorkspace?.issuePins ?? [], "pdfWorkspace.issuePins")
+        }
         try requireUnique(projectContacts, "projectContacts")
         try requireUnique(projectFinancialRecords, "projectFinancialRecords")
         try requireUnique(projectDocuments, "projectDocuments")
@@ -290,9 +304,9 @@ extension BackupSnapshot {
         for project in projects {
             try requireUnique(project.paymentPlans, "projects.paymentPlans")
             try requireUnique(project.changeOrders, "projects.changeOrders")
-            for plan in project.paymentPlans {
-                try requireUnique(plan.installments, "projects.paymentPlans.installments")
-            }
+            try requireUnique(project.acceptanceRecords, "projects.acceptanceRecords")
+            for record in project.acceptanceRecords { try requireUnique(record.items, "projects.acceptanceRecords.items") }
+            for plan in project.paymentPlans { try requireUnique(plan.installments, "projects.paymentPlans.installments") }
         }
         for log in dailyLogs { try requireUnique(log.photos, "dailyLogs.photos") }
         for todo in siteTodos { try requireUnique(todo.review?.history ?? [], "siteTodos.review.history") }

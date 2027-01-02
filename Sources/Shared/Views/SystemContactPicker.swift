@@ -61,11 +61,13 @@ struct SystemContactPicker: UIViewControllerRepresentable {
         return picker
     }
 
-    func updateUIViewController(_ uiViewController: CNContactPickerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: CNContactPickerViewController, context: Context) {
+        context.coordinator.parent = self
+    }
 
     @MainActor
     final class Coordinator: NSObject, CNContactPickerDelegate {
-        private let parent: SystemContactPicker
+        var parent: SystemContactPicker
 
         init(parent: SystemContactPicker) {
             self.parent = parent

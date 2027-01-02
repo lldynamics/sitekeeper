@@ -95,7 +95,7 @@ extension DashboardView {
                 color: overdueCount > 0 ? .appRisk : .appSuccess,
                 hasRisk: overdueCount > 0,
                 priority: 1000,
-                destination: .projectList(initialOverviewFilter: .overdue)
+                destination: overdueTodos.contains(where: { $0.projectId == nil }) ? .overdueItems : .projectList(initialOverviewFilter: .overdue)
             ),
             DashboardRiskPin(
                 id: "todayTodos",
@@ -104,7 +104,7 @@ extension DashboardView {
                 color: !todayTodos.isEmpty ? .appWarning : .appSuccess,
                 hasRisk: !todayTodos.isEmpty,
                 priority: 900,
-                destination: .projectList(initialOverviewFilter: .todo)
+                destination: todayTodos.contains(where: { $0.projectId == nil }) ? .siteTodo() : .projectList(initialOverviewFilter: .todo)
             ),
             DashboardRiskPin(
                 id: "backupOverdue",
@@ -291,24 +291,28 @@ extension DashboardView {
 
     func ignoreBackupReminderForToday() {
         ignoredBackupRiskDay = todayDay.storageText
+        store.publishWidgetData()
         AppHaptics.impact(.light)
         showDashboardActionFeedback(AppLocalization.string("已忽略今日“备份超期”提醒"))
     }
 
     func ignoreMissingReceiptForToday() {
         ignoredMissingReceiptRiskDay = todayDay.storageText
+        store.publishWidgetData()
         AppHaptics.impact(.light)
         showDashboardActionFeedback(AppLocalization.string("已忽略今日“缺票”提醒"))
     }
 
     func ignorePriceSpikeForToday() {
         ignoredPriceSpikeRiskDay = todayDay.storageText
+        store.publishWidgetData()
         AppHaptics.impact(.light)
         showDashboardActionFeedback(AppLocalization.string("已忽略今日“价格异动”提醒"))
     }
 
     func ignoreNegativeStockForToday() {
         ignoredNegativeStockRiskDay = todayDay.storageText
+        store.publishWidgetData()
         AppHaptics.impact(.light)
         showDashboardActionFeedback(AppLocalization.string("已忽略今日“负库存”提醒"))
     }
@@ -346,6 +350,7 @@ extension DashboardView {
             return
         }
         UserPreferencesStore.shared.set(raised, for: UserPreferenceKeys.backupHealthReminderDays)
+        store.publishWidgetData()
         AppHaptics.success()
         showDashboardActionFeedback(
             String(
@@ -353,98 +358,5 @@ extension DashboardView {
                 Int64(raised)
             )
         )
-    }
-
-    func createBackupFollowupTodo() {
-        createRiskTodo(
-            marker: "[dashboard-risk:backup-overdue]",
-            title: AppLocalization.string("检查备份策略"),
-            note: AppLocalization.string("工作台检测到备份超期，请检查本地和云端备份是否成功。"),
-            projectId: nil
-        )
-    }
-
-    func createMissingReceiptTodo() {
-        let projectId = currentProject?.id
-        let projectNameText = currentProject?.name ?? AppLocalization.string("全部项目")
-        createRiskTodo(
-            marker: "[dashboard-risk:missing-receipt]",
-            title: AppLocalization.string("补齐票据资料"),
-            note: String(
-                format: AppLocalization.string("%@ 当前有 %lld 笔账目缺票，请补齐附件并关联账目。"),
-                projectNameText,
-                Int64(displayedMissingReceiptCount)
-            ),
-            projectId: projectId
-        )
-    }
-
-    func createPriceSpikeTodo() {
-        let projectId = currentProject?.id
-        let projectNameText = currentProject?.name ?? AppLocalization.string("全部项目")
-        createRiskTodo(
-            marker: "[dashboard-risk:price-spike]",
-            title: AppLocalization.string("处理材料价格异动"),
-            note: String(
-                format: AppLocalization.string("%@ 当前有 %lld 项价格异动，请复核采购价或调整阈值。"),
-                projectNameText,
-                Int64(displayedPriceSpikeCount)
-            ),
-            projectId: projectId
-        )
-    }
-
-    func createNegativeStockTodo() {
-        let projectId = currentProject?.id
-        let projectNameText = currentProject?.name ?? AppLocalization.string("全部项目")
-        createRiskTodo(
-            marker: "[dashboard-risk:negative-stock]",
-            title: AppLocalization.string("核对负库存"),
-            note: String(
-                format: AppLocalization.string("%@ 当前有 %lld 项负库存，请补录入库或修正数量。"),
-                projectNameText,
-                Int64(displayedNegativeStockCount)
-            ),
-            projectId: projectId
-        )
-    }
-
-    func createDataHealthTodo() {
-        createRiskTodo(
-            marker: "[dashboard-risk:data-health]",
-            title: AppLocalization.string("处理数据健康异常"),
-            note: String(
-                format: AppLocalization.string("工作台检测到数据健康检查有 %lld 个异常，请打开数据健康检查处理。"),
-                Int64(displayedDataHealthIssueCount)
-            ),
-            projectId: nil
-        )
-    }
-
-    func createRiskTodo(marker: String, title: String, note: String, projectId: UUID?) {
-        let hasDuplicate = store.siteTodos.contains { todo in
-            !todo.isDone
-                && todo.note.contains(marker)
-                && todo.projectId == projectId
-        }
-        guard !hasDuplicate else {
-            AppHaptics.warning()
-            showDashboardActionFeedback(AppLocalization.string("相同提醒待办已存在"))
-            return
-        }
-
-        let todo = SiteTodo(
-            title: title,
-            owner: "",
-            dueDate: .day(todayDay),
-            priority: .medium,
-            issueType: .general,
-            note: "\(note)\n\(marker)",
-            projectId: projectId
-        )
-        store.insertSiteTodoAtTop(todo)
-        store.scheduleSave()
-        AppHaptics.success()
-        showDashboardActionFeedback(AppLocalization.string("已生成处理待办"))
     }
 }

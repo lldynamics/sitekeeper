@@ -25,6 +25,7 @@ extension ProjectContactDatabaseView {
     }
 
     func deleteContacts(_ ids: Set<UUID>, source: String = "ProjectContactDatabaseView") {
+        guard store.canEditBusinessData else { return }
         guard !ids.isEmpty else { return }
         let targets = projectContacts.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return }
@@ -77,39 +78,53 @@ extension ProjectContactDatabaseView {
         )
     }
 
-    func linkedProjectNames(for contact: ProjectContact) -> [String] {
-        let phoneKey = normalizedPhone(contact.phone)
-        var projectIDs = Set(contact.relatedProjectIds)
-        if !phoneKey.isEmpty {
-            let all = projectContacts.filter { normalizedPhone($0.phone) == phoneKey && $0.id != contact.id }
-            projectIDs.formUnion(all.map(\.projectId))
-            projectIDs.formUnion(all.flatMap(\.relatedProjectIds))
+    func preferredContact(_ contacts: [ProjectContact]) -> ProjectContact? {
+        let valid = Set(projects.map(\.id))
+        func score(_ contact: ProjectContact) -> Int {
+            [contact.name, contact.company, contact.phone, contact.note].filter { !$0.isEmpty }.count +
+                Set(contact.relatedProjectIds).intersection(valid).count
         }
-        projectIDs.remove(contact.projectId)
-        return projectNames(for: Array(projectIDs))
+        return contacts.filter { valid.contains($0.projectId) }.max {
+            score($0) == score($1) ? $0.id.uuidString > $1.id.uuidString : score($0) < score($1)
+        }
+    }
+
+    static func mergedNotes(_ contacts: [ProjectContact], primary: ProjectContact) -> String {
+        var seen = Set<String>()
+        return ([primary] + contacts.sorted { $0.id.uuidString < $1.id.uuidString })
+            .map { $0.note.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: "\n")
     }
 
     func mergeDuplicateContacts(phone: String) {
+        guard store.canEditBusinessData else { return }
         let phoneKey = normalizedPhone(phone)
         let all = projectContacts.filter { normalizedPhone($0.phone) == phoneKey }
         guard all.count > 1 else { return }
 
-        var toKeep = Set<UUID>()
-        let grouped = Dictionary(grouping: all, by: \.projectId)
-        for (_, contacts) in grouped {
-            let best = contacts.max { a, b in
-                let scoreA = [a.name, a.company, a.phone, a.note].filter { !$0.isEmpty }.count
-                let scoreB = [b.name, b.company, b.phone, b.note].filter { !$0.isEmpty }.count
-                return scoreA < scoreB
-            }
-            if let best {
-                toKeep.insert(best.id)
+        let valid = Set(projects.map(\.id))
+        guard let originalBest = preferredContact(all) else { return }
+
+        var mergedBest = originalBest
+        var mergedRelated = Set(mergedBest.relatedProjectIds)
+        for other in all where other.id != mergedBest.id {
+            mergedRelated.insert(other.projectId)
+            mergedRelated.formUnion(other.relatedProjectIds)
+            if mergedBest.company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !other.company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                mergedBest.company = other.company
             }
         }
-        let idsToDelete = Set(all.map(\.id)).subtracting(toKeep)
+        mergedBest.note = Self.mergedNotes(all, primary: originalBest)
+        mergedRelated.formIntersection(valid)
+        mergedRelated.remove(mergedBest.projectId)
+        mergedBest.relatedProjectIds = Array(mergedRelated)
+
+        let idsToDelete = Set(all.map(\.id)).subtracting([mergedBest.id])
         let targets = projectContacts.filter { idsToDelete.contains($0.id) }
         guard !targets.isEmpty else { return }
 
+        store.upsertProjectContact(mergedBest)
         let deletion = store.removeProjectContacts(
             ids: idsToDelete,
             audit: DataStoreDeletionAuditContext(
@@ -118,13 +133,27 @@ extension ProjectContactDatabaseView {
                 source: "ProjectContactDatabaseView"
             )
         )
-        queueContactDeletion(
-            deletion,
-            message: String(format: AppLocalization.string("已合并联系人，删除 %lld 个重复项"), Int64(deletion.deletedCount))
+        guard !deletion.isEmpty else { return }
+        undoableDeletion.queue(
+            notice: $operationNotice,
+            message: String(format: AppLocalization.string("已合并联系人，删除 %lld 个重复项"), Int64(deletion.deletedCount)),
+            commit: {
+                store.scheduleSave()
+            },
+            undo: {
+                store.upsertProjectContact(originalBest)
+                store.restoreProjectContacts(from: deletion)
+                store.scheduleSave()
+            },
+            audit: deletion.audit.map(UndoableDeletionAuditContext.init)
         )
     }
 
     func exportContactsVCard() {
+        guard !filteredContacts.isEmpty else {
+            operationNotice = .info(AppLocalization.string("暂无联系人"))
+            return
+        }
         exportPayload = ExportPayload(
             data: Self.contactsVCardData(contacts: filteredContacts, projects: projects),
             contentType: .vCard,
@@ -134,6 +163,7 @@ extension ProjectContactDatabaseView {
     }
 
     static func contactsVCardData(contacts: [ProjectContact], projects: [Project]) -> Data {
+        let names = Dictionary(projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         var lines: [String] = []
         for contact in contacts {
             lines.append("BEGIN:VCARD")
@@ -142,7 +172,7 @@ extension ProjectContactDatabaseView {
             // The app stores one free-form name. Keep it intact in the given-name
             // component instead of asking vCard consumers to infer name parts from FN.
             lines.append("N:;\(vCardText(contact.name));;;")
-            let cleaned = contact.phone.filter { $0.isASCII && $0.isNumber }
+            let cleaned = ContactPhone.dialString(contact.phone)
             if !cleaned.isEmpty {
                 lines.append("TEL;TYPE=CELL:\(cleaned)")
             }
@@ -151,13 +181,13 @@ extension ProjectContactDatabaseView {
             }
             var notes: [String] = []
             if !contact.note.isEmpty { notes.append(contact.note) }
-            let projectRef = projects.first(where: { $0.id == contact.projectId })?.name
+            let projectRef = names[contact.projectId]
                 ?? AppLocalization.string("未知项目")
             if !projectRef.isEmpty {
                 notes.append("项目:" + projectRef)
             }
             let relatedNames = contact.relatedProjectIds.compactMap { id in
-                projects.first(where: { $0.id == id })?.name
+                names[id]
             }
             if !relatedNames.isEmpty {
                 notes.append("历史项目:" + relatedNames.joined(separator: "、"))
@@ -196,12 +226,12 @@ extension ProjectContactDatabaseView {
     }
 
     func projectName(_ id: UUID) -> String {
-        projects.first(where: { $0.id == id })?.name ?? AppLocalization.string("未知项目")
+        projectStore.projectsByID[id]?.name ?? AppLocalization.string("未知项目")
     }
 
     func projectNames(for ids: [UUID]) -> [String] {
         ids.compactMap { id in
-            projects.first(where: { $0.id == id })?.name
+            projectStore.projectsByID[id]?.name
         }
     }
 
@@ -209,61 +239,60 @@ extension ProjectContactDatabaseView {
         raw.filter { $0.isASCII && $0.isNumber }
     }
 
-    func contactCRMSummary(for contact: ProjectContact) -> String? {
-        let cluster = contactCluster(for: contact)
-        let projectIds = Array(Set(cluster.map(\.projectId)))
-        guard !projectIds.isEmpty else { return nil }
-
-        let sortedProjects = projectIds.sorted { lhs, rhs in
-            recentActivityDate(for: lhs) > recentActivityDate(for: rhs)
+    func contactSummaries() -> [UUID: (summary: String, linked: [String])] {
+        let byID = projectStore.projectsByID
+        let groups = Dictionary(grouping: projectContacts) { contact in
+            let phone = normalizedPhone(contact.phone)
+            if !phone.isEmpty { return "phone:" + phone }
+            let name = contact.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return name.isEmpty ? contact.id.uuidString : "name:" + name
         }
-        let projectNames = sortedProjects
-            .prefix(2)
-            .map { projectName($0) }
-            .filter { !$0.isEmpty && $0 != AppLocalization.string("未知项目") }
-        let projectPreview = projectNames.isEmpty ? AppLocalization.string("暂无项目") : projectNames.joined(separator: "、")
-        let unpaid = sortedProjects.reduce(MoneyValue.zero) { total, projectId in
-            total + unpaidAmount(for: projectId)
+        var result: [UUID: (String, [String])] = [:]
+        var totals: [UUID: MoneyValue] = [:]
+        var dates: [UUID: Date] = [:]
+        for contacts in groups.values {
+            let ids = Set(contacts.flatMap(\.allProjectIDs))
+            for id in ids where totals[id] == nil {
+                guard let project = byID[id] else { continue }
+                totals[id] = ProjectFinancialMetrics.unpaidAmount(
+                    project: project, records: projectStore.projectFinancialRecords(for: id)
+                )
+                let start = Formatters.parseDateOrDateTime(project.startDate) ?? .distantPast
+                dates[id] = max(projectStore.projectActivitySummary(for: id).latestActivityDate ?? .distantPast, start)
+            }
+            let ordered = ids.sorted {
+                let lhs = dates[$0] ?? .distantPast
+                let rhs = dates[$1] ?? .distantPast
+                return lhs == rhs ? $0.uuidString < $1.uuidString : lhs > rhs
+            }
+            let names = ordered.compactMap { byID[$0]?.name }.filter { !$0.isEmpty }
+            let preview = names.isEmpty ? AppLocalization.string("暂无项目") : names.prefix(2).joined(separator: "、")
+            let unpaid = Self.contactReceivable(contacts, totals: totals, existing: Set(byID.keys))
+            var summary = String(format: AppLocalization.string("最近合作：%@"), preview)
+            if !unpaid.isValid || unpaid > 0 {
+                let amount = unpaid.isValid ? AppPrivacyMask.displayMoney(unpaid) : AppLocalization.string("待核对")
+                summary = String(format: AppLocalization.string("最近合作：%@ · 待收 %@"), preview, amount)
+            }
+            for contact in contacts {
+                let linked = ordered.compactMap { $0 == contact.projectId ? nil : byID[$0]?.name }
+                result[contact.id] = (summary, linked)
+            }
         }
-
-        if unpaid > 0 {
-            return String(format: AppLocalization.string("最近合作：%@ · 待收 %@"), projectPreview, ReportBuilder.money(unpaid))
-        }
-        return String(format: AppLocalization.string("最近合作：%@"), projectPreview)
+        return result
     }
 
-    func contactCluster(for contact: ProjectContact) -> [ProjectContact] {
-        let phoneKey = normalizedPhone(contact.phone)
-        if !phoneKey.isEmpty {
-            return projectContacts.filter { normalizedPhone($0.phone) == phoneKey }
+    static func contactReceivable(_ contacts: [ProjectContact], totals: [UUID: MoneyValue], existing: Set<UUID>? = nil) -> MoneyValue {
+        var total = MoneyValue.zero
+        for id in Set(contacts.flatMap(\.allProjectIDs)) {
+            if let existing, !existing.contains(id) { continue }
+            guard let value = totals[id], value.isValid else { return MoneyValue(.nan) }
+            total += value
         }
-        let nameKey = contact.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !nameKey.isEmpty else { return [contact] }
-        return projectContacts.filter {
-            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == nameKey
-        }
-    }
-
-    func recentActivityDate(for projectId: UUID) -> Date {
-        let summaryDate = projectStore.projectActivitySummary(for: projectId).latestActivityDate
-        let startDate = projects.first(where: { $0.id == projectId })
-            .flatMap { Formatters.parseDateOrDateTime($0.startDate) }
-            ?? .distantPast
-        return max(summaryDate ?? .distantPast, startDate)
-    }
-
-    func unpaidAmount(for projectId: UUID) -> MoneyValue {
-        guard let project = projects.first(where: { $0.id == projectId }) else { return 0 }
-        let contract = project.contractAmount
-        let paidFromSummary = projectStore.projectActivitySummary(for: projectId).collectedIncomeAmount
-        let paid = ProjectFinancialMetrics.effectivePaidAmount(
-            recordedCollectionAmount: paidFromSummary,
-            manualPaidAmount: project.paidAmount
-        )
-        return ProjectFinancialMetrics.unpaidAmount(contractAmount: contract, paidAmount: paid)
+        return total
     }
 
     func beginSystemContactImport() {
+        guard store.canEditBusinessData else { return }
         guard !projects.isEmpty else {
             showImportFeedback(AppLocalization.string("请先创建项目，再导入联系人。"))
             return
@@ -287,7 +316,11 @@ extension ProjectContactDatabaseView {
 
     func importSystemContact(_ imported: ImportedSystemContact) {
         showSystemContactPicker = false
-        guard let projectId = targetProjectIdForImport() else {
+        guard store.canEditBusinessData else {
+            showImportFeedback(AppLocalization.string("保存失败"))
+            return
+        }
+        guard let projectId = targetProjectIdForImport(), projects.contains(where: { $0.id == projectId }) else {
             showImportFeedback(AppLocalization.string("请先选择项目，再导入联系人。"))
             return
         }

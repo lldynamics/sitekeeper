@@ -49,10 +49,26 @@ struct ProjectFileSummary {
     }
 
     init(projectId: UUID, projectStore: ProjectStore) {
-        imageCount = ProjectFileCollector.count(for: projectId, category: .images, projectStore: projectStore)
-        drawingCount = ProjectFileCollector.count(for: projectId, category: .drawings, projectStore: projectStore)
-        documentCount = ProjectFileCollector.count(for: projectId, category: .documents, projectStore: projectStore)
-        quickNoteAttachmentCount = ProjectFileCollector.count(for: projectId, category: .quickNoteAttachments, projectStore: projectStore)
+        let files = ProjectFileCollectionSnapshot(projectId: projectId, projectStore: projectStore)
+        var images = files.logs.reduce(0) { $0 + $1.photoAttachments.count }
+        for todo in files.todos {
+            if todo.rectificationBeforePhotoFileName != nil { images += 1 }
+            if todo.rectificationAfterPhotoFileName != nil { images += 1 }
+        }
+        images += files.acceptanceRecords.reduce(0) { $0 + $1.photoFileNames.count }
+        var otherAttachments = 0
+        for note in files.quickNotes {
+            for attachment in note.attachments {
+                switch attachment.attachmentKind {
+                case .photo, .drawing: images += 1
+                default: otherAttachments += 1
+                }
+            }
+        }
+        imageCount = images
+        drawingCount = files.drawings.count
+        documentCount = files.documents.count
+        quickNoteAttachmentCount = otherAttachments
     }
 
     init(projectId: UUID, store: DataStore) {
@@ -70,6 +86,20 @@ struct ProjectFileSummary {
 }
 
 struct ProjectFileItem: Identifiable, Sendable {
+    static func recent(_ items: [Self], health: ProjectFileHealthFilter, keyword: String) -> [Self] {
+        let matches = SearchMatcher.filter(items.filter { health.matches($0) }, keyword: keyword)
+        var seen = Set<String>()
+        let ordered = matches.sorted {
+            $0.sortDate == $1.sortDate ? $0.id < $1.id : $0.sortDate > $1.sortDate
+        }
+        var recent = [Self]()
+        for item in ordered where seen.insert(item.id).inserted {
+            recent.append(item)
+            if recent.count == 8 { break }
+        }
+        return recent
+    }
+
     static let largeFileWarningBytes = 100 * 1024 * 1024
 
     let id: String
@@ -85,6 +115,7 @@ struct ProjectFileItem: Identifiable, Sendable {
     let sortDate: Date
     let documentStatus: ProjectDocumentSubmissionStatus?
     var documentLedgerIssueCount = 0
+    var drawingIdentity: CADPreviewIdentity?
 
     var formattedSize: String {
         size > 0 ? QuickNoteAttachmentStorage.formattedFileSize(size) : "-"

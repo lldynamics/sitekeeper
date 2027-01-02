@@ -4,11 +4,13 @@ import UIKit
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct ProjectPackageArchiveTests {
-    @Test(arguments: Array(0..<6))
+    @Test(arguments: Array(0..<7))
     func projectPackageRejectsMetadataOnlyTraversalBeforeExport(family: Int) throws {
-        let project = Project(name: "Unsafe package", location: "", status: .active)
+        var project = Project(name: "Unsafe package", location: "", status: .active)
         let name = "../outside-secret.bin"
+        if family == 6 { project.acceptanceRecords = [ProjectAcceptanceRecord(title: "A", photoFileNames: [name])] }
         let log = DailyLog(date: .empty, weather: "", content: "", workers: .empty, photos: [LogPhoto(fileName: name)])
         #expect(throws: FileStorageError.self) {
             try ReportBuilder.makeProjectPackageZIP(project: project, materials: [], quotes: [], labor: [],
@@ -18,6 +20,37 @@ struct ProjectPackageArchiveTests {
                 drawings: family == 2 ? [ProjectDrawing(projectId: project.id, name: "Drawing", fileName: name, fileType: "pdf")] : [],
                 documents: family == 3 ? [ProjectDocument(projectId: project.id, title: "Document", fileName: name)] : [],
                 quickNotes: family == 4 ? [QuickNote(attachments: [QuickNoteAttachment(kind: .file, fileName: name)])] : [])
+        }
+    }
+
+    @Test func acceptanceOriginalAppearsInPackageSizeArchiveAndInspection() throws {
+        var project = Project(name: "Acceptance", location: "")
+        let bytes = Self.photoData(color: .red)
+        let name = try PhotoStorage.saveOrThrow(original: bytes, logId: UUID())
+        defer { PhotoStorage.delete(fileName: name) }
+        let record = ProjectAcceptanceRecord(title: "A", photoFileNames: [name])
+        project.acceptanceRecords = [record]
+        #expect(ProjectDetailImportExportActions.estimatedProjectPackageBytes(
+            documents: [], drawings: [], logs: [], quickNotes: [], acceptanceRecords: [record]
+        ) == bytes.count)
+        let archive = try ReportBuilder.makeProjectPackageZIP(
+            project: project, materials: [], quotes: [], labor: [], logs: [], tasks: [], todos: []
+        )
+        defer { try? FileManager.default.removeItem(at: archive) }
+        let entries = try SimpleZipArchiveReader.read(Data(contentsOf: archive))
+        let path = "\(project.name)/03-site-photos/acceptance/\(record.id)/\(name)"
+        #expect(entries.first { $0.path == path }?.data == bytes)
+        project.acceptanceRecords[0].photoFileNames = ["missing-\(UUID().uuidString).jpg"]
+        let rows = ReportBuilder.projectPreDeliveryInspectionRows(
+            project: project, financialRecords: [], documents: [], drawings: [], todos: [], logs: [], quickNotes: []
+        )
+        #expect(rows.contains { $0.checkKey == "missing_acceptance_photo_original" && $0.objectId == record.id.uuidString })
+        let decision = ProjectDetailExportWorkflow.packageRequestDecision(
+            documents: [], drawings: [], logs: [], quickNotes: [], acceptanceRecords: project.acceptanceRecords
+        )
+        guard case .reject = decision else {
+            Issue.record("Missing acceptance original must block project delivery")
+            return
         }
     }
 
@@ -101,7 +134,11 @@ struct ProjectPackageArchiveTests {
         #expect(issues.contains("照片 2026-05-03 现场"))
         #expect(issues.contains(where: { $0.contains("随手记附件 补充资料") }))
     }
+}
 
+// MARK: - Manifest and generated reports
+
+extension ProjectPackageArchiveTests {
     @Test func projectPackageManifestUsesStableMachineKeys() throws {
         let preferenceStore = UserPreferencesStore.shared
         let backupKeys = [
@@ -149,6 +186,10 @@ struct ProjectPackageArchiveTests {
         )
         defer { try? FileManager.default.removeItem(at: archiveURL) }
 
+        try verifyDeliveryManifestAndChecklists(at: archiveURL)
+    }
+
+    private func verifyDeliveryManifestAndChecklists(at archiveURL: URL) throws {
         let entries = try SimpleZipArchiveReader.read(Data(contentsOf: archiveURL))
         let folder = "项目交付测试"
         let readmeEntry = try #require(entries.first { $0.path == "\(folder)/README.txt" })
@@ -201,6 +242,38 @@ struct ProjectPackageArchiveTests {
             DrawingStorage.delete(fileName: historicalDrawing.fileName)
         }
 
+        let todo = configureDrawingVersions(
+            for: project, currentDrawing: &currentDrawing, historicalDrawing: &historicalDrawing
+        )
+        let missingDrawing = ProjectDrawing(
+            projectId: project.id,
+            name: "缺失图纸",
+            fileName: "missing-drawing-\(UUID().uuidString).pdf",
+            fileType: "pdf",
+            version: "V1",
+            isCurrentVersion: true
+        )
+
+        let archiveURL = try ReportBuilder.makeProjectPackageZIP(
+            project: project,
+            materials: [],
+            quotes: [],
+            labor: [],
+            logs: [],
+            tasks: [],
+            todos: [todo],
+            drawings: [historicalDrawing, currentDrawing, missingDrawing]
+        )
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
+
+        try verifyDrawingDeliveryFiles(
+            at: archiveURL, currentDrawing: currentDrawing, historicalDrawing: historicalDrawing
+        )
+    }
+
+    private func configureDrawingVersions(
+        for project: Project, currentDrawing: inout ProjectDrawing, historicalDrawing: inout ProjectDrawing
+    ) -> SiteTodo {
         let todo = SiteTodo(
             title: "确认洞口尺寸",
             owner: "李工",
@@ -228,27 +301,12 @@ struct ProjectPackageArchiveTests {
         historicalDrawing.floorArea = "一层"
         historicalDrawing.version = "V1"
         historicalDrawing.isCurrentVersion = false
-        let missingDrawing = ProjectDrawing(
-            projectId: project.id,
-            name: "缺失图纸",
-            fileName: "missing-drawing-\(UUID().uuidString).pdf",
-            fileType: "pdf",
-            version: "V1",
-            isCurrentVersion: true
-        )
+        return todo
+    }
 
-        let archiveURL = try ReportBuilder.makeProjectPackageZIP(
-            project: project,
-            materials: [],
-            quotes: [],
-            labor: [],
-            logs: [],
-            tasks: [],
-            todos: [todo],
-            drawings: [historicalDrawing, currentDrawing, missingDrawing]
-        )
-        defer { try? FileManager.default.removeItem(at: archiveURL) }
-
+    private func verifyDrawingDeliveryFiles(
+        at archiveURL: URL, currentDrawing: ProjectDrawing, historicalDrawing: ProjectDrawing
+    ) throws {
         let entries = try SimpleZipArchiveReader.read(Data(contentsOf: archiveURL))
         let folder = "图纸交付测试"
         let readmeEntry = try #require(entries.first { $0.path == "\(folder)/README.txt" })

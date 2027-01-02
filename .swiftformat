@@ -21,3 +21,6 @@
 --exclude sitekeeper.xcodeproj
 --exclude AppStoreShots
 --exclude docs
+--exclude contracts
+--exclude Native
+--exclude Vendor

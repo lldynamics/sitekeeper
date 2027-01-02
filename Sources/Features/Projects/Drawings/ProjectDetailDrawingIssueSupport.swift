@@ -2,130 +2,20 @@ import SwiftUI
 import PhotosUI
 import UIKit
 
-struct DrawingLinkedTodoLabel: View {
-    let todo: SiteTodo
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(todo.title.isEmpty ? AppLocalization.string("未命名待办") : todo.title)
-            Text(todoSummary)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var todoSummary: String {
-        [
-            todo.isDone ? AppLocalization.string("已完成") : AppLocalization.string("未完成"),
-            todo.priority.displayName,
-            todo.issueType.displayName,
-            todo.dueDate.storageText
-        ]
-        .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        .joined(separator: " · ")
-    }
-}
-
-struct DrawingLinkedLogLabel: View {
-    let log: DailyLog
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(log.date)
-            Text(log.content.isEmpty ? AppLocalization.string("未填写日志内容") : log.content)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-        }
-    }
-}
-
-struct DrawingLinkedDocumentLabel: View {
-    let document: ProjectDocument
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(document.title.isEmpty ? document.fileName : document.title)
-            Text(documentSummary)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var documentSummary: String {
-        [
-            document.category.displayName,
-            document.versionLabel,
-            document.submissionStatus.displayName,
-            document.formedAt.storageText
-        ]
-        .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        .joined(separator: " · ")
-    }
-}
-
-struct DrawingIssueTodoLabel: View {
-    let todo: SiteTodo
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: todo.isDone ? "checkmark.circle.fill" : todo.isOverdue ? "exclamationmark.circle.fill" : "circle")
-                    .foregroundStyle(todo.isDone ? Color.appSuccess : todo.isOverdue ? Color.appRisk : Color.appWarning)
-                Text(todo.title.isEmpty ? AppLocalization.string("未命名待办") : todo.title)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(todo.isDone ? .secondary : .primary)
-                Spacer()
-                Text(todo.priority.displayName)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.appWarning)
-            }
-            FlowTagLine(tags: issueTags)
-            if !todo.drawingIssueCloseEvidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(String(format: AppLocalization.string("关闭证据: %@"), todo.drawingIssueCloseEvidence))
-                    .font(.caption2)
-                    .foregroundStyle(Color.appSuccess)
-                    .lineLimit(2)
-            }
-            if !todo.note.isEmpty {
-                Text(todo.note)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            if todo.rectificationBeforePhotoFileName != nil || todo.rectificationAfterPhotoFileName != nil {
-                HStack(spacing: 8) {
-                    Image(systemName: "photo")
-                    Text(AppLocalization.string("已附照片/截图"))
-                }
-                .font(.caption2)
-                .foregroundStyle(Color.appDoc)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private var issueTags: [String] {
-        [
-            todo.isDone ? AppLocalization.string("已完成") : AppLocalization.string("未完成"),
-            todo.owner.isEmpty ? "" : String(format: AppLocalization.string("责任人 %@"), todo.owner),
-            todo.dueDate.isEmpty ? "" : String(format: AppLocalization.string("截止 %@"), todo.dueDate.storageText),
-            todo.drawingIssueLocation.isEmpty ? "" : String(format: AppLocalization.string("位置: %@"), todo.drawingIssueLocation),
-            todo.drawingIssueLayerOrPage.isEmpty ? "" : String(format: AppLocalization.string("图层/页码: %@"), todo.drawingIssueLayerOrPage),
-            todo.drawingIssueMeasurement.isEmpty ? "" : String(format: AppLocalization.string("测量: %@"), todo.drawingIssueMeasurement),
-            todo.issueType.displayName
-        ]
-        .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-}
-
 struct ProjectDrawingIssueSheet: View {
+    @Environment(\.scenePhase) private var voicePhase
+    @State private var voice = QuickNoteSpeechDictationController()
     private enum InputField: Hashable {
         case details, owner, location, page, measurement, closeEvidence
     }
 
     @Environment(\.dismiss) private var dismiss
     let drawing: ProjectDrawing
+    var existingIssuePins: [CADIssuePin] = []
+    var initialPoint: CADPickedLocation?
+    var initialLocation: String = ""
+    @State private var pickedPoint: CADPickedLocation?
+    var initialLayerOrPage: String = ""
     let onCreate: (SiteTodo) async throws -> Void
 
     @State private var descriptionText = ""
@@ -145,15 +35,30 @@ struct ProjectDrawingIssueSheet: View {
     @State private var recordID = UUID()
     @State private var alertMessage = ""
     @State private var showAlert = false
+    @State private var photoRevision = UUID()
     @State private var photoImportTask: Task<Void, Never>?
     @State private var createdDraftPhotoFileNames: Set<String> = []
 
     var body: some View {
         NavigationStack {
             AppReviewWorkspace(primaryTitle: AppLocalization.string("图纸"), secondaryTitle: AppLocalization.string("记录问题"), initialPane: .secondary) {
-                DrawingIssueReferencePane(drawing: drawing) { page in
-                    layerOrPage = String(format: AppLocalization.string("第 %lld 页"), Int64(page))
-                }
+                DrawingIssueReferencePane(
+                    drawing: drawing,
+                    issuePins: existingIssuePins,
+                    onReferencePage: { page in
+                        layerOrPage = String(format: AppLocalization.string("第 %lld 页"), Int64(page))
+                    },
+                    onPickCADLocation: { picked in
+                        pickedPoint = picked
+                        issueLocation = picked.formattedLocationText
+                        if !picked.formattedLayerOrPageText.isEmpty {
+                            layerOrPage = picked.formattedLayerOrPageText
+                        }
+                    },
+                    onReferenceMeasurement: { result in
+                        measurementResult = result
+                    }
+                )
             } secondary: {
                 issueForm
             }
@@ -167,7 +72,7 @@ struct ProjectDrawingIssueSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(AppLocalization.string("保存")) {
-                        guard !isSaving else { return }
+                        guard !isSaving, photoImportTask == nil else { return }
                         focusedField = nil
                         isSaving = true
                         let todo = makeTodo()
@@ -184,7 +89,7 @@ struct ProjectDrawingIssueSheet: View {
                             }
                         }
                     }
-                    .disabled(isSaving || descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || photoImportTask != nil || descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("drawing-issue-save")
                 }
             }
@@ -206,19 +111,30 @@ struct ProjectDrawingIssueSheet: View {
                 Text(alertMessage)
             }
             .onChange(of: selectedPhotoItem) { _, item in
-                photoImportTask?.cancel()
-                photoImportTask = Task { await importSelectedPhoto(item) }
+                guard let item, !isSaving, !didCommit else { return }
+                beginPhotoImport { await importSelectedPhoto(item) }
+            }
+            .onAppear {
+                if issueLocation.isEmpty && !initialLocation.isEmpty {
+                    issueLocation = initialLocation
+                }
+                if layerOrPage.isEmpty && !initialLayerOrPage.isEmpty {
+                    layerOrPage = initialLayerOrPage
+                }
             }
             .onDisappear {
+                photoRevision = UUID()
                 photoImportTask?.cancel()
                 photoImportTask = nil
-                if !didCommit {
+                if !didCommit && !isSaving {
                     cleanupCreatedDraftPhotoFiles()
                 }
             }
         }
     }
+}
 
+extension ProjectDrawingIssueSheet {
     private var issueForm: some View {
         let photoActionTitle = photoFileName == nil ? AppLocalization.string("添加照片/截图") : AppLocalization.string("替换照片/截图")
         return Form {
@@ -228,6 +144,19 @@ struct ProjectDrawingIssueSheet: View {
                         .lineLimit(3...8)
                         .focused($focusedField, equals: .details)
                         .accessibilityIdentifier("drawing-issue-description")
+                    Button {
+                        voice.toggleDictation { text in
+                            descriptionText += (descriptionText.isEmpty ? "" : " ") + text
+                        }
+                    } label: {
+                        Label(AppLocalization.string(voice.isDictating ? "quick_note_dictation_stop" : "quick_note_dictation_start"),
+                              systemImage: voice.isDictating ? "stop.circle" : "mic")
+                    }
+                    .onChange(of: voicePhase) { _, phase in
+                        if phase == .background { voice.stopDictation() }
+                    }
+                    .onDisappear { voice.stopDictation() }
+                    if let message = voice.errorMessage { Text(message).foregroundStyle(.secondary) }
                     TextField(AppLocalization.string("责任人"), text: $owner)
                         .focused($focusedField, equals: .owner)
                     DatePicker(AppLocalization.string("截止日期"), selection: $dueDate, displayedComponents: .date)
@@ -313,9 +242,9 @@ struct ProjectDrawingIssueSheet: View {
 
     private func makeTodo() -> SiteTodo {
         let text = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return SiteTodo(
+        var todo = SiteTodo(
             id: recordID,
-            title: String(format: AppLocalization.string("图纸问题: %@"), drawingTitle),
+            title: String(format: AppLocalization.string("图纸问题: %@"), text.isEmpty ? drawingTitle : String(text.prefix(60))),
             owner: owner.trimmingCharacters(in: .whitespacesAndNewlines),
             dueDate: .day(CalendarDay(date: dueDate)),
             priority: priority,
@@ -328,6 +257,15 @@ struct ProjectDrawingIssueSheet: View {
             note: issueNoteText(description: text),
             projectId: drawing.projectId
         )
+        if let picked = pickedPoint ?? initialPoint, picked.formattedLocationText == todo.drawingIssueLocation {
+            todo.cadAnchor = CADAnchor(drawingID: drawing.id, version: drawing.version, location: todo.drawingIssueLocation,
+                                       x: picked.worldX, y: picked.worldY, layout: picked.layoutName,
+                                       layer: picked.layerName, layerOrPage: picked.formattedLayerOrPageText)
+        } else if let parsed = CADIssuePinCodec.parse(location: todo.drawingIssueLocation, layerOrPage: todo.drawingIssueLayerOrPage) {
+            todo.cadAnchor = CADAnchor(drawingID: drawing.id, version: drawing.version, location: todo.drawingIssueLocation,
+                                       x: parsed.worldPoint.x, y: parsed.worldPoint.y)
+        }
+        return todo
     }
 
     private func issueNoteText(description: String) -> String {
@@ -355,7 +293,20 @@ private extension ProjectDrawingIssueSheet {
             showAlert = true
             return
         }
-        Task { await savePhotoData(data) }
+        beginPhotoImport { await savePhotoData(data) }
+    }
+
+    @MainActor
+    func beginPhotoImport(_ work: @escaping @MainActor () async -> Void) {
+        guard !isSaving, !didCommit else { return }
+        photoImportTask?.cancel()
+        let token = UUID()
+        photoRevision = token
+        photoImportTask = Task { @MainActor in
+            guard !Task.isCancelled, token == photoRevision else { return }
+            await work()
+            if token == photoRevision { photoImportTask = nil }
+        }
     }
 
     func importSelectedPhoto(_ item: PhotosPickerItem?) async {
@@ -365,6 +316,7 @@ private extension ProjectDrawingIssueSheet {
             guard let loaded = try await item.loadTransferable(type: Data.self) else { return }
             data = loaded
         } catch {
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 alertMessage = String(format: AppLocalization.string("图纸问题照片导入失败：%@"), error.localizedDescription)
                 showAlert = true
@@ -377,6 +329,7 @@ private extension ProjectDrawingIssueSheet {
 
     @MainActor
     func savePhotoData(_ data: Data) async {
+        guard !Task.isCancelled, !isSaving, !didCommit else { return }
         let normalizedData = ImageDownsampleService.downsampledJPEGData(
             data,
             maxPixelSize: 1600,

@@ -1,4 +1,5 @@
 import Foundation
+import SitekeeperCalc
 
 enum CircuitPhaseRecordPhase: Int, CaseIterable, Identifiable, Sendable {
     case a, b, c

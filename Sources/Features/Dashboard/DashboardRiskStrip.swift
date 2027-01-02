@@ -7,8 +7,13 @@ struct DashboardRiskStrip: View {
 
     let hasDashboardRisk: Bool
     let pins: [DashboardRiskPin]
+    var expandsInline = false
 
-    private let previewLimit = 2
+    private var previewPins: [DashboardRiskPin] {
+        let priority: Set<String> = ["overdue", "todayTodos", "dataHealth", "backupOverdue", "negativeStock"]
+        let prioritized = Array(pins.lazy.filter { priority.contains($0.id) }.prefix(2))
+        return prioritized.isEmpty ? Array(pins.prefix(2)) : prioritized
+    }
 
     private var columns: [GridItem] {
         if dynamicTypeSize.isAccessibilitySize {
@@ -35,20 +40,10 @@ struct DashboardRiskStrip: View {
                         }
                     }
 
-                    if isExpanded && pins.count > previewLimit {
-                        // Keep the control visible in the bottom strip of wide dashboards.
-                        // Short lists use their natural height; longer lists can scroll.
-                        ViewThatFits(in: .vertical) {
-                            riskGrid(pins)
-                                .fixedSize(horizontal: false, vertical: true)
-                            ScrollView(.vertical) {
-                                riskGrid(pins)
-                            }
-                            .scrollIndicators(.visible)
-                        }
-                        .frame(maxHeight: min(expandedContentHeight, 300), alignment: .top)
-                    } else {
-                        riskGrid(Array(pins.prefix(previewLimit)))
+                    if isExpanded && pins.count > previewPins.count {
+                        expandedGrid
+                    } else if !previewPins.isEmpty {
+                        riskGrid(previewPins)
                     }
                 }
             } else {
@@ -65,10 +60,14 @@ struct DashboardRiskStrip: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, AppSpacing.normal)
-                .padding(.vertical, AppSpacing.tight + 1)
+                .padding(.vertical, AppSpacing.tight + 2)
                 .background(
-                    RoundedRectangle(cornerRadius: AppSpacing.normal - 2)
-                        .fill(Color.appWillowSurfaceSubtle)
+                    RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                        .fill(Color.appSuccessSurfaceSubtle)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppCornerRadius.medium, style: .continuous)
+                        .stroke(Color.appSuccess.opacity(0.35), lineWidth: 1)
                 )
             }
         }
@@ -78,7 +77,7 @@ struct DashboardRiskStrip: View {
     }
 
     private var reminderSummary: some View {
-        Text(String(format: AppLocalization.string("%d 类提醒"), pins.count))
+        Text(String(format: AppLocalization.string("%lld 类提醒"), Int64(pins.count)))
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -86,12 +85,17 @@ struct DashboardRiskStrip: View {
 
     @ViewBuilder
     private var expansionButton: some View {
-        if pins.count > previewLimit {
+        if pins.count > previewPins.count {
+            let hiddenCount = pins.count - previewPins.count
             Button {
                 isExpanded.toggle()
             } label: {
                 HStack(spacing: AppSpacing.tight * 0.5) {
-                    Text(AppLocalization.string(isExpanded ? "收起" : "查看全部"))
+                    Text(
+                        isExpanded
+                            ? AppLocalization.string("收起")
+                            : String(format: AppLocalization.string("dashboard.risk.expandRemaining"), Int64(hiddenCount))
+                    )
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                 }
                 .font(.caption.weight(.semibold))
@@ -105,6 +109,23 @@ struct DashboardRiskStrip: View {
             .accessibilityLabel(AppLocalization.string(isExpanded ? "收起提醒" : "查看全部提醒"))
             .accessibilityValue(AppLocalization.string(isExpanded ? "已展开" : "已收起"))
             .accessibilityIdentifier("dashboard-risk-expansion-toggle")
+        }
+    }
+
+    @ViewBuilder
+    private var expandedGrid: some View {
+        if expandsInline {
+            // Use the page's existing scroller so large reminder text isn't clipped in a second viewport.
+            riskGrid(pins)
+        } else {
+            ViewThatFits(in: .vertical) {
+                riskGrid(pins).fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical) {
+                    riskGrid(pins)
+                }
+                .scrollIndicators(.visible)
+            }
+            .frame(maxHeight: min(expandedContentHeight, 300), alignment: .top)
         }
     }
 

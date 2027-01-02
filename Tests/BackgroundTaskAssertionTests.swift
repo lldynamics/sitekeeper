@@ -4,6 +4,24 @@ import UIKit
 
 @MainActor
 struct BackgroundTaskAssertionTests {
+    @Test func immediateExpirationAndReentrantEndReleaseOnlyOnce() async {
+        var events = [String]()
+        var expire: (@MainActor @Sendable () -> Void)?
+        let assertion = BackgroundTaskAssertion(
+            begin: { _, handler in
+                expire = handler
+                handler()
+                return UIBackgroundTaskIdentifier(rawValue: 11)
+            },
+            end: { identifier in
+                events.append("end \(identifier.rawValue)")
+                expire?()
+            }
+        )
+        await assertion.run(named: "save") { events.append("save") }
+        #expect(events == ["end 11", "save"])
+    }
+
     @Test func endsTheAssertionOnceAfterTheSaveFinishes() async {
         var events: [String] = []
         let assertion = BackgroundTaskAssertion(

@@ -3,6 +3,7 @@ import UIKit
 import Testing
 @testable import sitekeeper
 
+@Suite(.serialized, SharedSandbox())
 struct BusinessDraftStoreTests {
     private func temporaryStore() -> BusinessDraftStore {
         BusinessDraftStore(root: FileManager.default.temporaryDirectory.appendingPathComponent("business-draft-test-\(UUID().uuidString)"))
@@ -33,7 +34,12 @@ struct BusinessDraftStoreTests {
         try store.save("project two", key: .daily(projectID: second))
         try store.save("unassigned", key: .daily(projectID: nil))
         try store.save("editing", key: .dailyEdit(first))
+        try store.save("other", key: .todo(projectID: UUID()))
+        try store.savePhoto(Data([1]), id: UUID(), key: .daily(projectID: UUID()))
+        let reopened = BusinessDraftStore(root: store.root)
+        #expect(try reopened.dailyComposerProjectIDs() == Set([first, second]))
         try store.discard(key: .daily(projectID: first))
+        #expect(try reopened.dailyComposerProjectIDs() == Set([second]))
         #expect(try store.load(String.self, key: .daily(projectID: first)) == nil)
         #expect(try store.load(String.self, key: .daily(projectID: second)) == "project two")
         #expect(try store.load(String.self, key: .daily(projectID: nil)) == "unassigned")
@@ -136,9 +142,14 @@ struct BusinessDraftStoreTests {
         let dataDirectory = drafts.root.appendingPathComponent("data")
         try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
         defer { try? drafts.removeAll() }
+        let seed = DataStore(storageDirectory: dataDirectory)
+        await seed.awaitInitialLoad()
+        let project = Project(name: "Draft", location: "")
+        seed.appendProject(project)
+        try await seed.flushSaveOrThrow()
         let store = DataStore(storageDirectory: dataDirectory)
         // Deliberately do not await initial load: the commit API must do this itself.
-        let record = ProjectFinancialRecord(id: UUID(), projectId: UUID(), amount: NumericInputSupport.money("12"), note: "draft")
+        let record = ProjectFinancialRecord(id: UUID(), projectId: project.id, amount: NumericInputSupport.money("12"), note: "draft")
         let key = BusinessDraftStore.Key.finance(projectID: record.projectId)
         try drafts.save(record.id, key: key)
         do {
@@ -196,7 +207,9 @@ struct BusinessDraftStoreTests {
         let originalNames = try PhotoStorage.saveManyOrThrow(originals: [jpeg(.red)], logId: UUID(), directory: photoDirectory)
         let originalURL = photoDirectory.appendingPathComponent("Photos").appendingPathComponent(originalNames[0])
         let originalBytes = try Data(contentsOf: originalURL)
-        let project = UUID()
+        let parent = Project(name: "Photos", location: "")
+        store.appendProject(parent)
+        let project = parent.id
         let originalLog = DailyLog(date: BusinessDateValue(legacyText: "2026-10-22"), weather: "晴", content: "already saved", workers: NumericInputSupport.quantity("1"), photoFileName: originalNames[0], photos: [LogPhoto(fileName: originalNames[0])], projectId: project)
         store.insertDailyLogAtTop(originalLog)
         try await store.flushSaveOrThrow()
@@ -219,5 +232,118 @@ struct BusinessDraftStoreTests {
         #expect(try Data(contentsOf: originalURL) == originalBytes)
         await #expect(throws: (any Error).self) { try await drafts.commitNewDailyLog(newLog, in: store) }
         #expect(store.dailyLogs.count == 2)
+    }
+}
+
+extension BusinessDraftStoreTests {
+    @Test func discardedReceiptCannotPublishAfterClearOrReopenedDraft() throws {
+        let drafts = temporaryStore()
+        defer { try? drafts.removeAll() }
+        let key = BusinessDraftStore.Key.finance(projectID: UUID())
+        for clearAll in [false, true] {
+            let receipt = DraftReceipt(id: UUID(), fileType: "pdf", pageCount: 1, bytes: 1, sha256: "")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try Data([1]).write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            drafts.beginReceiptStage(id: receipt.id, key: key)
+            defer { drafts.endReceiptStage(id: receipt.id) }
+            if clearAll { try drafts.removeAll() } else { try drafts.discard(key: key) }
+            try drafts.save("new", key: key)
+            #expect(throws: CancellationError.self) { try drafts.publishReceipt(receipt, key: key, from: file) }
+            #expect(try drafts.load(String.self, key: key) == "new")
+            let url = try drafts.receiptURL(receipt, key: key)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
+    @MainActor @Test func commitsRejectDeletedProjectsAndStaleAllocations() async throws {
+        let drafts = temporaryStore()
+        defer { try? drafts.removeAll() }
+        try FileManager.default.createDirectory(at: drafts.root, withIntermediateDirectories: true)
+        let store = DataStore(storageDirectory: drafts.root)
+        await store.awaitInitialLoad()
+        let project = Project(name: "Gone", location: "")
+        var record = ProjectFinancialRecord(projectId: project.id, amount: 1)
+        let log = DailyLog(date: .today(), weather: "", content: "Test", workers: 1, projectId: project.id)
+        await #expect(throws: DataStore.PersistenceBlockedError.self) { try await drafts.commitNewFinancialRecord(record, in: store) }
+        await #expect(throws: DataStore.PersistenceBlockedError.self) { try await drafts.commitNewDailyLog(log, in: store) }
+        store.appendProject(project)
+        record.paymentAllocation = ProjectPaymentAllocation(planID: UUID(), installmentID: UUID())
+        await #expect(throws: BusinessWorkflowError.self) { try await drafts.commitNewFinancialRecord(record, in: store) }
+        #expect(store.projectFinancialRecords.isEmpty && store.dailyLogs.isEmpty)
+        store.cancelScheduledSave()
+    }
+
+    @MainActor @Test func firstQueuedDailyDraftIsDiscoverableImmediatelyAndGoneAfterDiscard() throws {
+        let store = temporaryStore()
+        defer { try? store.removeAll() }
+        let project = UUID()
+        let key = BusinessDraftStore.Key.daily(projectID: project)
+        store.persist("unsaved", key: key, background: true) { _ in }
+        #expect(try store.dailyComposerProjectIDs() == Set([project]))
+        try store.discard(key: key)
+        #expect(try store.dailyComposerProjectIDs().isEmpty)
+    }
+
+    @MainActor @Test func queuedDraftKeepsLastEditAndCannotRecreateDiscardedFiles() throws {
+        let store = temporaryStore()
+        defer { try? store.removeAll() }
+        let key = BusinessDraftStore.Key.daily(projectID: UUID())
+        let photo = UUID()
+        let data = Data([1, 2, 3])
+        for index in 0..<100 {
+            store.persist("v\(index)", key: key, photos: [(photo, data)], background: true) { _ in }
+        }
+        #expect(try store.load(String.self, key: key) == "v99")
+        #expect(try store.photo(id: photo, key: key) == data)
+        store.persist("old", key: key, background: true) { _ in }
+        store.persist("new", key: key, background: false) { message in
+            #expect(message == nil)
+        }
+        #expect(try store.load(String.self, key: key) == "new")
+        store.persist("obsolete", key: key, background: true) { _ in }
+        try store.discard(key: key)
+        #expect(try store.load(String.self, key: key) == nil)
+        #expect(!store.hasDraft(key))
+    }
+
+    @MainActor @Test func quickEntryQueuedEditsRespectFinalSaveAndDiscard() throws {
+        let store = temporaryStore()
+        defer { try? store.removeAll() }
+        for kind in QuickEntryKind.allCases {
+            var draft = QuickEntryDraft(kind: kind, projectID: UUID())
+            for index in 0..<20 {
+                draft.name = "Edit \(index)"
+                draft.lines[0].workers = "\(index)."
+                store.persist(draft, key: draft.key, background: true) { _ in }
+            }
+            #expect(store.hasDraft(draft.key))
+            #expect(try store.load(QuickEntryDraft.self, key: draft.key) == draft)
+            store.persist(draft, key: draft.key, background: true) { _ in }
+            draft.name = "Final"
+            try store.save(draft, key: draft.key)
+            #expect(try store.load(QuickEntryDraft.self, key: draft.key) == draft)
+            store.persist(draft, key: draft.key, background: true) { _ in }
+            try store.discard(key: draft.key)
+            #expect(try store.load(QuickEntryDraft.self, key: draft.key) == nil)
+            #expect(!store.hasDraft(draft.key))
+        }
+    }
+
+    @MainActor @Test func quickEntryQueuedWriteReportsFailureAndCanRetry() async throws {
+        let store = temporaryStore()
+        defer { try? store.removeAll() }
+        let draft = QuickEntryDraft(kind: .material, projectID: UUID())
+        let blocked = store.root.appendingPathComponent(draft.key.fileName)
+        try FileManager.default.createDirectory(at: store.root, withIntermediateDirectories: true)
+        try Data([1]).write(to: blocked)
+        let message: String? = await withCheckedContinuation { continuation in
+            store.persist(draft, key: draft.key, background: true) { continuation.resume(returning: $0) }
+        }
+        #expect(message?.isEmpty == false)
+        #expect(try Data(contentsOf: blocked) == Data([1]))
+        try FileManager.default.removeItem(at: blocked)
+        try store.save(draft, key: draft.key)
+        #expect(try store.load(QuickEntryDraft.self, key: draft.key) == draft)
     }
 }

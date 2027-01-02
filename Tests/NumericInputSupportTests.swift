@@ -3,6 +3,20 @@ import Testing
 @testable import sitekeeper
 
 struct NumericInputSupportTests {
+    @Test func rejectedValuesCannotBeNormalizedIntoAcceptedStorage() {
+        #expect(NumericInputSupport.normalizedStorageText("-1", kind: .amount, preservingInvalid: false).isEmpty)
+        #expect(NumericInputSupport.normalizedStorageText("101", kind: .discountRate, preservingInvalid: false).isEmpty)
+        #expect(NumericInputSupport.normalizedStorageText("-1", kind: .amount) == "-1")
+    }
+
+    @Test func leadingDecimalPointRetainsItsScaleAndSign() {
+        #expect(NumericInputSupport.firstNumberString(in: "约 .5 米", kind: .quantity) == "0.5")
+        #expect(NumericInputSupport.splitNumberAndUnit(in: "-.25kg", kind: .quantity).number == "-0.25")
+        #expect(NumericInputSupport.parseMaterialTemplateLine("铜线 .5米").quantity == "0.5")
+        #expect(NumericInputSupport.parseQuotationTemplateLine("铜线 .25元/米").price == "0.25")
+        #expect(DataValueParser.decimalValueIfPresent(from: ".5", requiresEntireString: true) == Decimal(5) / 10)
+    }
+
     @Test func sanitizeRemovesNonNumericCharacters() {
         let value = NumericInputSupport.sanitize(" ￥1，234.50元 ", kind: .amount)
         #expect(value == "1,234.50")

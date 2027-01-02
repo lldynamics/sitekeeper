@@ -18,6 +18,7 @@ struct SiteTodoView: View {
     @State private var editingTodo: SiteTodo?
     @State private var didAutoOpenComposer = false
     @State private var didOpenFocusedTodo = false
+    @State private var hasConsumedInitialPhotos = false
     @State private var operationNotice: OperationToastNotice?
     @State private var undoableDeletion = UndoableDeletionCoordinator()
     @State private var preferredColumn: NavigationSplitViewColumn = .detail
@@ -74,21 +75,25 @@ struct SiteTodoView: View {
         .navigationTitle(AppLocalization.string("现场待办"))
         .searchable(text: $searchText, prompt: AppLocalization.string("搜索事项、负责人、备注"))
         .toolbar {
-            if !usesSidebarLayout {
-                Button { showAdd = true } label: { Image(systemName: "plus").visibleIconStyle() }
-                    .buttonStyle(.appIcon())
-                    .accessibilityLabel(AppLocalization.string("新建待办"))
-            }
+            // A regular-width split view can still hide its filter column.
+            Button { showAdd = true } label: { Image(systemName: "plus").visibleIconStyle() }
+                .buttonStyle(.appIcon())
+                .accessibilityLabel(AppLocalization.string("新建待办"))
+                .accessibilityIdentifier("todo-add")
         }
-        .sheet(isPresented: $showAdd) {
+        .sheet(isPresented: $showAdd, onDismiss: {
+            // The sheet either saved a draft or explicitly discarded the seed.
+            hasConsumedInitialPhotos = true
+        }) {
             SiteTodoEditSheet(
                 todo: nil,
                 projects: store.projects,
                 constructionMethods: store.constructionMethods,
-                initialProjectId: projectFilter ?? initialProjectId,
-                initialBeforePhotoData: initialBeforePhotoData,
-                initialAfterPhotoData: initialAfterPhotoData
+                initialProjectId: projectFilter ?? initialProjectId ?? (hasConsumedInitialPhotos || initialBeforePhotoData == nil ? store.currentEntryProjectID : nil),
+                initialBeforePhotoData: hasConsumedInitialPhotos ? nil : initialBeforePhotoData,
+                initialAfterPhotoData: hasConsumedInitialPhotos ? nil : initialAfterPhotoData
             ) { _ in
+                hasConsumedInitialPhotos = true
                 showAdd = false
             }
         }
@@ -130,11 +135,12 @@ struct SiteTodoView: View {
     }
 
     private var todoListContent: some View {
-        List {
+        let todos = filteredTodos
+        return List {
             if !usesSidebarLayout { filterSection }
-            todoListSection
+            todoListSection(todos)
         }
-        .modifier(AppPreserveListPosition(split: usesSidebarLayout, rowIDs: filteredTodos.map(\.id)))
+        .modifier(AppPreserveListPosition(split: usesSidebarLayout, rowIDs: todos.map(\.id)))
     }
 
     private var filterSection: some View {
@@ -146,6 +152,9 @@ struct SiteTodoView: View {
                 }
             }
             .accessibilityIdentifier("todo-project-filter")
+            if !projectScopedTodos.isEmpty {
+                todoSummaryStrip
+            }
             if dynamicTypeSize.isAccessibilitySize {
                 statusPicker.pickerStyle(.menu)
             } else {
@@ -163,16 +172,12 @@ struct SiteTodoView: View {
         .accessibilityIdentifier("todo-status-filter")
     }
 
-    private var todoListSection: some View {
-        Section(String(format: AppLocalization.string("现场待办 (%lld)"), Int64(filteredTodos.count))) {
-            if filteredTodos.isEmpty {
-                ContentUnavailableView(
-                    AppLocalization.string("暂无现场待办"),
-                    systemImage: "checklist",
-                    description: Text(AppLocalization.string("添加事项后可按项目、负责人、优先级和问题类型跟踪。"))
-                )
+    private func todoListSection(_ todos: [SiteTodo]) -> some View {
+        Section(String(format: AppLocalization.string("现场待办 (%lld)"), Int64(todos.count))) {
+            if todos.isEmpty {
+                todoEmptyState
             } else {
-                ForEach(filteredTodos) { todo in
+                ForEach(todos) { todo in
                     Button { editingTodo = todo } label: {
                         SiteTodoRow(
                             todo: todo,
@@ -209,6 +214,95 @@ struct SiteTodoView: View {
 }
 
 private extension SiteTodoView {
+    var projectScopedTodos: [SiteTodo] {
+        guard let projectFilter else { return store.siteTodos }
+        return store.siteTodos.filter { $0.projectId == projectFilter }
+    }
+
+    var todoEmptyState: some View {
+        let hasFilter = !searchText.isEmpty || projectFilter != nil || statusFilter != .all
+        return ContentUnavailableView {
+            Label(AppLocalization.string("暂无现场待办"), systemImage: "checklist")
+        } description: {
+            Text(AppLocalization.string("添加事项后可按项目、负责人、优先级和问题类型跟踪。"))
+        } actions: {
+            if hasFilter, !store.siteTodos.isEmpty {
+                Button(AppLocalization.string("清除筛选")) {
+                    searchText = ""
+                    projectFilter = nil
+                    statusFilter = .all
+                }
+                .buttonStyle(.bordered)
+            }
+            Button { showAdd = true } label: {
+                Label(AppLocalization.string("新建待办"), systemImage: "plus.circle.fill")
+            }
+            .buttonStyle(.appProminent())
+        }
+    }
+
+    var todoSummaryStrip: some View {
+        let dayContext = store.projectStore.dayContext
+        let scoped = projectScopedTodos
+        let openCount = scoped.filter { !$0.isDone }.count
+        let overdueCount = scoped.filter { !$0.isDone && dayContext.isOverdue(date: $0.dueDate) }.count
+        let awaitingReviewCount = scoped.filter { !$0.isDone && $0.review?.status == .awaitingReview }.count
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { todoSummaryChips(open: openCount, overdue: overdueCount, review: awaitingReviewCount) }
+            VStack(alignment: .leading, spacing: 6) { todoSummaryChips(open: openCount, overdue: overdueCount, review: awaitingReviewCount) }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    func todoSummaryChips(open: Int, overdue: Int, review: Int) -> some View {
+        todoSummaryMetricChip(title: AppLocalization.string("待处理"), count: open, tint: .appPrimaryAction, isActive: statusFilter == .open) {
+            statusFilter = .open
+        }
+        todoSummaryMetricChip(title: AppLocalization.string("已逾期"), count: overdue, tint: overdue > 0 ? .appRisk : .secondary, isActive: statusFilter == .overdue) {
+            statusFilter = .overdue
+        }
+        if review > 0 {
+            todoSummaryMetricChip(title: AppLocalization.string("待复验"), count: review, tint: .appWarning, isActive: false) {
+                statusFilter = .open
+            }
+        }
+    }
+
+    func todoSummaryMetricChip(
+        title: String,
+        count: Int,
+        tint: Color,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            AppHaptics.impact(.light)
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                Text("\(count)")
+                    .font(.caption.weight(.bold))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(isActive ? Color.appOnPrimaryAction : tint)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isActive ? tint : tint.opacity(0.11))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(format: AppLocalization.string("todo.summary.chipAccessibility"), title, Int64(count)))
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+
     func autoOpenComposerIfNeeded() {
         guard autoOpenComposer, !didAutoOpenComposer else { return }
         didAutoOpenComposer = true
@@ -262,10 +356,6 @@ private extension SiteTodoView {
                 summary: String(format: AppLocalization.string("删除现场待办 %lld 条"), Int64(targets.count)),
                 detail: String(format: AppLocalization.string("关联照片文件 %lld 个"), Int64(photoFileNames.count)),
                 source: "SiteTodoView"
-            ),
-            deferredFileCleanup: DataStoreDeferredFileCleanup.photoFiles(
-                photoFileNames,
-                summary: "siteTodo.photoFiles"
             )
         )
         guard !deletion.isEmpty else { return }
@@ -274,7 +364,9 @@ private extension SiteTodoView {
             notice: $operationNotice,
             message: String(format: AppLocalization.string("已删除 %lld 条现场待办"), Int64(deletion.deletedCount)),
             commit: {
-                deletion.performDeferredFileCleanup()
+                let removable = store.unreferencedPhotos(photoFileNames)
+                DataStoreDeferredFileCleanup.photoFiles(removable, summary: "siteTodo.photoFiles")?.perform()
+                BusinessDraftStore.scoped(to: store.storeURL).discardEditDrafts(siteTodoIDs: Array(ids))
                 store.scheduleSave()
             },
             undo: {
@@ -291,15 +383,16 @@ private extension SiteTodoView {
 
     func projectName(_ id: UUID?) -> String {
         guard let id else { return "" }
-        return store.projects.first(where: { $0.id == id })?.name ?? ""
+        return store.projectStore.projectsByID[id]?.name ?? ""
     }
 
     func methodTitles(for ids: [UUID]) -> [String] {
         guard !ids.isEmpty else { return [] }
-        let lookup = Dictionary(uniqueKeysWithValues: store.constructionMethods.map { method in
+        let lookup = store.materialLibraryStore.constructionMethodByID
+        return ids.compactMap { id in
+            guard let method = lookup[id] else { return nil }
             let title = method.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (method.id, title.isEmpty ? AppLocalization.string("未命名工艺") : title)
-        })
-        return ids.compactMap { lookup[$0] }
+            return title.isEmpty ? AppLocalization.string("未命名工艺") : title
+        }
     }
 }

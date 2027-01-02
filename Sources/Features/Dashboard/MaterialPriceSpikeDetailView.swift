@@ -5,6 +5,7 @@ struct MaterialPriceSpikeDetailView: View {
     @Environment(FinanceStore.self) private var financeStore
     @Environment(ProjectStore.self) private var projectStore
     @State private var showIgnored = false
+    @State private var isSavingReminder = false
     @State private var actionFeedbackMessage: String?
     @State private var pendingThresholdAdjustment: MaterialPriceSpikeDetail?
     @State private var showThresholdAdjustmentDialog = false
@@ -18,7 +19,7 @@ struct MaterialPriceSpikeDetailView: View {
     }
 
     private var projectNameByID: [UUID: String] {
-        Dictionary(uniqueKeysWithValues: projectStore.projects.map { ($0.id, $0.name) })
+        Dictionary(projectStore.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
     private var allSpikeDetails: [MaterialPriceSpikeDetail] {
@@ -123,6 +124,10 @@ struct MaterialPriceSpikeDetailView: View {
                                 setIgnored(ignored, for: detail)
                             },
                             onAdjustThreshold: {
+                                guard detail.ratio < Decimal(0.5) else {
+                                    actionFeedbackMessage = AppLocalization.string("price_threshold_exceeded")
+                                    return
+                                }
                                 pendingThresholdAdjustment = detail
                                 showThresholdAdjustmentDialog = true
                             },
@@ -136,7 +141,7 @@ struct MaterialPriceSpikeDetailView: View {
         }
         .task(id: actionFeedbackMessage) {
             guard actionFeedbackMessage != nil else { return }
-            try? await Task.sleep(for: .seconds(2.2))
+            do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
             actionFeedbackMessage = nil
         }
         .confirmationDialog(
@@ -180,6 +185,10 @@ struct MaterialPriceSpikeDetailView: View {
     private func applyThresholdSuggestion(for detail: MaterialPriceSpikeDetail) {
         let current = financeStore.materialPriceSpikeThreshold
         let target = thresholdSuggestion(for: detail)
+        guard detail.ratio < Decimal(0.5) else {
+            actionFeedbackMessage = AppLocalization.string("price_threshold_exceeded")
+            return
+        }
         guard abs(current - target) > 0.0001 else {
             AppHaptics.warning()
             actionFeedbackMessage = AppLocalization.string("当前阈值已覆盖该异动，无需调整")
@@ -194,6 +203,11 @@ struct MaterialPriceSpikeDetailView: View {
     }
 
     private func createPurchaseReminder(for detail: MaterialPriceSpikeDetail) {
+        guard !isSavingReminder else { return }
+        guard store.canEditBusinessData, store.projects.contains(where: { $0.id == detail.projectId }) else {
+            actionFeedbackMessage = AppLocalization.string("保存失败")
+            return
+        }
         let marker = "[price-spike:\(detail.id)]"
         let duplicate = store.siteTodos.contains { todo in
             !todo.isDone && todo.projectId == detail.projectId && todo.note.contains(marker)
@@ -214,154 +228,33 @@ struct MaterialPriceSpikeDetailView: View {
             dueDate: .day(CalendarDay(date: Date())),
             priority: .medium,
             issueType: .material,
-            note: String(
-                format: AppLocalization.string("material.priceSpike.purchaseReminder.note"),
-                projectName,
-                ReportBuilder.money(detail.previousPrice),
-                detail.unit,
-                spikeDisplayDate(detail.previousDate),
-                ReportBuilder.money(detail.latestPrice),
-                detail.unit,
-                spikeDisplayDate(detail.latestDate),
-                spikeRatioText(detail),
-                marker
-            ),
+            note: String(format: AppLocalization.string("spike.note.safe"), projectName) + "\n" + marker,
             projectId: detail.projectId
         )
+        isSavingReminder = true
         store.insertSiteTodoAtTop(reminder)
-        store.scheduleSave()
-        AppHaptics.success()
-        actionFeedbackMessage = AppLocalization.string("已生成采购提醒")
+        let epoch = store.persistenceEpoch
+        Task { @MainActor in
+            defer { isSavingReminder = false }
+            do {
+                try await store.flushSaveOrThrow()
+                guard epoch == store.persistenceEpoch, store.siteTodos.contains(where: { $0.id == reminder.id }) else { return }
+                AppHaptics.success()
+                actionFeedbackMessage = AppLocalization.string("已生成采购提醒")
+            } catch {
+                guard epoch == store.persistenceEpoch else { return }
+                if let current = store.siteTodos.first(where: { $0.id == reminder.id }),
+                   let fingerprint = BusinessDraftStore.fingerprint(reminder),
+                   BusinessDraftStore.fingerprint(current) == fingerprint {
+                    store.rollbackUnlinkedSiteTodoInserts(ids: [reminder.id])
+                    store.scheduleSave()
+                }
+                actionFeedbackMessage = AppLocalization.string("保存失败")
+            }
+        }
     }
 
     private func percentText(_ value: Double) -> String {
         "\(Int((value * 100).rounded()))%"
     }
-}
-
-private struct MaterialPriceSpikeRow: View {
-    let detail: MaterialPriceSpikeDetail
-    let projectName: String
-    let onSetIgnored: (Bool) -> Void
-    let onAdjustThreshold: () -> Void
-    let onCreateReminder: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.tight) {
-            NavigationLink {
-                ProjectDetailView(projectId: detail.projectId)
-            } label: {
-                VStack(alignment: .leading, spacing: AppSpacing.tight * 0.625) {
-                    HStack(alignment: .firstTextBaseline, spacing: AppSpacing.tight) {
-                        Text(spikeMaterialTitle(detail))
-                            .font(.callout.weight(.semibold))
-                            .lineLimit(2)
-                        Spacer(minLength: 0)
-                        Text("+\(spikeRatioText(detail))")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(detail.isIgnored ? Color.secondary : Color.white)
-                            .padding(.horizontal, AppSpacing.tight)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(detail.isIgnored ? Color.appMutedSurface : Color.appFinance)
-                            )
-                    }
-
-                    HStack(spacing: AppSpacing.tight) {
-                        Label(projectName, systemImage: "building.2")
-                        if detail.isIgnored {
-                            Text(AppLocalization.string("已忽略"))
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                    VStack(alignment: .leading, spacing: AppSpacing.tight * 0.375) {
-                        Text(String(
-                            format: AppLocalization.string("上次 %@/%@（%@）"),
-                            ReportBuilder.money(detail.previousPrice),
-                            detail.unit,
-                            spikeDisplayDate(detail.previousDate)
-                        ))
-                        Text(String(
-                            format: AppLocalization.string("本次 %@/%@（%@）"),
-                            ReportBuilder.money(detail.latestPrice),
-                            detail.unit,
-                            spikeDisplayDate(detail.latestDate)
-                        ))
-                        .foregroundStyle(.primary)
-                    }
-                    .font(.caption)
-                }
-            }
-
-            HStack(spacing: AppSpacing.tight) {
-                Button {
-                    onSetIgnored(!detail.isIgnored)
-                } label: {
-                    Label(detail.isIgnored ? AppLocalization.string("取消忽略") : AppLocalization.string("忽略本次"), systemImage: detail.isIgnored ? "arrow.uturn.backward.circle" : "eye.slash")
-                }
-                .tint(detail.isIgnored ? Color.appWarning : Color.secondary)
-
-                Button {
-                    onAdjustThreshold()
-                } label: {
-                    Label(AppLocalization.string("调整阈值"), systemImage: "slider.horizontal.3")
-                }
-                .tint(Color.appFinance)
-
-                Button {
-                    onCreateReminder()
-                } label: {
-                    Label(AppLocalization.string("生成采购提醒"), systemImage: "bell.badge")
-                }
-                .tint(Color.appWarning)
-            }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .controlSize(.small)
-        }
-        .contextMenu {
-            Button(detail.isIgnored ? AppLocalization.string("取消忽略") : AppLocalization.string("忽略本次")) {
-                onSetIgnored(!detail.isIgnored)
-            }
-            Button(AppLocalization.string("调整阈值")) {
-                onAdjustThreshold()
-            }
-            Button(AppLocalization.string("生成采购提醒")) {
-                onCreateReminder()
-            }
-        }
-        .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            Button(AppLocalization.string("提醒")) {
-                onCreateReminder()
-            }
-            .tint(Color.appWarning)
-            Button(AppLocalization.string("阈值")) {
-                onAdjustThreshold()
-            }
-            .tint(Color.appFinance)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(detail.isIgnored ? AppLocalization.string("取消忽略") : AppLocalization.string("忽略")) {
-                onSetIgnored(!detail.isIgnored)
-            }
-            .tint(detail.isIgnored ? Color.appWarning : Color.appMuted)
-        }
-    }
-}
-
-private func spikeRatioText(_ detail: MaterialPriceSpikeDetail) -> String {
-    detail.ratio.formatted(.percent.precision(.fractionLength(1)))
-}
-
-private func spikeMaterialTitle(_ detail: MaterialPriceSpikeDetail) -> String {
-    let spec = detail.specification.trimmingCharacters(in: .whitespacesAndNewlines)
-    if spec.isEmpty { return detail.materialName }
-    return DashboardSubtitleBuilder.joined([detail.materialName, spec])
-}
-
-private func spikeDisplayDate(_ value: BusinessDateValue) -> String {
-    return value.isEmpty ? AppLocalization.string("未记录日期") : Formatters.displayDateText(value)
 }

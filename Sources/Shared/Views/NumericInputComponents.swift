@@ -1,5 +1,13 @@
 import SwiftUI
 
+extension View {
+    // iPad's decimal pad is an anchored popover. The standard numeric layout
+    // supports floating, docking and moving focus between form fields.
+    func formNumericKeyboard(_ phoneType: UIKeyboardType = .decimalPad) -> some View {
+        keyboardType(UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : phoneType)
+    }
+}
+
 extension Binding where Value == String {
     func numericInput(_ kind: NumericInputKind) -> Binding<String> {
         Binding(
@@ -54,7 +62,7 @@ extension InputValidator {
         let value = NSDecimalNumber(decimal: decimal).doubleValue
         let lowerBoundValid = min.map { value >= $0 } ?? true
         let upperBoundValid = max.map { value <= $0 } ?? true
-        let rangeError = lowerBoundValid && upperBoundValid ? nil : rangeMessage
+        let rangeError = lowerBoundValid && upperBoundValid ? nil : (rangeMessage ?? AppLocalization.string("请输入有效数值"))
 
         return NumericInputFieldValidation(validation: base, rangeErrorMessage: rangeError)
     }

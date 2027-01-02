@@ -20,7 +20,7 @@ struct WatermarkCameraSettingsSection: View {
                 Stepper(
                     String(
                         format: AppLocalization.string("wm_camera_burst_count_stepper_format"),
-                        boundedBurstCount
+                        Int64(boundedBurstCount)
                     ),
                     value: $burstCount,
                     in: 1...5

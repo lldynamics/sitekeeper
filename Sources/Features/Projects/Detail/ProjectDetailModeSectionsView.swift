@@ -4,41 +4,44 @@ import UIKit
 
 struct ProjectDetailModeSectionsView: View {
     let mode: ProjectDetailMode
-    let project: Project
+    let snapshot: ProjectDetailSnapshot
+    private var project: Project { snapshot.project }
     let useMetric: Bool
-    let paidAmount: MoneyValue
-    let unpaidAmount: MoneyValue
-    let materialCost: MoneyValue
-    let laborCost: MoneyValue
-    let estimatedProfit: MoneyValue
-    let laborHours: String
-    let projectBookIncome: MoneyValue
-    let projectBookExpense: MoneyValue
-    let relatedMaterials: [MaterialItem]
-    let relatedQuotes: [QuoteItem]
-    let relatedLabor: [LaborRecord]
-    let relatedWarehouseMovements: [ProjectWarehouseMovement]
-    let relatedLogs: [DailyLog]
-    let relatedProgress: [ProgressTask]
-    let relatedDrawings: [ProjectDrawing]
-    let relatedContacts: [ProjectContact]
+    private var paidAmount: MoneyValue { snapshot.paidAmount }
+    private var unpaidAmount: MoneyValue { ProjectDetailMetrics.unpaidAmount(project: project, paidAmount: paidAmount) }
+    private var materialCost: MoneyValue { snapshot.materialCost }
+    private var laborCost: MoneyValue { snapshot.laborCost }
+    private var estimatedProfit: MoneyValue {
+        ProjectDetailMetrics.estimatedProfit(project: project, materialCost: materialCost, laborCost: laborCost)
+    }
+    private var projectBookIncome: MoneyValue { snapshot.projectBookIncome }
+    private var projectBookExpense: MoneyValue { snapshot.projectBookExpense }
+    private var relatedMaterials: [MaterialItem] { snapshot.relatedMaterials }
+    private var relatedQuotes: [QuoteItem] { snapshot.relatedQuotes }
+    private var relatedLabor: [LaborRecord] { snapshot.relatedLabor }
+    private var relatedWarehouseMovements: [ProjectWarehouseMovement] { snapshot.relatedWarehouseMovements }
+    private var relatedLogs: [DailyLog] { snapshot.relatedLogs }
+    private var relatedProgress: [ProgressTask] { snapshot.relatedProgress }
+    private var relatedDrawings: [ProjectDrawing] { snapshot.relatedDrawings }
+    private var relatedContacts: [ProjectContact] { snapshot.relatedContacts }
     let allProjectContacts: [ProjectContact]
     let constructionMethods: [ConstructionMethod]
     let supplierProfiles: [SupplierProfile]
     let allProjects: [Project]
-    let allFinancialRecords: [ProjectFinancialRecord]
-    let relatedFinancialRecords: [ProjectFinancialRecord]
+    private var relatedFinancialRecords: [ProjectFinancialRecord] { snapshot.relatedFinancialRecords }
     let allDocuments: [ProjectDocument]
-    let relatedDocuments: [ProjectDocument]
-    let relatedQuickNotes: [QuickNote]
-    let relatedTodos: [SiteTodo]
-    let filteredDrawings: [ProjectDrawing]
+    private var relatedDocuments: [ProjectDocument] { snapshot.relatedDocuments }
+    private var relatedQuickNotes: [QuickNote] { snapshot.timelineNotes }
+    private var relatedTodos: [SiteTodo] { snapshot.relatedTodos }
+    private var filteredDrawings: [ProjectDrawing] { snapshot.filteredDrawings(for: drawingFilter) }
     let financeJumpFilter: ProjectFinanceJumpFilter
     let showsAllSections: Bool
     @Binding var drawingFilter: DrawingListFilter
     @Binding var selectedPhotoItem: PhotosPickerItem?
     @Binding var showDocumentFileImporter: Bool
 
+    let onOpenFieldWorkflow: () -> Void
+    let onOpenDeliveryGuide: () -> Void
     let onAddLog: () -> Void
     let onAddMaterial: () -> Void
     let onAddQuote: () -> Void
@@ -75,14 +78,15 @@ struct ProjectDetailModeSectionsView: View {
     var body: some View {
         Group {
             if showsAllSections {
-                overviewSections
+                let items = timelineItems()
+                overviewSections(recent: Array(items.prefix(4)))
                 recordModeSections
                 assetModeSections
                 financeModeSections
-                timelineSection
+                timelineSection(items)
             } else {
                 CompactProjectDetailModeContent(mode: mode) {
-                    overviewSections
+                    overviewSections(recent: timelineItems(limit: 4))
                 } records: {
                     recordModeSections
                 } assets: {
@@ -90,22 +94,24 @@ struct ProjectDetailModeSectionsView: View {
                 } finance: {
                     financeModeSections
                 } timeline: {
-                    timelineSection
+                    timelineSection(timelineItems())
                 }
             }
         }
     }
 
-    private var timelineSection: some View {
-        ProjectTimelineSectionView(items: timelineItems, onSelect: onOpenTimelineItem)
+    private func timelineSection(_ items: [ProjectTimelineItem]) -> some View {
+        ProjectTimelineSectionView(items: items, onSelect: onOpenTimelineItem)
     }
 
-    private var overviewSections: some View {
-        let documentArchiveChecklist = DocumentArchiveChecklistSnapshot(
-            documents: relatedDocuments,
-            requiredCategories: project.requiredDocumentCategories
-        )
-        return ProjectOverviewView(
+    private func overviewSections(recent: [ProjectTimelineItem]) -> some View {
+        overviewSections(recent: recent, documentArchiveChecklist: documentArchiveChecklist)
+    }
+
+    private func overviewSections(
+        recent: [ProjectTimelineItem], documentArchiveChecklist: DocumentArchiveChecklistSnapshot
+    ) -> some View {
+        ProjectOverviewView(
             project: project,
             businessSummary: overviewBusinessSummary,
             paidAmount: paidAmount,
@@ -113,12 +119,11 @@ struct ProjectDetailModeSectionsView: View {
             materialCost: materialCost,
             laborCost: laborCost,
             estimatedProfit: estimatedProfit,
-            laborHours: laborHours,
             projectBookIncome: projectBookIncome,
             projectBookExpense: projectBookExpense,
-            logDayCount: Set(relatedLogs.map(\.date)).count,
+            logDayCount: snapshot.logDayCount,
             materialCount: relatedMaterials.count,
-            contactCount: relatedContacts.count,
+            contactCount: snapshot.contactCount,
             financialCount: relatedFinancialRecords.count,
             documentCount: relatedDocuments.count,
             documentMissingCategoryCount: documentArchiveChecklist.missingCount,
@@ -128,7 +133,7 @@ struct ProjectDetailModeSectionsView: View {
             recentLogs: relatedLogs,
             progressTasks: relatedProgress,
             todos: relatedTodos.filter { !$0.isDone },
-            recentItems: Array(timelineItems.prefix(4)),
+            recentItems: recent,
             overdueCount: overviewOverdueCount,
             missingReceiptCount: overviewMissingReceiptCount,
             hasTodayLog: overviewHasTodayLog,
@@ -143,7 +148,11 @@ struct ProjectDetailModeSectionsView: View {
             onOpenAssets: { onOpenMode(.assets) },
             onOpenLogs: { onOpenMode(.records) },
             onOpenTodos: onOpenTodoFilter,
-            onOpenTimeline: { onOpenMode(.timeline) },
+            onOpenFieldWorkflow: onOpenFieldWorkflow,
+            onOpenDeliveryGuide: onOpenDeliveryGuide,
+            onAddFinancialRecord: onAddFinancialRecord,
+            onAddLabor: onAddLabor,
+            onCapturePhoto: onCaptureDocumentPhoto,
             onAddLog: onAddLog,
             onEditProgress: onEditProgress,
             onOpenTimelineItem: onOpenTimelineItem,
@@ -153,27 +162,30 @@ struct ProjectDetailModeSectionsView: View {
         )
     }
 
+    private var documentArchiveChecklist: DocumentArchiveChecklistSnapshot {
+        snapshot.checklist
+    }
+
     private var overviewBusinessSummary: ProjectBusinessSummary {
         ProjectBusinessSummary(
-            quoteTotal: relatedQuotes.reduce(MoneyValue.zero) { $0 + ReportBuilder.quoteGrandTotal($1) },
+            quoteTotal: snapshot.quoteTotal,
             contractAmount: project.contractAmount,
             paidAmount: paidAmount,
             receivableAmount: unpaidAmount,
             recentCollection: overviewRecentCollection,
             materialCost: materialCost,
             laborCostAmount: laborCost,
-            pendingMaterialCount: relatedMaterials.filter { $0.quantity.isZero }.count,
-            unpricedQuoteCount: relatedQuotes.filter { !$0.unitPrice.isPositive }.count
+            pendingMaterialCount: snapshot.pendingMaterialCount,
+            unpricedQuoteCount: snapshot.unpricedQuoteCount
         )
     }
 
     private var overviewRecentCollection: CollectionSnapshot? {
-        ProjectFinancialMetrics.latestCollection(
-            records: relatedFinancialRecords,
-            projectName: { _ in project.name }
-        )
+        snapshot.latestCollection
     }
+}
 
+extension ProjectDetailModeSectionsView {
     private var recordModeSections: some View {
         Group {
             logSections
@@ -242,6 +254,7 @@ struct ProjectDetailModeSectionsView: View {
     private var laborSections: some View {
         ProjectLaborSectionView(
             items: relatedLabor,
+            workload: snapshot.laborWorkload,
             onAdd: onAddLabor,
             onEdit: onEditLabor
         )
@@ -256,7 +269,7 @@ struct ProjectDetailModeSectionsView: View {
             project: project,
             progressTasks: relatedProgress,
             methods: constructionMethods,
-            openTodoCount: relatedTodos.filter { !$0.isDone }.count
+            openTodoCount: snapshot.openTodoCount
         )
     }
 
@@ -295,7 +308,6 @@ struct ProjectDetailModeSectionsView: View {
             supplierProfiles: supplierProfiles,
             projectContacts: allProjectContacts,
             projects: allProjects,
-            allFinancialRecords: allFinancialRecords,
             allProjectDocuments: allDocuments,
             projectCustomerName: project.customerName,
             linkedDocuments: linkedDocuments,
@@ -332,24 +344,15 @@ struct ProjectDetailModeSectionsView: View {
         }
     }
 
-    private var timelineItems: [ProjectTimelineItem] {
-        ProjectTimelineBuilder.makeItems(
-            logs: relatedLogs,
-            progress: relatedProgress,
-            materials: relatedMaterials,
-            quotes: relatedQuotes,
-            labor: relatedLabor,
-            financialRecords: relatedFinancialRecords,
-            documents: relatedDocuments,
-            warehouseMovements: relatedWarehouseMovements,
-            quickNotes: relatedQuickNotes,
-            siteTodos: relatedTodos,
-            drawings: relatedDrawings
-        )
+    private func timelineItems(limit: Int? = nil) -> [ProjectTimelineItem] {
+        snapshot.timelineItems(limit: limit)
     }
 
     private var overviewOverdueCount: Int {
         let today = Calendar.current.startOfDay(for: Date())
+        if today == snapshot.dayContext.dayStart, Calendar.current.timeZone == snapshot.dayContext.calendar.timeZone {
+            return snapshot.overdueProgressCount + snapshot.overdueTodoCount
+        }
         let progressCount = relatedProgress.filter { task in
             guard task.clampedCompletion < 1,
                   let due = Formatters.parseDateOrDateTime(task.dueDate) else { return false }
@@ -358,17 +361,13 @@ struct ProjectDetailModeSectionsView: View {
         return progressCount + relatedTodos.filter(\.isOverdue).count
     }
 
-    private var overviewMissingReceiptCount: Int {
-        relatedFinancialRecords.filter { record in
-            guard record.requiresAttachment else { return false }
-            let linkedByRecord = !record.linkedDocumentIds.isEmpty
-            let linkedByDocument = relatedDocuments.contains { $0.linkedFinancialRecordId == record.id }
-            return !(linkedByRecord || linkedByDocument)
-        }.count
-    }
+    private var overviewMissingReceiptCount: Int { snapshot.missingReceiptCount }
 
     private var overviewHasTodayLog: Bool {
         let today = CalendarDay(date: Date())
+        if today == snapshot.dayContext.day, Calendar.current.timeZone == snapshot.dayContext.calendar.timeZone {
+            return snapshot.hasTodayLog
+        }
         return relatedLogs.contains { $0.date.calendarDay() == today }
     }
 }

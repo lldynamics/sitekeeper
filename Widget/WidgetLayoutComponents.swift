@@ -1,4 +1,5 @@
 import SwiftUI
+import SitekeeperModel
 
 struct WidgetSectionHeader: View {
     let icon: String
@@ -201,5 +202,38 @@ struct WidgetEmptyState: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
         }
+    }
+}
+
+struct WidgetQuickActionBar: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            actionPill(icon: "book.pages.fill", title: widgetText("widget_action_log"), destination: WidgetDeepLinkURL.newLog)
+            actionPill(icon: "checklist", title: widgetText("widget_action_todo"), destination: WidgetDeepLinkURL.newTodo)
+            actionPill(icon: "camera.fill", title: widgetText("widget_action_camera"), destination: WidgetDeepLinkURL.watermarkCamera)
+            actionPill(icon: "note.text", title: widgetText("widget_action_note"), destination: WidgetDeepLinkURL.quickNote)
+        }
+    }
+
+    private func actionPill(icon: String, title: String, destination: URL) -> some View {
+        Link(destination: destination) {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.caption2.weight(.semibold))
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(Color.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .padding(.horizontal, 4)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(0.08))
+            )
+        }
+        .buttonStyle(.plain)
     }
 }

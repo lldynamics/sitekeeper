@@ -28,7 +28,10 @@ enum ProjectDetailImportExportActions {
         // 缺失文件已由 ProjectDetailExportWorkflow.packageRequestDecision 前置检查；
         // 此处保留断言以防直接调用此方法时跳过预检。
         assert(
-            missingProjectPackageFiles(documents: documents, drawings: drawings, logs: logs, quickNotes: quickNotes, todos: todos).isEmpty,
+            missingProjectPackageFiles(
+                documents: documents, drawings: drawings, logs: logs, quickNotes: quickNotes, todos: todos,
+                acceptanceRecords: project.acceptanceRecords
+            ).isEmpty,
             "Missing files must be checked by packageRequestDecision before makeProjectPackageExport is called."
         )
 
@@ -51,7 +54,7 @@ enum ProjectDetailImportExportActions {
                 shouldCancel: shouldCancel
             )
             let defaultFilename = ReportBuilder.projectPackageArchiveFileName(projectName: project.name)
-            let preparedURL = try ExportFileURLPreparer.prepare(sourceFileURL: zipURL, suggestedFileName: defaultFilename)
+            let preparedURL = try ExportFileURLPreparer.prepareTemporaryArchive(zipURL, suggestedFileName: defaultFilename)
             return .success(ExportPayload(fileURL: preparedURL, contentType: .zipArchive, defaultFilename: defaultFilename))
         } catch {
             return .failure(error.localizedDescription)
@@ -63,10 +66,11 @@ enum ProjectDetailImportExportActions {
         drawings: [ProjectDrawing],
         logs: [DailyLog],
         quickNotes: [QuickNote],
-        todos: [SiteTodo] = []
+        todos: [SiteTodo] = [], acceptanceRecords: [ProjectAcceptanceRecord] = []
     ) -> Int {
         ReportBuilder.projectPackageSourceReferences(
-            documents: documents, drawings: drawings, logs: logs, quickNotes: quickNotes, todos: todos
+            documents: documents, drawings: drawings, logs: logs, quickNotes: quickNotes, todos: todos,
+            acceptanceRecords: acceptanceRecords
         ).reduce(0) { $0 + $1.fileBytes }
     }
 
@@ -89,10 +93,11 @@ enum ProjectDetailImportExportActions {
         drawings: [ProjectDrawing],
         logs: [DailyLog],
         quickNotes: [QuickNote],
-        todos: [SiteTodo] = []
+        todos: [SiteTodo] = [], acceptanceRecords: [ProjectAcceptanceRecord] = []
     ) -> [String] {
         ReportBuilder.projectPackageMissingOriginalEntries(
-            documents: documents, drawings: drawings, logs: logs, quickNotes: quickNotes, todos: todos
+            documents: documents, drawings: drawings, logs: logs, quickNotes: quickNotes, todos: todos,
+            acceptanceRecords: acceptanceRecords
         )
     }
 }

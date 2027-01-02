@@ -32,8 +32,7 @@ struct LargeDataPerformanceTests {
         #expect(store.fileSearchVersion == initialVersion + 6)
     }
 
-    @Test func bigramIndexFindsRareMatchInLargeFileCollection() async {
-        let service = ProjectFileSearchIndexService()
+    @Test func bigramIndexFindsRareMatchInLargeFileCollection() async throws {
         let rows = (0..<10_000).map { index in
             ProjectFileSearchIndexRow(
                 id: "row-\(index)",
@@ -42,10 +41,26 @@ struct LargeDataPerformanceTests {
             )
         }
 
-        await service.rebuild(signature: 0, rows: rows)
-        let ids = await service.search(keyword: "防水验收")
+        let service = try ProjectFileSearchIndexService(rows: rows)
+        let ids = try await service.search(keyword: "防水验收")
 
         #expect(ids == ["row-7777"])
+    }
+
+    @Test func fileIndexVerifiesSubstringsAndKeepsStableDateOrder() async throws {
+        let old = Date(timeIntervalSince1970: 0)
+        let latest = Date(timeIntervalSince1970: 1)
+        let service = try ProjectFileSearchIndexService(rows: [
+            .init(id: "old", searchableText: "café施工", sortDate: old),
+            .init(id: "first", searchableText: "CAFE施工", sortDate: latest),
+            .init(id: "separate", searchableText: "CAFE 工程 E施工", sortDate: latest),
+            .init(id: "second", searchableText: "cafe施工", sortDate: latest)
+        ])
+
+        #expect(try await service.search(keyword: "  Café施工  ") == ["first", "second", "old"])
+        #expect(try await service.search(keyword: "工") == ["first", "separate", "second", "old"])
+        #expect(try await service.search(keyword: "不存在").isEmpty)
+        #expect(try await service.search(keyword: " \n ").isEmpty)
     }
 
     @Test func persistenceSkipsIdenticalSnapshotWrite() async throws {

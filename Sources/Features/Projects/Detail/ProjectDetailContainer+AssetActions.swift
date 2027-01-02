@@ -25,7 +25,7 @@ extension ProjectDetailContainer {
             message: AppLocalization.string("已删除项目照片"),
             commit: {
                 DataStoreDeferredFileCleanup.photoFiles(
-                    [deletedFileName],
+                    store.unreferencedPhotos([deletedFileName]),
                     summary: "projectDetail.photoFiles"
                 )?.perform()
                 store.scheduleSave()
@@ -50,7 +50,7 @@ extension ProjectDetailContainer {
         deleteProjectDocumentWithUndo(document)
     }
 
-    func saveDocumentEdit(_ document: ProjectDocument) {
+    func saveDocumentEdit(_ document: ProjectDocument) -> Bool {
         ProjectDetailAssetActions.saveDocumentEdit(document, store: store)
     }
 
@@ -66,8 +66,31 @@ extension ProjectDetailContainer {
     }
 
     func deleteContact(_ target: ProjectContact) {
+        guard let original = projectStore.projectContacts.first(where: { $0.id == target.id }),
+              original.projectId == projectId || original.relatedProjectIds.contains(projectId) else { return }
         removeContactAssociation(contactID: target.id, from: projectId)
-        store.scheduleSave()
+        undoableDeletion.queue(
+            notice: $operationNotice,
+            message: AppLocalization.string("已解除项目联系人关联"),
+            commit: { store.scheduleSave() },
+            undo: {
+                guard projectStore.projects.contains(where: { $0.id == projectId }) else { return }
+                if var current = projectStore.projectContacts.first(where: { $0.id == original.id }) {
+                    if current.projectId != projectId, !current.relatedProjectIds.contains(projectId) {
+                        if original.projectId == projectId {
+                            current.relatedProjectIds.insert(current.projectId, at: 0)
+                            current.projectId = projectId
+                        } else {
+                            current.relatedProjectIds.append(projectId)
+                        }
+                        store.upsertProjectContact(current)
+                    }
+                } else {
+                    store.upsertProjectContact(original)
+                }
+                store.scheduleSave()
+            }
+        )
     }
 
     func removeContactAssociation(contactID: UUID, from currentProjectID: UUID) {

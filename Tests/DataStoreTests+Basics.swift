@@ -4,6 +4,60 @@ import UIKit
 @testable import sitekeeper
 
 extension DataStoreTests {
+    @Test func deletingAndRestoringLinksPreservesUnrelatedDocumentAndDrawingEdits() throws {
+        let project = Project(name: "Sample", location: "")
+        testStore.appendProject(project)
+        let method = ConstructionMethod(title: "Method")
+        testStore.upsertConstructionMethod(method)
+        var document = ProjectDocument(projectId: project.id, title: "Doc", fileName: "doc.pdf",
+                                       linkedConstructionMethodIDs: [method.id])
+        testStore.appendProjectDocument(document)
+        let removed = testStore.removeConstructionMethods(ids: [method.id])
+        document = try #require(testStore.projectDocuments.first)
+        #expect(document.linkedConstructionMethodIDs.isEmpty)
+        document.title = "Edited"
+        testStore.replaceProjectDocuments([document])
+        testStore.restoreConstructionMethods(from: removed)
+        #expect(testStore.projectDocuments.first?.linkedConstructionMethodIDs == [method.id])
+        #expect(testStore.projectDocuments.first?.title == "Edited")
+
+        let todo = SiteTodo(title: "Issue", projectId: project.id)
+        testStore.appendSiteTodo(todo)
+        let pin = PDFBlueprintIssuePin(pageIndex: 0, point: .init(x: 0.3, y: 0.4), todoID: todo.id)
+        var drawing = ProjectDrawing(projectId: project.id, name: "Test", fileName: "drawing.pdf", fileType: "pdf")
+        drawing.pdfWorkspace = PDFBlueprintWorkspace(issuePins: [pin])
+        testStore.appendProjectDrawing(drawing)
+        let deletion = testStore.removeSiteTodos(ids: [todo.id])
+        #expect(testStore.projectDrawings.first?.pdfWorkspace?.issuePins.isEmpty == true)
+        testStore.restoreSiteTodos(from: deletion)
+        #expect(testStore.projectDrawings.first?.pdfWorkspace?.issuePins == [pin])
+    }
+
+    @Test func financialUndoReattachesLaborAndDocumentsWithoutReplacingConcurrentChanges() throws {
+        let project = Project(name: "Sample", location: "")
+        testStore.appendProject(project)
+        let expense = ProjectFinancialRecord(projectId: project.id, amount: 100)
+        testStore.appendProjectFinancialRecord(expense)
+        testStore.appendProjectDocument(ProjectDocument(projectId: project.id, title: "Test", fileName: "labor.pdf",
+                                                        linkedFinancialRecordId: expense.id))
+        testStore.appendLaborRecord(LaborRecord(date: .today(), workers: 1, hours: 1, note: "",
+                                                projectId: project.id, linkedFinancialRecordID: expense.id))
+        let deletion = testStore.removeProjectFinancialRecords(ids: [expense.id])
+        #expect(testStore.projectDocuments.first?.linkedFinancialRecordId == nil)
+        #expect(testStore.laborRecords.first?.linkedFinancialRecordID == nil)
+        var current = try #require(testStore.laborRecords.first)
+        current.note = "Edited"
+        testStore.updateLaborRecord(current)
+        testStore.restoreProjectFinancialRecords(from: deletion)
+        #expect(testStore.projectDocuments.first?.linkedFinancialRecordId == expense.id)
+        #expect(testStore.laborRecords.first?.linkedFinancialRecordID == expense.id)
+        #expect(testStore.laborRecords.first?.note == "Edited")
+        let snapshot = ProjectDeletionUndoSnapshot(testStore)
+        testStore.removeProjectFinancialRecords(ids: [expense.id])
+        snapshot.restore(in: testStore, deletedDocuments: [], deletedRecords: [expense.id])
+        #expect(testStore.laborRecords.first?.linkedFinancialRecordID == expense.id)
+    }
+
     // MARK: - Initial state
 
     @Test func emptyStoreHasNoBusinessData() {

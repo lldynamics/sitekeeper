@@ -65,6 +65,10 @@ actor WatermarkCameraDraftStorage {
     // Shared by every window. This lock never spans an await or Photos operation.
     private static let metadataLock = NSLock()
 
+    static func withStableDrafts<Result>(_ work: () throws -> Result) rethrows -> Result {
+        try metadataLock.withLock(work)
+    }
+
     static func scopedDirectory(for storeURL: URL) -> URL {
         storeURL.deletingLastPathComponent().appendingPathComponent("BusinessDrafts", isDirectory: true)
             .appendingPathComponent("WatermarkCamera", isDirectory: true)
@@ -103,10 +107,15 @@ actor WatermarkCameraDraftStorage {
         var result = WatermarkDraftStorageResult(photos: [], errors: [])
         do {
             let original: Data
-            if let url = source.originalURL { original = try Data(contentsOf: url) }
-            else if let data = source.pendingOriginalData { original = data }
-            else if let data = source.fallbackOriginalImage?.jpegData(compressionQuality: 1) { original = data }
-            else { throw WatermarkDraftImageError.missingImage }
+            if let url = source.originalURL {
+                original = try Data(contentsOf: url)
+            } else if let data = source.pendingOriginalData {
+                original = data
+            } else if let data = source.fallbackOriginalImage?.jpegData(compressionQuality: 1) {
+                original = data
+            } else {
+                throw WatermarkDraftImageError.missingImage
+            }
             guard let rendered = image.jpegData(compressionQuality: 0.96) else { throw WatermarkDraftImageError.encodingFailed }
             let photo = WatermarkCapturedPhoto(
                 image: WatermarkCapturedPhoto.placeholderThumbnail,
@@ -129,12 +138,13 @@ actor WatermarkCameraDraftStorage {
         Self.metadataLock.withLock {
             var result = WatermarkDraftStorageResult(photos: [], errors: [])
             do {
-                do { try requireRealDirectory(directory) }
-                catch let error as NSError where error.domain == NSCocoaErrorDomain && [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code) {
+                do {
+                    try requireRealDirectory(directory)
+                } catch let error as NSError where error.domain == NSCocoaErrorDomain && [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code) {
                     return result
                 }
                 let entries = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where entry.lastPathComponent != ".DS_Store" {
                     do {
                         try requireRealDirectory(entry)
                         let staging = entry.lastPathComponent.hasPrefix("incomplete-")
@@ -246,11 +256,14 @@ actor WatermarkCameraDraftStorage {
 
     func removeRecovery(id: String) throws {
         try Self.metadataLock.withLock {
-            try fileManager.removeItem(at: recoveryURL(id))
+            let url = try recoveryURL(id, allowNonDirectory: true)
+            try fileManager.removeItem(at: url)
             notifyChange()
         }
     }
+}
 
+extension WatermarkCameraDraftStorage {
     private func persistOrRetain(_ photo: WatermarkCapturedPhoto, errors: inout [String]) -> WatermarkCapturedPhoto {
         guard !photo.isPersisted else { return photo }
         return Self.metadataLock.withLock {
@@ -364,19 +377,23 @@ actor WatermarkCameraDraftStorage {
     }
 
     private func recoveryItem(at url: URL, error: Error) -> WatermarkRecoveredDraft {
-        let names = (try? fileManager.contentsOfDirectory(atPath: url.path))?.sorted() ?? []
+        let isDirectory = (try? requireRealDirectory(url)) != nil
+        let names = isDirectory ? (try? fileManager.contentsOfDirectory(atPath: url.path))?.sorted() ?? [] : []
         let metadata = url.appendingPathComponent("metadata.json")
         let record: WatermarkCameraDraftRecord?
-        if (try? requireRegularFile(metadata)) != nil {
+        if isDirectory, (try? requireRegularFile(metadata)) != nil {
             record = try? JSONDecoder().decode(WatermarkCameraDraftRecord.self, from: Data(contentsOf: metadata))
         } else { record = nil }
         let summary = String(format: AppLocalization.string("草稿无法读取，原文件已保留（%@）：%@"), url.lastPathComponent, error.localizedDescription)
         return WatermarkRecoveredDraft(id: url.lastPathComponent, capturedAt: record?.capturedAt, availableFileNames: names, summary: summary)
     }
 
-    private func recoveryURL(_ id: String) throws -> URL {
+    private func recoveryURL(_ id: String, allowNonDirectory: Bool = false) throws -> URL {
         guard !id.isEmpty, id != ".", id != "..", !id.contains("/"), !id.contains("\\") else { throw CocoaError(.fileReadInvalidFileName) }
-        let url = directory.appendingPathComponent(id, isDirectory: true)
+        try requireRealDirectory(directory)
+        let url = directory.appendingPathComponent(id, isDirectory: false)
+        let attributes = try fileManager.attributesOfItem(atPath: url.path)
+        if allowNonDirectory, attributes[.type] as? FileAttributeType != .typeDirectory { return url }
         try requireRealDirectory(url)
         // A healthy published draft is never removed through the recovery API.
         if let uuid = UUID(uuidString: id), (try? readPhoto(at: url, expectedID: uuid)) != nil { throw CocoaError(.fileWriteNoPermission) }
@@ -384,13 +401,13 @@ actor WatermarkCameraDraftStorage {
     }
 
     private func requireRealDirectory(_ url: URL) throws {
-        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard values.isDirectory == true, values.isSymbolicLink != true else { throw CocoaError(.fileReadCorruptFile) }
+        let values = try fileManager.attributesOfItem(atPath: url.path)
+        guard values[.type] as? FileAttributeType == .typeDirectory else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     private func requireRegularFile(_ url: URL) throws {
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else { throw CocoaError(.fileReadCorruptFile) }
+        let values = try fileManager.attributesOfItem(atPath: url.path)
+        guard values[.type] as? FileAttributeType == .typeRegular else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     private func requireNoSymlinks(in url: URL) throws {

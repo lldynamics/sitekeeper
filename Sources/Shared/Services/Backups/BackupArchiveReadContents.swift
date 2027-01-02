@@ -22,22 +22,22 @@ struct BackupArchiveReadContents {
             manifestData = try readData()
             return
         }
-        if let name = BackupArchiveService.leafFileName(for: path, prefix: BackupArchiveService.photoPrefix) {
+        if let name = try BackupArchiveService.leafFileName(for: path, prefix: BackupArchiveService.photoPrefix) {
             photoFileNames.append(name)
             if includeEmbeddedData { photoFiles.append(PhotoBackupFile(fileName: name, data: try readData())) }
             return
         }
-        if let name = BackupArchiveService.leafFileName(for: path, prefix: BackupArchiveService.drawingPrefix) {
+        if let name = try BackupArchiveService.leafFileName(for: path, prefix: BackupArchiveService.drawingPrefix) {
             drawingFileNames.append(name)
             if includeEmbeddedData { drawingFiles.append(DrawingBackupFile(fileName: name, data: try readData())) }
             return
         }
-        if let name = BackupArchiveService.leafFileName(for: path, prefix: BackupArchiveService.documentPrefix) {
+        if let name = try BackupArchiveService.leafFileName(for: path, prefix: BackupArchiveService.documentPrefix) {
             documentFileNames.append(name)
             if includeEmbeddedData { documentFiles.append(ProjectDocumentBackupFile(fileName: name, data: try readData())) }
             return
         }
-        if let name = BackupArchiveService.leafFileName(for: path, prefix: BackupArchiveService.quickNotePrefix) {
+        if let name = try BackupArchiveService.leafFileName(for: path, prefix: BackupArchiveService.quickNotePrefix) {
             quickNoteAttachmentFileNames.append(name)
             if includeEmbeddedData { quickNoteAttachmentFiles.append(QuickNoteAttachmentBackupFile(fileName: name, data: try readData())) }
         }

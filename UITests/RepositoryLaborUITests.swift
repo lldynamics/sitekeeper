@@ -100,7 +100,7 @@ final class RepositoryLaborUITests: RepositoryUITestCase {
 
     private func launch(reset: Bool, app: XCUIApplication = XCUIApplication()) -> XCUIApplication {
         app.launchArguments = ["-uitest-skip-onboarding", "-languageCode", "zh-Hans", "-AppleLanguages", "(zh-Hans)"]
-        app.launchEnvironment = ["UITEST_SKIP_ONBOARDING": "1"]
+        configureRepositoryLaunch(app)
         if reset { app.launchEnvironment.merge(["UITEST_RESET_STATE": "1", "UITEST_REPOSITORY_FIXTURE": "1", "UITEST_REPOSITORY_LABOR_FIXTURE": "1"]) { _, new in new } }
         app.launch()
         return app

@@ -43,8 +43,10 @@ final class RepositoryRecordEditor<Value: Codable & Sendable> {
                 revision = current
             }
             isLoaded = true
+        } catch is CancellationError {
+            return
         } catch {
-            if generation == token { errorMessage = RepositoryUserMessage.describe(error) }
+            if generation == token, !Task.isCancelled { errorMessage = RepositoryUserMessage.describe(error) }
         }
     }
 

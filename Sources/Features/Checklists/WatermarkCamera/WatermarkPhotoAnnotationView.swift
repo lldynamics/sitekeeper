@@ -45,7 +45,8 @@ enum WatermarkPhotoAnnotationRenderer {
     static func render(image: UIImage, annotations: [WatermarkPhotoAnnotation]) -> UIImage {
         guard image.size.width > 0, image.size.height > 0 else { return image }
         let format = UIGraphicsImageRendererFormat.default()
-        format.scale = image.scale
+        format.scale = min(image.scale, 4096 / max(image.size.width, image.size.height))
+        format.preferredRange = .standard
         format.opaque = false
         return UIGraphicsImageRenderer(size: image.size, format: format).image { context in
             image.draw(in: CGRect(origin: .zero, size: image.size))
@@ -244,9 +245,9 @@ struct WatermarkPhotoAnnotationView: View {
         let source = photo
         Task { @MainActor in
             do {
-                let image = try await WatermarkCameraImageLoader.shared.imageForDelivery(source)
-                let result = await Task.detached(priority: .userInitiated) {
-                    WatermarkPhotoAnnotationRenderer.render(image: image, annotations: annotations)
+                let result = try await Task.detached(priority: .userInitiated) {
+                    let image = try source.imageForComposition(maxPixelSize: 4096)
+                    return WatermarkPhotoAnnotationRenderer.render(image: image, annotations: annotations)
                 }.value
                 try await onSave(result)
                 dismiss()

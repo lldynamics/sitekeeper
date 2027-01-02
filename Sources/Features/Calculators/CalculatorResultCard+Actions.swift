@@ -7,12 +7,19 @@ extension CalculatorResultCard {
     @MainActor
     func requestProjectDraft(_ kind: CalculatorProjectDraftRequest.Kind, project: Project) {
         pendingProjectDraft = CalculatorProjectDraftRequest(
-            kind: kind, projectId: project.id, materialDraft: result.materialDraft
+            kind: kind,
+            projectId: project.id,
+            materialDraft: result.materialDraft,
+            structuredMaterialItems: result.structuredMaterialItems
         )
     }
 
     @MainActor
     func confirmProjectDraft(_ request: CalculatorProjectDraftRequest) {
+        guard store.canEditBusinessData else {
+            presentSaveError(AppLocalization.string("保存失败"))
+            return
+        }
         let outcome = CalculatorProjectDraftCommitter.commit(
             request, pending: &pendingProjectDraft, title: title, copyText: copyText, store: store
         )
@@ -28,12 +35,14 @@ extension CalculatorResultCard {
             let message = request.kind == .materialSheet
                 ? calculatorLocFormat("已加入 %@ 的材料单", project.name)
                 : calculatorLocFormat("已生成 %@ 的报价项", project.name)
-            presentSaveSuccess(
-                message,
-                destination: CalculatorSavedProjectDestination(
-                    projectId: project.id, mode: .finance, focus: nil, actionTitle: calculatorLoc("打开成本")
+            confirmPersistence {
+                presentSaveSuccess(
+                    message,
+                    destination: CalculatorSavedProjectDestination(
+                        projectId: project.id, mode: .finance, focus: nil, actionTitle: calculatorLoc("打开成本")
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -56,6 +65,10 @@ extension CalculatorResultCard {
 
     @MainActor
     func saveResultToProjectDocument(_ project: Project) {
+        guard store.canEditBusinessData, store.projects.contains(where: { $0.id == project.id }) else {
+            presentSaveError(AppLocalization.string("保存失败"))
+            return
+        }
         let note = calculatorLocFormat("来源：计算器「%@」结果", title)
         let generatedTitle = "\(title)-\(Formatters.date.string(from: Date()))"
         let payload = Data(copyText.utf8)
@@ -70,15 +83,17 @@ extension CalculatorResultCard {
             store: store
         ) {
         case .success(let document):
-            presentSaveSuccess(
-                calculatorLocFormat("已保存到 %@ 的项目资料", project.name),
-                destination: CalculatorSavedProjectDestination(
-                    projectId: project.id,
-                    mode: .assets,
-                    focus: .document(document.id),
-                    actionTitle: calculatorLoc("打开资料")
+            confirmPersistence {
+                presentSaveSuccess(
+                    calculatorLocFormat("已保存到 %@ 的项目资料", project.name),
+                    destination: CalculatorSavedProjectDestination(
+                        projectId: project.id,
+                        mode: .assets,
+                        focus: .document(document.id),
+                        actionTitle: calculatorLoc("打开资料")
+                    )
                 )
-            )
+            }
         case .failure(let message):
             presentSaveError(message)
             return
@@ -87,6 +102,10 @@ extension CalculatorResultCard {
 
     @MainActor
     func saveResultToQuickNote(_ project: Project) {
+        guard store.canEditBusinessData, store.projects.contains(where: { $0.id == project.id }) else {
+            presentSaveError(AppLocalization.string("保存失败"))
+            return
+        }
         let timestamp = Formatters.now()
         let note = QuickNote(
             title: calculatorLocFormat("%@ 计算结果", title),
@@ -97,23 +116,33 @@ extension CalculatorResultCard {
         )
         store.insertQuickNoteAtTop(note)
         store.scheduleSave()
-        presentSaveSuccess(
-            calculatorLocFormat("已保存到 %@ 的随手记", project.name),
-            destination: CalculatorSavedProjectDestination(
-                projectId: project.id,
-                mode: .timeline,
-                focus: nil,
-                actionTitle: calculatorLoc("打开项目")
+        confirmPersistence {
+            presentSaveSuccess(
+                calculatorLocFormat("已保存到 %@ 的随手记", project.name),
+                destination: CalculatorSavedProjectDestination(
+                    projectId: project.id,
+                    mode: .timeline,
+                    focus: nil,
+                    actionTitle: calculatorLoc("打开项目")
+                )
             )
-        )
+        }
     }
 
     @MainActor
     func saveResultToHistory() {
-        guard !savedToHistory, result.primaryStatus != .fail else { return }
+        guard !savedToHistory, historyRequestID == nil, result.primaryStatus != .fail else { return }
+        guard store.canEditBusinessData else {
+            presentSaveError(AppLocalization.string("保存失败"))
+            return
+        }
+        let request = UUID()
+        historyRequestID = request
         appendHistory(projectId: nil)
-        savedToHistory = true
-        AppHaptics.success()
+        confirmPersistence(historyRequest: request) {
+            savedToHistory = true
+            AppHaptics.success()
+        }
     }
 
     @MainActor
@@ -128,20 +157,30 @@ extension CalculatorResultCard {
 
     @MainActor
     func saveResultToProjectHistory(_ project: Project) {
+        guard store.canEditBusinessData, store.projects.contains(where: { $0.id == project.id }) else {
+            presentSaveError(AppLocalization.string("保存失败"))
+            return
+        }
         appendHistory(projectId: project.id)
-        presentSaveSuccess(
-            calculatorLocFormat("已绑定到 %@ 的计算历史", project.name),
-            destination: CalculatorSavedProjectDestination(
-                projectId: project.id,
-                mode: .timeline,
-                focus: nil,
-                actionTitle: calculatorLoc("打开项目")
+        confirmPersistence {
+            presentSaveSuccess(
+                calculatorLocFormat("已绑定到 %@ 的计算历史", project.name),
+                destination: CalculatorSavedProjectDestination(
+                    projectId: project.id,
+                    mode: .timeline,
+                    focus: nil,
+                    actionTitle: calculatorLoc("打开项目")
+                )
             )
-        )
+        }
     }
 
     @MainActor
     func saveResultToDailyLog(_ project: Project) {
+        guard store.canEditBusinessData, store.projects.contains(where: { $0.id == project.id }) else {
+            presentSaveError(AppLocalization.string("保存失败"))
+            return
+        }
         let today = CalendarDay(date: Date())
         let block = CalculatorPlainTextExport.dailyLogBlock(title: title, copyText: copyText)
         if let existingIndex = store.dailyLogs.firstIndex(where: { $0.projectId == project.id && $0.date.calendarDay() == today }) {
@@ -161,15 +200,36 @@ extension CalculatorResultCard {
             )
         }
         store.scheduleSave()
-        presentSaveSuccess(
-            calculatorLocFormat("已保存到 %@ 的施工日志", project.name) + (store.dailyLogs.first(where: { $0.projectId == project.id && $0.date.calendarDay() == today })?.weather.isEmpty == true ? " · " + calculatorLoc("天气待填写") : ""),
-            destination: CalculatorSavedProjectDestination(
-                projectId: project.id,
-                mode: .records,
-                focus: nil,
-                actionTitle: calculatorLoc("打开现场")
+        confirmPersistence {
+            presentSaveSuccess(
+                calculatorLocFormat("已保存到 %@ 的施工日志", project.name) + (store.dailyLogs.first(where: { $0.projectId == project.id && $0.date.calendarDay() == today })?.weather.isEmpty == true ? " · " + calculatorLoc("天气待填写") : ""),
+                destination: CalculatorSavedProjectDestination(
+                    projectId: project.id,
+                    mode: .records,
+                    focus: nil,
+                    actionTitle: calculatorLoc("打开现场")
+                )
             )
-        )
+        }
+    }
+
+    @MainActor
+    private func confirmPersistence(historyRequest: UUID? = nil, _ success: @escaping @MainActor () -> Void) {
+        let epoch = store.persistenceEpoch
+        Task { @MainActor in
+            defer {
+                if let historyRequest, historyRequestID == historyRequest { historyRequestID = nil }
+            }
+            do {
+                try await store.flushSaveOrThrow()
+                guard epoch == store.persistenceEpoch, store.canEditBusinessData,
+                      historyRequest == nil || historyRequest == historyRequestID else { return }
+                success()
+            } catch {
+                guard epoch == store.persistenceEpoch, historyRequest == nil || historyRequest == historyRequestID else { return }
+                presentSaveError(AppLocalization.string("保存失败"))
+            }
+        }
     }
 
     @MainActor
@@ -216,36 +276,69 @@ enum CalculatorProjectDraftCommitter {
         copyText: String,
         store: DataStore
     ) -> Outcome {
-        guard pending?.id == request.id else { return .ignored }
+        guard store.canEditBusinessData, pending?.id == request.id else { return .ignored }
         pending = nil
         guard let project = store.projects.first(where: { $0.id == request.projectId }) else {
             return .missingProject
         }
         switch request.kind {
         case .materialSheet:
-            if request.materialDraft?.isValid == false { return .invalidMaterial }
+            if request.structuredMaterialItems.isEmpty && request.materialDraft?.isValid == false { return .invalidMaterial }
             let now = Formatters.now()
+            let draftItems = materialItems(for: request, title: title, copyText: copyText)
             store.insertMaterialSheetDraftAtTop(MaterialSheetDraft(
                 title: calculatorLocFormat("%@ 计算结果材料单", title),
                 projectId: project.id,
                 exportProjectName: project.name,
-                items: [MaterialSheetDraftItem(
-                    name: request.materialDraft?.name ?? title,
-                    unit: request.materialDraft?.unit ?? calculatorLoc("项"),
-                    quantity: request.materialDraft?.quantity ?? NumericInputSupport.quantity("1"), note: copyText
-                )],
+                items: draftItems,
                 createdAt: BusinessDateValue(legacyText: now),
                 updatedAt: BusinessDateValue(legacyText: now)
             ))
         case .quoteItem:
-            store.appendQuoteItem(QuoteItem(
-                name: title, unitPrice: NumericInputSupport.money(""),
-                quantity: NumericInputSupport.quantity("1"), unit: calculatorLoc("项"), notes: copyText,
-                taxRate: NumericInputSupport.quantity("0"), discountRate: NumericInputSupport.quantity("0"),
-                projectId: project.id
-            ))
+            if !request.structuredMaterialItems.isEmpty {
+                for item in request.structuredMaterialItems {
+                    store.appendQuoteItem(QuoteItem(
+                        name: item.name,
+                        unitPrice: NumericInputSupport.money(""),
+                        quantity: item.quantity,
+                        unit: item.unit,
+                        notes: copyText,
+                        taxRate: NumericInputSupport.quantity("0"),
+                        discountRate: NumericInputSupport.quantity("0"),
+                        projectId: project.id
+                    ))
+                }
+            } else {
+                store.appendQuoteItem(QuoteItem(
+                    name: title, unitPrice: NumericInputSupport.money(""),
+                    quantity: NumericInputSupport.quantity("1"), unit: calculatorLoc("项"), notes: copyText,
+                    taxRate: NumericInputSupport.quantity("0"), discountRate: NumericInputSupport.quantity("0"),
+                    projectId: project.id
+                ))
+            }
         }
         store.scheduleSave()
         return .saved(project)
+    }
+
+    private static func materialItems(
+        for request: CalculatorProjectDraftRequest, title: String, copyText: String
+    ) -> [MaterialSheetDraftItem] {
+        if !request.structuredMaterialItems.isEmpty {
+            return request.structuredMaterialItems.map { item in
+                MaterialSheetDraftItem(
+                    name: item.name,
+                    unit: item.unit,
+                    quantity: item.quantity,
+                    note: copyText
+                )
+            }
+        }
+        return [MaterialSheetDraftItem(
+            name: request.materialDraft?.name ?? title,
+            unit: request.materialDraft?.unit ?? calculatorLoc("项"),
+            quantity: request.materialDraft?.quantity ?? NumericInputSupport.quantity("1"),
+            note: copyText
+        )]
     }
 }

@@ -16,7 +16,7 @@ enum SQLiteRepositoryQueries {
         let warehouseColumns = query.collection == .projectWarehouseMovements ? ", material_name, specification, unit, quantity, movement_type" : ""
         let materialColumns = query.collection == .materialItems ? ", quantity, unit_price, unit, specification, brand, supplier, purchase_status" : ""
         let quoteColumns = query.collection == .quoteItems ? ", quantity, unit_price, unit, tax_rate, discount_rate, version_name, quote_status" : ""
-        let laborColumns = query.collection == .laborRecords ? ", workers, hours, unit_rate, workload_unit, team_name, work_type, is_settled" : ""
+        let laborColumns = query.collection == .laborRecords ? ", workers, hours, unit_rate, workload_unit, team_name, work_type, is_settled, advance_deduction" : ""
         let contactColumns = query.collection == .projectContacts ? ", contact_role, company, phone" : ""
         // Payloads and long bodies are deliberately not selected for list pages.
         let rows = try Row.fetchAll(db, sql: "SELECT id, project_id, sort_key, title\(financialColumns)\(warehouseColumns)\(materialColumns)\(quoteColumns)\(laborColumns)\(contactColumns) FROM \(query.collection.rawValue) WHERE \(predicate) ORDER BY sort_key \(order), id \(order) LIMIT ?", arguments: arguments)
@@ -65,7 +65,7 @@ enum SQLiteRepositoryQueries {
             guard !rows.isEmpty else { break }
             for row in rows {
                 let record = try RepositoryRecord(collection: .projectFinancialRecords, payload: row["payload"], position: 0)
-                guard let financial = record.financial else { throw RepositoryError.integrityFailure }
+                guard record.id == (row["id"] as String), let financial = record.financial else { throw RepositoryError.integrityFailure }
                 try db.execute(sql: "UPDATE projectFinancialRecords SET title = ?, search_text = ?, financial_category = ?, financial_status = ?, counterparty = ? WHERE id = ?",
                     arguments: [record.title, record.searchText, financial.category.rawValue, financial.status.rawValue, financial.counterparty, record.id])
                 lastID = record.id

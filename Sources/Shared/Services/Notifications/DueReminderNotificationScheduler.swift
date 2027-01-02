@@ -46,6 +46,7 @@ final class DueReminderNotificationScheduler {
 
     func refreshIfEnabled(snapshot: DueReminderSnapshot) async {
         guard preferences.bool(UserPreferenceKeys.dueNotificationsEnabled, default: false) else {
+            await clearPendingNotifications()
             return
         }
         await refresh(snapshot: snapshot)
@@ -80,16 +81,33 @@ final class DueReminderNotificationScheduler {
         let pending = await center.pendingNotificationRequests()
         guard currentGeneration == generation else { return }
         let instant = now()
+        let hideCounts = preferences.bool(UserPreferenceKeys.appLockBiometricEnabled, default: false)
         let plans = snapshot.map {
-            DueReminderPlanBuilder.makePlans(snapshot: $0, now: instant, calendar: calendar)
+            DueReminderPlanBuilder.makePlans(
+                snapshot: $0, now: instant, calendar: calendar, hideOverdueCounts: hideCounts
+            )
         } ?? []
         let desired = desiredRequests(plans: plans, pending: pending, instant: instant)
-        let desiredIDs = Set(desired.map(\.identifier))
-        let obsolete = pending.map(\.identifier).filter {
-            $0.hasPrefix(DueReminderPlanBuilder.notificationPrefix) && !desiredIDs.contains($0)
+        removeObsoleteRequests(
+            pending: pending, desired: desired, instant: instant,
+            privateSummary: hideCounts ? plans.first { $0.kind == .overdueSummary } : nil
+        )
+        let delivered = await center.deliveredNotificationRequests()
+        guard currentGeneration == generation else { return }
+        if !delivered.isEmpty {
+            var active = snapshot.map {
+                DueReminderPlanBuilder.individualPlans(snapshot: $0, calendar: calendar)
+            } ?? []
+            active += plans.filter { $0.kind == .overdueSummary }
+            var bodies: [String: String] = [:]
+            for plan in active { bodies[plan.identifier] = plan.body }
+            let stale = delivered.compactMap { request -> String? in
+                guard request.identifier.hasPrefix(DueReminderPlanBuilder.notificationPrefix),
+                      bodies[request.identifier] != request.content.body else { return nil }
+                return request.identifier
+            }
+            center.removeDeliveredNotifications(withIdentifiers: stale)
         }
-        recordUndeliveredSummaryCancellation(pending: pending, obsolete: obsolete, instant: instant)
-        center.removePendingNotificationRequests(withIdentifiers: obsolete)
         for request in desired {
             guard currentGeneration == generation else { return }
             if let existing = pending.first(where: { $0.identifier == request.identifier }),
@@ -108,6 +126,25 @@ final class DueReminderNotificationScheduler {
                 )
             }
         }
+    }
+
+    private func removeObsoleteRequests(
+        pending: [UNNotificationRequest], desired: [UNNotificationRequest], instant: Date,
+        privateSummary: DueReminderPlan?
+    ) {
+        let desiredIDs = Set(desired.map(\.identifier))
+        var obsolete = pending.map(\.identifier).filter {
+            $0.hasPrefix(DueReminderPlanBuilder.notificationPrefix) && !desiredIDs.contains($0)
+        }
+        recordUndeliveredSummaryCancellation(pending: pending, obsolete: obsolete, instant: instant)
+        if let privateSummary, let old = pending.first(where: { $0.identifier == privateSummary.identifier }),
+           old.content.body != privateSummary.body || old.content.title != privateSummary.title {
+            // A failed replacement leaves the old request live. Revoke it before
+            // awaiting the center and let the next refresh retry the private copy.
+            obsolete.append(old.identifier)
+            preferences.removeObject(for: UserPreferenceKeys.dueOverdueSummaryScheduledAt)
+        }
+        center.removePendingNotificationRequests(withIdentifiers: obsolete)
     }
 
     private func recordUndeliveredSummaryCancellation(pending: [UNNotificationRequest], obsolete: [String], instant: Date) {

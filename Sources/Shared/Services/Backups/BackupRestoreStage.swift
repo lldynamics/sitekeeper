@@ -27,6 +27,7 @@ struct BackupRestoreStage {
             try FileManager.default.createDirectory(at: quickNoteStage, withIntermediateDirectories: true)
             [stageRoot, photoStage, drawingStage, documentStage, quickNoteStage].forEach { BackupArchiveSecurity.applyDataProtection(to: $0) }
         } catch {
+            cleanup()
             recordBackupArchiveIssue(
                 "backup.restore.stage_create_failed",
                 fileName: stageRoot.lastPathComponent,
@@ -70,7 +71,7 @@ struct BackupRestoreStage {
             return
         }
         for target in targets {
-            guard let name = BackupArchiveService.leafFileName(for: path, prefix: target.prefix) else { continue }
+            guard let name = try BackupArchiveService.leafFileName(for: path, prefix: target.prefix) else { continue }
             let key = AttachmentStoragePath.comparisonKey(name)
             if let firstName = stagedNames[target.stage]?[key] {
                 // Older backups may contain two spellings of one file. Accept them

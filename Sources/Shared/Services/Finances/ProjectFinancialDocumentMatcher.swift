@@ -46,11 +46,12 @@ enum ProjectFinancialDocumentMatcher {
                 if lhs.score != rhs.score { return lhs.score > rhs.score }
                 return Formatters.isLater(lhs.document.createdAt, than: rhs.document.createdAt)
             }
-            .prefix(limit)
+            .prefix(max(0, limit))
             .map { $0 }
     }
 
     private static func score(document: ProjectDocument, record: ProjectFinancialRecord) -> Int {
+        guard document.projectId == record.projectId, record.countsInBusinessMetrics else { return 0 }
         var score = 0
         let docAmount = document.amount
         let recordAmount = record.amount

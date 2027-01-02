@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProjectDocumentDetailSheet: View {
+    @Environment(DataStore.self) private var liveStore: DataStore?
     @Environment(\.dismiss) private var dismiss
     @AppStorage(UserPreferenceKeys.userName) private var preferredOperatorName = ""
     let document: ProjectDocument
@@ -8,7 +9,7 @@ struct ProjectDocumentDetailSheet: View {
     let projectDocuments: [ProjectDocument]
     let constructionMethods: [ConstructionMethod]
     let onPreview: (ProjectDocument) -> Void
-    let onSave: (ProjectDocument) -> Void
+    let onSave: (ProjectDocument) -> Bool
     let onDelete: (ProjectDocument) -> Void
 
     @State private var showDeleteConfirm = false
@@ -17,7 +18,7 @@ struct ProjectDocumentDetailSheet: View {
     @State private var localDocument: ProjectDocument?
 
     private var displayedDocument: ProjectDocument {
-        localDocument ?? document
+        liveStore?.projectDocuments.first(where: { $0.id == document.id }) ?? localDocument ?? document
     }
 
     var body: some View {
@@ -36,7 +37,7 @@ struct ProjectDocumentDetailSheet: View {
                     LabeledContent(AppLocalization.string("报验状态"), value: displayedDocument.submissionStatus.displayName)
                     LabeledContent(AppLocalization.string("页数"), value: "\(displayedDocument.pageCount)")
                     if displayedDocument.amount.isPositive {
-                        LabeledContent(AppLocalization.string("金额"), value: ReportBuilder.money(displayedDocument.amount))
+                        LabeledContent(AppLocalization.string("金额"), value: AppPrivacyMask.displayMoney(displayedDocument.amount))
                     }
                     if !displayedDocument.formedAt.isEmpty {
                         LabeledContent(AppLocalization.string("形成日期"), value: displayedDocument.formedAt)
@@ -131,8 +132,9 @@ struct ProjectDocumentDetailSheet: View {
                     projectDocuments: projectDocuments,
                     constructionMethods: constructionMethods
                 ) { updated in
+                    guard onSave(updated) else { return false }
                     localDocument = updated
-                    onSave(updated)
+                    return true
                 }
             }
             .sheet(item: $statusActionRequiringInput) { action in
@@ -214,6 +216,7 @@ struct ProjectDocumentDetailSheet: View {
         guard displayedDocument.submissionStatus != status else { return }
         let normalizedOperator = operatorName.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard status != .returned || !normalizedReason.isEmpty else { return }
         var updated = displayedDocument
         let previousStatus = updated.submissionStatus
         updated.submissionStatus = status
@@ -223,8 +226,7 @@ struct ProjectDocumentDetailSheet: View {
             operatorName: normalizedOperator.isEmpty ? defaultStatusOperatorName : normalizedOperator,
             reason: normalizedReason
         ))
-        localDocument = updated
-        onSave(updated)
+        if onSave(updated) { localDocument = updated }
     }
 
     private var defaultStatusOperatorName: String {
@@ -348,6 +350,7 @@ private struct ProjectDocumentStatusChangeSheet: View {
                         onConfirm(operatorName, reason)
                         dismiss()
                     }
+                    .disabled(requiresReason && reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .appKeyboardToolbar {

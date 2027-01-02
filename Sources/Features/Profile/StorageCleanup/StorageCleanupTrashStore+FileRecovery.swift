@@ -21,40 +21,30 @@ extension StorageCleanupTrashStore {
         return sources.filter { !$0.fileName.isEmpty }
     }
 
-    static func moveToTrash(
-        _ source: StorageCleanupTrashSource,
-        batchID: UUID
-    ) throws -> StorageCleanupTrashFile? {
-        let sourceURL = try source.kind.validatedOriginalURL(for: source.fileName)
-        guard FileManager.default.fileExists(atPath: sourceURL.path) else { return nil }
+    static func plannedFile(_ source: StorageCleanupTrashSource) throws -> StorageCleanupTrashFile? {
+        let url = try source.kind.validatedOriginalURL(for: source.fileName)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let id = UUID()
+        let name = source.fileName.utf8.count > 218 ? id.uuidString : "\(id.uuidString)-\(source.fileName)"
+        return StorageCleanupTrashFile(id: id, kind: source.kind, originalFileName: source.fileName, trashedFileName: name)
+    }
 
-        guard let destinationURL = trashURL(
-            batchID: batchID,
-            kind: source.kind,
-            trashedFileName: "\(UUID().uuidString)-\(source.fileName)"
-        ) else {
+    static func moveToTrash(_ file: StorageCleanupTrashFile, batchID: UUID) throws {
+        let sourceURL = try file.kind.validatedOriginalURL(for: file.originalFileName)
+        guard let destination = trashURL(batchID: batchID, kind: file.kind, trashedFileName: file.trashedFileName) else {
             throw StorageCleanupTrashError.rootUnavailable
         }
-
         do {
-            try FileManager.default.createDirectory(
-                at: destinationURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
-            source.kind.invalidateCache(for: source.fileName)
-            return StorageCleanupTrashFile(
-                id: UUID(),
-                kind: source.kind,
-                originalFileName: source.fileName,
-                trashedFileName: destinationURL.lastPathComponent
-            )
+            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: sourceURL, to: destination)
+            _ = BackupArchiveSecurity.applyDataProtection(to: destination)
+            file.kind.invalidateCache(for: file.originalFileName)
         } catch {
-            throw StorageCleanupTrashError.moveToTrashFailed(source.fileName)
+            throw StorageCleanupTrashError.moveToTrashFailed(file.originalFileName)
         }
     }
 
-    static func restore(file: StorageCleanupTrashFile, batchID: UUID) throws {
+    static func restore(file: StorageCleanupTrashFile, batchID: UUID, keepCopy: Bool = false) throws {
         guard let trashedURL = trashURL(
             batchID: batchID,
             kind: file.kind,
@@ -78,7 +68,16 @@ extension StorageCleanupTrashStore {
                 at: originalURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            if manager.fileExists(atPath: originalURL.path) {
+            if keepCopy {
+                if manager.fileExists(atPath: originalURL.path) {
+                    guard manager.contentsEqual(atPath: originalURL.path, andPath: trashedURL.path) else {
+                        throw StorageCleanupTrashError.restoreFailed(file.originalFileName)
+                    }
+                } else {
+                    try manager.copyItem(at: trashedURL, to: originalURL)
+                    _ = BackupArchiveSecurity.applyDataProtection(to: originalURL)
+                }
+            } else if manager.fileExists(atPath: originalURL.path) {
                 _ = try FileOps.removeIfExists(
                     at: trashedURL,
                     context: .init(
@@ -89,10 +88,26 @@ extension StorageCleanupTrashStore {
                 )
             } else {
                 try manager.moveItem(at: trashedURL, to: originalURL)
+                _ = BackupArchiveSecurity.applyDataProtection(to: originalURL)
             }
             file.kind.invalidateCache(for: file.originalFileName)
         } catch {
             throw StorageCleanupTrashError.restoreFailed(file.originalFileName)
+        }
+    }
+
+    // Before publishing a mutation, no metadata save is possible. Use the
+    // verified restore path so a conflicting original never destroys the copy.
+    static func rollbackUnappliedCleanup(_ batch: StorageCleanupTrashBatch) {
+        guard batch.interrupted == true, batch.awaitingStoreCommit == true else { return }
+        do {
+            let prepared = try prepareRestore(batch)
+            defer { releaseRestore(prepared) }
+            try finishRestore(prepared)
+        } catch {
+            copyBackAfterFailedCleanup(batch)
+            StorageIssueLog.recordEvent("storage_cleanup.unapplied_rollback_failed", category: .fileStorage,
+                details: ["batch_id": batch.id.uuidString], error: error)
         }
     }
 
@@ -150,6 +165,7 @@ extension StorageCleanupTrashStore {
         try AttachmentStoragePath.validateFile(recoveryURL)
         let data = try JSONEncoder().encode(batch)
         try data.write(to: recoveryURL, options: .atomic)
+        _ = BackupArchiveSecurity.applyDataProtection(to: recoveryURL)
     }
 
     static func loadRecoveryBatches() -> [StorageCleanupTrashBatch] {

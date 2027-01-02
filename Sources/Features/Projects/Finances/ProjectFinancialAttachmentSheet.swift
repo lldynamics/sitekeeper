@@ -3,18 +3,26 @@ import PhotosUI
 import UniformTypeIdentifiers
 import UIKit
 import PDFKit
+import VisionKit
 
 struct ProjectFinancialAttachmentSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let record: ProjectFinancialRecord
-    let documents: [ProjectDocument]
+    @Environment(DataStore.self) private var store
+    let initialRecord: ProjectFinancialRecord
+    private var liveRecord: ProjectFinancialRecord? {
+        store.projectFinancialRecords.first { $0.id == initialRecord.id }
+    }
+    private var record: ProjectFinancialRecord { liveRecord ?? initialRecord }
+    private var documents: [ProjectDocument] { store.projectDocuments.filter { $0.projectId == record.projectId } }
+    @State private var showScanner = false
     let onDetach: (ProjectDocument) -> Void
     let onAttach: (ProjectDocument) -> Void
     let onBulkSetCategory: ([ProjectDocument], ProjectDocumentCategory) -> Void
-    let onScan: () -> Void
+    let onScan: (Data, Int) -> Void
     let onImportFiles: ([URL], ProjectDocumentImportLedgerSettings) -> Void
     let onImportImage: (UIImage, String) -> Void
 
+    @State private var pickerError = ""
     @State private var showFileImporter = false
     @State private var pendingDocumentImportRequest: ProjectDocumentImportConfirmationRequest?
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -43,7 +51,7 @@ struct ProjectFinancialAttachmentSheet: View {
     }
 
     private var selectedDocumentURLs: [URL] {
-        selectedDocuments.map { ProjectDocumentStorage.fileURL(for: $0.fileName) }
+        selectedDocuments.compactMap { try? ProjectDocumentStorage.validatedFileURL(for: $0.fileName) }
     }
 
     private var autoMatchedDocuments: [FinancialRecordDocumentSuggestion] {
@@ -53,7 +61,9 @@ struct ProjectFinancialAttachmentSheet: View {
             limit: 3
         )
     }
+}
 
+extension ProjectFinancialAttachmentSheet {
     var body: some View {
         NavigationStack {
             List {
@@ -64,12 +74,22 @@ struct ProjectFinancialAttachmentSheet: View {
                             value: String(format: AppLocalization.string("%lld 份"), Int64(selectedDocuments.count))
                         )
                         Button {
-                            if let firstDoc = selectedDocuments.first { previewURL = ProjectDocumentStorage.fileURL(for: firstDoc.fileName) }
+                            guard let firstDoc = selectedDocuments.first,
+                                  let url = try? ProjectDocumentStorage.validatedFileURL(for: firstDoc.fileName) else {
+                                pickerError = AppLocalization.string("项目资料原文件缺失")
+                                return
+                            }
+                            previewURL = url
                         } label: {
                             Label(AppLocalization.string("预览第一份"), systemImage: "eye")
                         }
-                        ShareLink(items: selectedDocumentURLs) {
-                            Label(AppLocalization.string("导出/分享选中附件"), systemImage: "square.and.arrow.up")
+                        let urls = selectedDocumentURLs
+                        if urls.count == selectedDocuments.count {
+                            ShareLink(items: urls) {
+                                Label(AppLocalization.string("导出/分享选中附件"), systemImage: "square.and.arrow.up")
+                            }
+                        } else {
+                            Text(AppLocalization.string("项目资料原文件缺失")).foregroundStyle(.secondary)
                         }
                         Picker(AppLocalization.string("批量分类"), selection: $bulkCategory) {
                             ForEach(ProjectDocumentCategory.allCases, id: \.self) { category in
@@ -86,7 +106,7 @@ struct ProjectFinancialAttachmentSheet: View {
                     }
                 }
 
-                Section(String(format: AppLocalization.string("已关联附件 (%d)"), linkedDocuments.count)) {
+                Section(String(format: AppLocalization.string("已关联附件 (%lld)"), Int64(linkedDocuments.count))) {
                     if linkedDocuments.isEmpty {
                         ContentUnavailableView(
                             AppLocalization.string("暂无附件"),
@@ -95,7 +115,7 @@ struct ProjectFinancialAttachmentSheet: View {
                         )
                     } else {
                         if !selectedLinkedDocumentIds.isEmpty {
-                            Button(String(format: AppLocalization.string("移除选中 %d 项"), selectedLinkedDocumentIds.count)) {
+                            Button(String(format: AppLocalization.string("移除选中 %lld 项"), Int64(selectedLinkedDocumentIds.count))) {
                                 for document in linkedDocuments where selectedLinkedDocumentIds.contains(document.id) {
                                     onDetach(document)
                                 }
@@ -117,7 +137,7 @@ struct ProjectFinancialAttachmentSheet: View {
 
                 Section(AppLocalization.string("新增附件")) {
                     Button(AppLocalization.string("扫描添加")) {
-                        onScan()
+                        showScanner = true
                     }
                     Button(AppLocalization.string("从文件导入附件")) {
                         showFileImporter = true
@@ -150,7 +170,7 @@ struct ProjectFinancialAttachmentSheet: View {
                                     HStack(spacing: 6) {
                                         Text(suggestion.document.category.displayName)
                                         if suggestion.document.amount.isPositive {
-                                            Text(ReportBuilder.money(suggestion.document.amount))
+                                            Text(AppPrivacyMask.displayMoney(suggestion.document.amount))
                                         }
                                     }
                                     .font(.caption2)
@@ -180,7 +200,7 @@ struct ProjectFinancialAttachmentSheet: View {
                         )
                     } else {
                         if !selectedUnlinkedDocumentIds.isEmpty {
-                            Button(String(format: AppLocalization.string("关联选中 %d 项"), selectedUnlinkedDocumentIds.count)) {
+                            Button(String(format: AppLocalization.string("关联选中 %lld 项"), Int64(selectedUnlinkedDocumentIds.count))) {
                                 for document in unlinkedDocuments where selectedUnlinkedDocumentIds.contains(document.id) {
                                     onAttach(document)
                                 }
@@ -201,12 +221,30 @@ struct ProjectFinancialAttachmentSheet: View {
                     }
                 }
             }
+            .disabled(liveRecord == nil || !store.canEditBusinessData)
             .navigationTitle(AppLocalization.string("票据附件管理"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(AppLocalization.string("关闭")) { dismiss() }
                 }
+            }
+        }
+        .alert(pickerError, isPresented: Binding(get: { !pickerError.isEmpty }, set: { if !$0 { pickerError = "" } })) {
+            Button(AppLocalization.string("确定")) { pickerError = "" }
+        }
+        .onChange(of: liveRecord == nil) { _, removed in if removed { dismiss() } }
+        .sheet(isPresented: $showScanner) {
+            if VNDocumentCameraViewController.isSupported {
+                DocumentScannerView(onSave: { data, pages in
+                    showScanner = false
+                    if liveRecord != nil { onScan(data, pages) }
+                }, onError: { message in
+                    showScanner = false
+                    pickerError = message
+                }, onCancel: { showScanner = false })
+            } else {
+                Button(AppLocalization.string("关闭")) { showScanner = false }
             }
         }
         .fileImporter(
@@ -219,6 +257,8 @@ struct ProjectFinancialAttachmentSheet: View {
                     urls: urls,
                     defaultSettings: importLedgerDefaultSettings
                 )
+            } else if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+                pickerError = error.localizedDescription
             }
         }
         .sheet(item: $pendingDocumentImportRequest) { request in
@@ -245,15 +285,12 @@ struct ProjectFinancialAttachmentSheet: View {
     }
 
     private func importPhotoLibraryItem(_ item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self) else {
-            await MainActor.run {
-                selectedPhotoItem = nil
-            }
-            return
-        }
+        let image = await ImageDownsampleService.pickerImage(item)
         await MainActor.run {
-            if let image = UIImage(data: data) {
+            if let image {
                 onImportImage(image, AppLocalization.string("来源: 相册"))
+            } else if !Task.isCancelled {
+                pickerError = AppLocalization.string("图片导入失败。")
             }
             selectedPhotoItem = nil
         }
@@ -279,120 +316,6 @@ struct ProjectFinancialAttachmentSheet: View {
             selectedUnlinkedDocumentIds.remove(id)
         } else {
             selectedUnlinkedDocumentIds.insert(id)
-        }
-    }
-}
-
-private struct ProjectFinancialAttachmentRow: View {
-    let document: ProjectDocument
-    let isSelected: Bool
-    let trailingTitle: String
-    var warning: String?
-    let onToggleSelection: () -> Void
-    let onAction: () -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Button(action: onToggleSelection) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? Color.appPrimaryAction : .secondary)
-            }
-            .buttonStyle(.plain)
-            ProjectDocumentPDFThumbnail(document: document)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(document.title)
-                    .font(.callout.weight(.medium))
-                Text(metaText)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                if let warning {
-                    Text(warning)
-                        .font(.caption2)
-                        .foregroundStyle(Color.appPrimaryAction)
-                }
-            }
-            Spacer()
-            Button(trailingTitle, action: onAction)
-                .font(.caption.weight(.semibold))
-        }
-    }
-
-    private var metaText: String {
-        let fileType = document.fileType.isEmpty ? AppLocalization.string("附件") : document.fileType.uppercased()
-        let pageText = document.fileType.lowercased() == "pdf" ? String(format: AppLocalization.string(" · %lld 页"), Int64(document.pageCount)) : ""
-        return String(format: AppLocalization.string("%@ · %@%@ · %@"), document.category.displayName, fileType, pageText, Formatters.displayDateText(document.createdAt))
-    }
-}
-
-private struct ProjectDocumentPDFThumbnail: View {
-    let document: ProjectDocument
-    @State private var thumbnail: UIImage?
-
-    var body: some View {
-        Group {
-            if let thumbnail {
-                Image(uiImage: thumbnail)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: fallbackIcon)
-                    .font(.title3)
-                    .foregroundStyle(Color.appDoc)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.appDocSurfaceSubtle)
-            }
-        }
-        .frame(width: 44, height: 54)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.appStrokeSeparator, lineWidth: 0.5))
-        .task(id: document.fileName) {
-            await loadThumbnail()
-        }
-    }
-
-    private func loadThumbnail() async {
-        thumbnail = nil
-        guard let data = await ProjectDocumentStorage.dataAsync(for: document.fileName) else { return }
-        let fileType = document.fileType.lowercased()
-        let loaded: UIImage?
-        do {
-            loaded = try await FileIOTaskRunner.run(
-                priority: .utility,
-                logContext: .init(
-                    event: "project.document.thumbnail_decode",
-                    source: "ProjectDocumentPDFThumbnail.loadThumbnail",
-                    category: .fileStorage,
-                    details: ["file_name": document.fileName]
-                )
-            ) {
-                if fileType != "pdf", let image = UIImage(data: data) {
-                    return image
-                }
-                guard let pdf = PDFDocument(data: data),
-                      let page = pdf.page(at: 0) else { return nil }
-                return page.thumbnail(of: CGSize(width: 88, height: 108), for: .cropBox)
-            }
-        } catch {
-            return
-        }
-        guard !Task.isCancelled else { return }
-        thumbnail = loaded
-    }
-
-    private var fallbackIcon: String {
-        switch document.fileType.lowercased() {
-        case "jpg", "jpeg", "png", "heic", "webp":
-            return "photo"
-        case "mov", "mp4", "m4v":
-            return "video.fill"
-        case "dwg", "dxf":
-            return "ruler"
-        case "xls", "xlsx", "csv", "numbers":
-            return "tablecells"
-        case "doc", "docx", "pages":
-            return "doc.text"
-        default:
-            return ProjectDetailFinanceDocumentHelper.documentIcon(document.category)
         }
     }
 }

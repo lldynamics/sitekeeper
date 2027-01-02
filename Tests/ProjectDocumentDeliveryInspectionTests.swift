@@ -22,7 +22,7 @@ struct ProjectDocumentDeliveryInspectionTests {
         #expect(!csv.contains("\" \t=1+1\""))
     }
 
-    @Test func projectDeliveryInspectionReportsChecklistAndLedgerIssues() {
+    private func makeInspectionWithIncompleteDocuments() -> ProjectDocumentDeliveryInspection {
         let projectId = UUID()
         let project = Project(
             id: projectId,
@@ -49,13 +49,17 @@ struct ProjectDocumentDeliveryInspectionTests {
             createdAt: BusinessDateValue(legacyText: "2026-05-17 09:00")
         )
 
-        let inspection = ProjectDocumentDeliveryInspection(
+        return ProjectDocumentDeliveryInspection(
             project: project,
             documents: [returnedDocument, unarchivedDocument],
             drawings: [],
             logs: [],
             quickNotes: []
         )
+    }
+
+    @Test func projectDeliveryInspectionReportsChecklistAndLedgerIssues() {
+        let inspection = makeInspectionWithIncompleteDocuments()
 
         #expect(inspection.missingCategories == [.completionAcceptance])
         #expect(inspection.missingFiles.contains("资料 施工方案"))
@@ -181,5 +185,69 @@ struct ProjectDocumentDeliveryInspectionTests {
         #expect(todo.drawingIssueLayerOrPage.isEmpty)
         #expect(todo.drawingIssueMeasurement.isEmpty)
         #expect(todo.drawingIssueCloseEvidence.isEmpty)
+    }
+}
+
+extension ProjectDocumentDeliveryInspectionTests {
+    @Test func generatedFieldDocumentsRollBackLinksAndFilesOnFailure() async throws {
+        enum Failure: Error { case injected }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DataStore(storageDirectory: root)
+        await store.awaitInitialLoad()
+        var project = Project(name: "Field tests", location: "")
+        let record = ProjectAcceptanceRecord(title: "Acceptance", items: [.init(title: "Item")])
+        let order = ProjectChangeOrder(title: "Change")
+        project.acceptanceRecords = [record]
+        project.changeOrders = [order]
+        store.appendProject(project)
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData {
+            $0.beginPage()
+        }
+        let sources: [DataStore.PDFArchiveSource] = [.acceptance(record), .changeOrder(order)]
+        for source in sources {
+            var attemptedURL: URL?
+            do {
+                try await store.archiveGeneratedPDFDocument(
+                    pdfData: pdf, projectID: project.id, source: source, title: "Archive", category: .processAcceptance
+                ) {
+                    let document = try #require(store.projectDocuments.first)
+                    let snapshot = try #require(store.projects.first)
+                    let url = ProjectDocumentStorage.fileURL(for: document.fileName)
+                    attemptedURL = url
+                    #expect(FileManager.default.fileExists(atPath: url.path))
+                    switch source {
+                    case .acceptance: #expect(snapshot.acceptanceRecords.first?.archivedDocumentID == document.id)
+                    case .changeOrder: #expect(snapshot.changeOrders.first?.documentIDs == [document.id])
+                    }
+                    throw Failure.injected
+                }
+                Issue.record("Unexpected successful archive")
+            } catch Failure.injected {}
+            let url = try #require(attemptedURL)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+            #expect(store.projectDocuments.isEmpty)
+            #expect(store.projects.first?.acceptanceRecords == [record])
+            #expect(store.projects.first?.changeOrders == [order])
+            #expect(!store.savingPaymentProjects.contains(project.id))
+        }
+    }
+
+    @Test func fieldDocumentArchiveRejectsStaleSourcesBeforeLinking() {
+        var project = Project(name: "Field tests", location: "")
+        let document = ProjectDocument(projectId: project.id, title: "Archive", fileName: "draft.pdf")
+        let order = ProjectChangeOrder(title: "Change")
+        let record = ProjectAcceptanceRecord(title: "Acceptance", items: [.init(title: "Item")])
+        project.changeOrders = [order]
+        project.acceptanceRecords = [record]
+        project.changeOrders[0].detail = "Newer"
+        project.acceptanceRecords[0].conclusion = "Newer"
+        let sources: [DataStore.PDFArchiveSource] = [.acceptance(record), .changeOrder(order)]
+        for source in sources {
+            #expect(throws: (any Error).self) { try source.link(document, to: &project, documents: []) }
+        }
+        #expect(project.changeOrders[0].documentIDs.isEmpty)
+        #expect(project.acceptanceRecords[0].archivedDocumentID == nil)
     }
 }

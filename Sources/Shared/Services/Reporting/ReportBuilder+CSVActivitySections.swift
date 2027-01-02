@@ -42,7 +42,7 @@ extension ReportBuilder {
                 task.title,
                 task.startDate,
                 task.dueDate,
-                String(format: "%.0f", task.clampedCompletion * 100),
+                String(task.completionPercent),
                 task.note,
                 task.projectId.uuidString
             ])
@@ -77,7 +77,7 @@ extension ReportBuilder {
                 todo.completedAt ?? "",
                 todo.rectificationBeforePhotoFileName ?? "",
                 todo.rectificationAfterPhotoFileName ?? "",
-                todo.note,
+                todo.visibleNote(masked: AppPrivacyMask.isEnabled),
                 todo.projectId?.uuidString ?? ""
             ])
         }

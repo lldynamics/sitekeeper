@@ -7,14 +7,16 @@ struct ProjectDocumentEditSheet: View {
     let financialRecords: [ProjectFinancialRecord]
     let projectDocuments: [ProjectDocument]
     let constructionMethods: [ConstructionMethod]
-    let onSave: (ProjectDocument) -> Void
+    let onSave: (ProjectDocument) -> Bool
 
+    @State private var saveFailed = false
     @State private var title: String
     @State private var category: ProjectDocumentCategory
     @State private var amount: String
     @State private var versionNumber: Int
     @State private var versionState: ProjectDocumentVersionState
     @State private var replacesDocumentId: UUID?
+    @State private var returnReason = ""
     @State private var submissionStatus: ProjectDocumentSubmissionStatus
     @State private var responsiblePerson: String
     @State private var hasFormedAt: Bool
@@ -31,7 +33,7 @@ struct ProjectDocumentEditSheet: View {
         financialRecords: [ProjectFinancialRecord],
         projectDocuments: [ProjectDocument],
         constructionMethods: [ConstructionMethod],
-        onSave: @escaping (ProjectDocument) -> Void
+        onSave: @escaping (ProjectDocument) -> Bool
     ) {
         self.document = document
         self.financialRecords = financialRecords
@@ -48,7 +50,7 @@ struct ProjectDocumentEditSheet: View {
         _responsiblePerson = State(initialValue: document.responsiblePerson)
         let normalizedFormedAt = document.formedAt
         _hasFormedAt = State(initialValue: !normalizedFormedAt.isEmpty)
-        _formedAtDate = State(initialValue: normalizedFormedAt)
+        _formedAtDate = State(initialValue: ProjectDocumentImportLedgerSettings.formDate(normalizedFormedAt))
         _archiveNumber = State(initialValue: document.archiveNumber)
         _workSection = State(initialValue: document.workSection)
         _note = State(initialValue: document.note)
@@ -109,6 +111,11 @@ struct ProjectDocumentEditSheet: View {
                             Text(item.displayName).tag(item)
                         }
                     }
+                    if requiresReturnReason {
+                        TextField(AppLocalization.string("退回原因"), text: $returnReason, axis: .vertical)
+                            .lineLimit(2...4)
+                            .focused($isInputFocused)
+                    }
                     TextField(AppLocalization.string("责任人"), text: $responsiblePerson)
                         .focused($isInputFocused)
                     Toggle(AppLocalization.string("填写形成日期"), isOn: $hasFormedAt)
@@ -161,13 +168,16 @@ struct ProjectDocumentEditSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(AppLocalization.string("保存")) {
                         isInputFocused = false
-                        onSave(updatedDocument)
-                        dismiss()
+                        guard canSave else { return }
+                        if onSave(updatedDocument) { dismiss() } else { saveFailed = true }
                     }
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (!amount.isEmpty && !InputValidator.nonNegativeNumber(amount)) ||
-                              previousVersionCannotBeReplaced)
+                    .disabled(!canSave)
                 }
+            }
+            .alert(AppLocalization.string("保存失败"), isPresented: $saveFailed) {
+                Button(AppLocalization.string("确定")) {}
+            } message: {
+                Text(AppLocalization.string("资料关联或版本有冲突，请核对后重试。"))
             }
             .appKeyboardToolbar {
                 KeyboardDismissToolbar {
@@ -176,10 +186,23 @@ struct ProjectDocumentEditSheet: View {
             }
         }
     }
+}
 
+extension ProjectDocumentEditSheet {
     private func recordLabel(_ record: ProjectFinancialRecord) -> String {
-        let money = ReportBuilder.money(record.amount)
+        let money = AppPrivacyMask.displayMoney(record.amount)
         return "\(Formatters.displayDateText(record.date)) · \(record.direction.displayName) \(money)"
+    }
+
+    private var requiresReturnReason: Bool {
+        document.submissionStatus != .returned && submissionStatus == .returned
+    }
+
+    private var canSave: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && InputValidator.validate(amount, kind: .amount, requirement: .optionalNonNegative).isValid
+            && !previousVersionCannotBeReplaced
+            && (!requiresReturnReason || !returnReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private var updatedDocument: ProjectDocument {
@@ -202,7 +225,8 @@ struct ProjectDocumentEditSheet: View {
             value.statusHistory.append(ProjectDocumentStatusHistoryEntry(
                 fromStatus: document.submissionStatus,
                 toStatus: submissionStatus,
-                operatorName: defaultStatusOperatorName
+                operatorName: defaultStatusOperatorName,
+                reason: requiresReturnReason ? returnReason.trimmingCharacters(in: .whitespacesAndNewlines) : ""
             ))
         }
         return value
@@ -214,8 +238,19 @@ struct ProjectDocumentEditSheet: View {
     }
 
     private var versionCandidates: [ProjectDocument] {
-        projectDocuments
-            .filter { $0.projectId == document.projectId && $0.id != document.id }
+        let parents = Dictionary(projectDocuments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return projectDocuments
+            .filter { candidate in
+                guard candidate.projectId == document.projectId,
+                      candidate.replacedByDocumentId == nil || candidate.replacedByDocumentId == document.id else { return false }
+                var visited: Set<UUID> = [document.id]
+                var cursor: UUID? = candidate.id
+                while let id = cursor {
+                    guard visited.insert(id).inserted, let parent = parents[id], parent.projectId == document.projectId else { return false }
+                    cursor = parent.replacesDocumentId
+                }
+                return true
+            }
             .sorted { lhs, rhs in
                 if lhs.createdAt != rhs.createdAt {
                     return lhs.createdAt > rhs.createdAt

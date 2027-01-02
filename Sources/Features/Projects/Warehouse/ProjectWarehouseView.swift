@@ -16,22 +16,39 @@ struct ProjectWarehouseOverviewView: View {
     }
 
     var body: some View {
-        let stockByProject = Dictionary(uniqueKeysWithValues: store.projects.map { project in
+        let stockByProject = Dictionary(store.projects.map { project in
             (project.id, WarehouseStockCalculator.stockLines(for: project.id, movements: store.projectStore.projectWarehouseMovements(for: project.id)))
-        })
+        }, uniquingKeysWith: { first, _ in first })
+        let activeProjectCount = stockByProject.values.filter { !$0.isEmpty }.count
+        let totalStockTypes = stockByProject.values.reduce(0) { $0 + $1.count }
+        let totalNegativeCount = stockByProject.values.reduce(0) { $0 + $1.filter { $0.quantity.isNegative }.count }
         List {
             Section(AppLocalization.string("汇总")) {
-                LabeledContent(AppLocalization.string("有库存项目"), value: "\(stockByProject.values.filter { !$0.isEmpty }.count)")
-                LabeledContent(AppLocalization.string("库存材料种类"), value: "\(stockByProject.values.reduce(0) { $0 + $1.count })")
-                LabeledContent(AppLocalization.string("负库存项"), value: "\(stockByProject.values.reduce(0) { $0 + $1.filter { $0.quantity.isNegative }.count })")
+                warehouseSummaryStrip(
+                    activeProjects: activeProjectCount,
+                    stockTypes: totalStockTypes,
+                    negativeItems: totalNegativeCount
+                )
             }
 
             Section(AppLocalization.string("项目仓库")) {
                 if filteredProjects.isEmpty {
-                    ContentUnavailableView(AppLocalization.string("暂无项目"), systemImage: "shippingbox")
+                    ContentUnavailableView {
+                        Label(AppLocalization.string("暂无项目"), systemImage: "shippingbox")
+                    } actions: {
+                        if !searchText.isEmpty {
+                            Button(AppLocalization.string("清空搜索")) { searchText = "" }
+                                .buttonStyle(.bordered)
+                        }
+                    }
                 } else {
                     ForEach(filteredProjects) { project in
-                        projectRow(project, stockCount: stockByProject[project.id]?.count ?? 0)
+                        let lines = stockByProject[project.id] ?? []
+                        projectRow(
+                            project,
+                            stockCount: lines.count,
+                            negativeCount: lines.filter { $0.quantity.isNegative }.count
+                        )
                     }
                 }
             }
@@ -50,7 +67,7 @@ struct ProjectWarehouseOverviewView: View {
             .accessibilityHint(AppLocalization.string("打开出入库表单"))
         }
         .sheet(isPresented: $showAdd) {
-            ProjectWarehouseMovementSheet(projects: store.projects) { movement, attachments in
+            ProjectWarehouseMovementSheet(projects: store.projects, suggestedProjectID: store.currentEntryProjectID) { movement, attachments in
                 saveMovement(movement, attachments: attachments)
             }
         }
@@ -61,13 +78,66 @@ struct ProjectWarehouseOverviewView: View {
         }
     }
 
-    private func projectRow(_ project: Project, stockCount: Int) -> some View {
+    private func projectRow(_ project: Project, stockCount: Int, negativeCount: Int) -> some View {
         let movementCount = store.projectStore.projectWarehouseMovements(for: project.id).count
         return NavigationLink {
             ProjectWarehouseView(project: project)
         } label: {
-            ProjectWarehouseProjectRow(project: project, stockCount: stockCount, movementCount: movementCount)
+            ProjectWarehouseProjectRow(
+                project: project,
+                stockCount: stockCount,
+                movementCount: movementCount,
+                negativeCount: negativeCount
+            )
         }
+    }
+
+    private func warehouseSummaryStrip(activeProjects: Int, stockTypes: Int, negativeItems: Int) -> some View {
+        let negativeTint: Color = negativeItems > 0 ? .appRisk : .secondary
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                warehouseMetricTile(title: AppLocalization.string("有库存项目"), value: "\(activeProjects)", tint: .appPrimaryAction)
+                warehouseMetricTile(title: AppLocalization.string("库存材料种类"), value: "\(stockTypes)", tint: .appDoc)
+                warehouseMetricTile(title: AppLocalization.string("负库存项"), value: "\(negativeItems)", tint: negativeTint, emphasized: negativeItems > 0)
+            }
+
+            VStack(spacing: 6) {
+                warehouseMetricTile(title: AppLocalization.string("有库存项目"), value: "\(activeProjects)", tint: .appPrimaryAction)
+                warehouseMetricTile(title: AppLocalization.string("库存材料种类"), value: "\(stockTypes)", tint: .appDoc)
+                warehouseMetricTile(title: AppLocalization.string("负库存项"), value: "\(negativeItems)", tint: negativeTint, emphasized: negativeItems > 0)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func warehouseMetricTile(
+        title: String,
+        value: String,
+        tint: Color,
+        emphasized: Bool = false
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(emphasized ? tint : .secondary)
+                .lineLimit(1)
+            Text(value)
+                .font(.title3.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(emphasized ? tint.opacity(0.12) : Color(uiColor: .secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(emphasized ? tint.opacity(0.35) : Color.appEngineeringStroke.opacity(0.6), lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
     }
 
     private func saveMovement(_ movement: ProjectWarehouseMovement, attachments: [ProjectWarehouseAttachmentDraft]) {
@@ -76,6 +146,7 @@ struct ProjectWarehouseOverviewView: View {
         value.linkedDocumentIds = result.documents.map(\.id)
         store.appendProjectDocuments(result.documents)
         store.insertProjectWarehouseMovementAtTop(value)
+        store.addWarehouseMaterialIfMissing(value)
         store.scheduleSave()
         showAttachmentFailures(result.failures)
     }
@@ -107,7 +178,10 @@ struct ProjectWarehouseView: View {
     }
 
     private var stockLines: [WarehouseStockLine] {
-        WarehouseStockCalculator.stockLines(for: project.id, movements: store.projectWarehouseMovements)
+        WarehouseStockCalculator.stockLines(
+            for: project.id,
+            movements: store.projectStore.projectWarehouseMovements(for: project.id)
+        )
     }
 
     private var usesWarehouseSplitLayout: Bool {
@@ -139,6 +213,16 @@ struct ProjectWarehouseView: View {
         }
         .navigationTitle(AppLocalization.string("仓库"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Button {
+                showAdd = true
+            } label: {
+                Image(systemName: "plus").visibleIconStyle()
+            }
+            .buttonStyle(.appIcon())
+            .accessibilityLabel(AppLocalization.string("新增出入库记录"))
+            .accessibilityHint(AppLocalization.string("打开出入库表单"))
+        }
         .sheet(isPresented: $showAdd) {
             ProjectWarehouseMovementSheet(projects: [project], fixedProjectId: project.id) { movement, attachments in
                 saveMovement(movement, attachments: attachments)
@@ -179,27 +263,32 @@ struct ProjectWarehouseView: View {
                 showAdd = true
             } label: {
                 Label(AppLocalization.string("材料出入库"), systemImage: "shippingbox.and.arrow.backward.fill")
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .buttonStyle(.appProminent())
         }
     }
 
     private var stockSummarySection: some View {
-        let page = RecordPage(stockLines, index: stockPageIndex)
+        let lines = stockLines
+        let page = RecordPage(lines, index: stockPageIndex)
         return Section(AppLocalization.string("库存汇总")) {
-            if stockLines.isEmpty {
-                ContentUnavailableView(
-                    AppLocalization.string("暂无库存"),
-                    systemImage: "shippingbox",
-                    description: Text(AppLocalization.string("记录材料入库、出库或退料后，这里会自动汇总库存。"))
-                )
-                Button {
-                    showAdd = true
-                } label: {
-                    Label(AppLocalization.string("材料出入库"), systemImage: "shippingbox.and.arrow.backward.fill")
+            if lines.isEmpty {
+                ContentUnavailableView {
+                    Label(AppLocalization.string("暂无库存"), systemImage: "shippingbox")
+                } description: {
+                    Text(AppLocalization.string("记录材料入库、出库或退料后，这里会自动汇总库存。"))
+                } actions: {
+                    Button {
+                        showAdd = true
+                    } label: {
+                        Label(AppLocalization.string("材料出入库"), systemImage: "shippingbox.and.arrow.backward.fill")
+                    }
+                    .buttonStyle(.appProminent())
                 }
-                .buttonStyle(.appProminent())
             } else {
                 ForEach(page.items) { line in
+                    let quantityText = WarehouseStockCalculator.quantityText(line.quantity)
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(line.materialName)
@@ -209,12 +298,23 @@ struct ProjectWarehouseView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(WarehouseStockCalculator.quantityText(line.quantity))
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(line.quantity.isNegative ? .appRisk : Color.appPrimaryAction)
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text(quantityText)
+                                .font(.callout.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(line.quantity.isNegative ? .appRisk : Color.appPrimaryAction)
+                            if line.quantity.isNegative {
+                                Text(AppLocalization.string("负库存"))
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.appRisk)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.appRisk.opacity(0.12), in: Capsule())
+                            }
+                        }
                     }
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(String(format: AppLocalization.string("%@，库存 %@"), line.materialName, WarehouseStockCalculator.quantityText(line.quantity)))
+                    .accessibilityLabel(String(format: AppLocalization.string("%@，库存 %@"), line.materialName, quantityText))
                 }
                 RecordPageControls(index: page.index, count: page.count, selection: $stockPageIndex)
             }
@@ -222,9 +322,10 @@ struct ProjectWarehouseView: View {
     }
 
     private var movementFlowSection: some View {
-        let page = RecordPage(movements, index: movementPageIndex)
+        let currentMovements = movements
+        let page = RecordPage(currentMovements, index: movementPageIndex)
         return Section(AppLocalization.string("出入库流水")) {
-            if movements.isEmpty {
+            if currentMovements.isEmpty {
                 ContentUnavailableView(
                     AppLocalization.string("暂无出入库记录"),
                     systemImage: "arrow.left.arrow.right.square",
@@ -292,30 +393,9 @@ struct ProjectWarehouseView: View {
         value.linkedDocumentIds = result.documents.map(\.id)
         store.appendProjectDocuments(result.documents)
         store.insertProjectWarehouseMovementAtTop(value)
-        autoAddToMaterialLibrary(movement: value)
+        store.addWarehouseMaterialIfMissing(value)
         store.scheduleSave()
         showAttachmentFailures(result.failures)
-    }
-
-    private func autoAddToMaterialLibrary(movement: ProjectWarehouseMovement) {
-        let name = movement.materialName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let spec = movement.specification.trimmingCharacters(in: .whitespacesAndNewlines)
-        let unit = movement.unit.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-
-        let key = [name.lowercased(), spec.lowercased(), unit.lowercased()].joined(separator: "|")
-        let exists = store.materialPriceEntries.contains { entry in
-            let ek = [entry.name.lowercased(), entry.specification.lowercased(), entry.unit.lowercased()].joined(separator: "|")
-            return ek == key
-        }
-        guard !exists else { return }
-
-        let entry = MaterialPriceEntry(
-            name: name,
-            specification: spec,
-            unit: unit
-        )
-        store.appendMaterialPriceEntry(entry)
     }
 
     private func showAttachmentFailures(_ failures: [String]) {

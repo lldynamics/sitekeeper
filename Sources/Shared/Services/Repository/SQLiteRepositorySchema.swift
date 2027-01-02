@@ -63,6 +63,50 @@ enum SQLiteRepositorySchema {
         migrator.registerMigration("candidate-v7-domain-dates") { db in try upgradeDateSortKeys(in: db) }
         migrator.registerMigration("candidate-v8-labor") { db in try SQLiteLaborQueries.upgrade(db) }
         migrator.registerMigration("candidate-v9-contacts") { db in try SQLiteContactQueries.upgrade(db) }
+        migrator.registerMigration("candidate-v10-references") { db in
+            try db.execute(sql: """
+                CREATE INDEX attachment_references_file ON attachment_references(family, file_name);
+                CREATE INDEX record_keys_project ON record_keys(project_id, collection, id);
+                CREATE TABLE record_origins (
+                    owner_collection TEXT NOT NULL, owner_id TEXT NOT NULL, field TEXT NOT NULL,
+                    target_collection TEXT NOT NULL, target_id TEXT NOT NULL,
+                    PRIMARY KEY(owner_collection, owner_id, field, target_collection, target_id),
+                    FOREIGN KEY(owner_collection, owner_id) REFERENCES record_keys(collection, id) ON DELETE CASCADE
+                );
+                CREATE INDEX record_origins_target ON record_origins(target_collection, target_id);
+                """)
+            try rebuildReferences(in: db)
+        }
+        migrator.registerMigration("candidate-v11-fts5-rollups") { db in
+            try SQLiteRepositorySearchIndex.upgrade(db)
+        }
+        migrator.registerMigration("candidate-v12-fts5-rowid-map") { db in
+            try SQLiteRepositorySearchIndex.upgradeRowIDMap(db)
+        }
+        migrator.registerMigration("candidate-v13-acceptance-pdf-labor") { db in
+            try db.execute(sql: "ALTER TABLE laborRecords ADD COLUMN advance_deduction TEXT NOT NULL DEFAULT ''")
+            try rebuildReferences(in: db, collections: [.projects, .projectDrawings, .laborRecords, .projectFinancialRecords, .projectWarehouseMovements],
+                                  backfillDeductions: true)
+        }
+    }
+
+    private static func rebuildReferences(in db: Database, collections: [RepositoryCollection] = RepositoryCollection.allCases, backfillDeductions: Bool = false) throws {
+        for collection in collections {
+            var lastID = ""
+            while true {
+                let rows = try Row.fetchAll(db, sql: "SELECT id, payload, position FROM \(collection.rawValue) WHERE id > ? ORDER BY id LIMIT 200", arguments: [lastID])
+                guard !rows.isEmpty else { break }
+                for row in rows {
+                    let record = try RepositoryRecord(collection: collection, payload: row["payload"], position: row["position"])
+                    guard record.id == (row["id"] as String) else { throw RepositoryError.preservationMismatch }
+                    try SQLiteRepositoryRows.relate(record, in: db)
+                    if backfillDeductions, let labor = record.labor, !labor.advanceDeduction.isEmpty {
+                        try db.execute(sql: "UPDATE laborRecords SET advance_deduction = ? WHERE id = ?", arguments: [labor.advanceDeduction, record.id])
+                    }
+                    lastID = record.id
+                }
+            }
+        }
     }
 
     /// GRDB runs this in a transaction. Only derived indexes change; payload,
@@ -104,9 +148,14 @@ enum SQLiteRepositorySchema {
     }
 
     static func makePool(at url: URL, create: Bool, statementObserver: (@Sendable (String) -> Void)? = nil) throws -> DatabasePool {
-        if !create, !FileManager.default.fileExists(atPath: url.path) { throw RepositoryError.invalidCandidate }
+        if !create {
+            guard FileManager.default.fileExists(atPath: url.path) else { throw RepositoryError.invalidCandidate }
+            let values = try CandidateFiles.freshValues(url, keys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { throw RepositoryError.invalidCandidate }
+        }
         var configuration = Configuration()
         configuration.foreignKeysEnabled = true
+        configuration.busyMode = .timeout(5.0)
         configuration.prepareDatabase { db in
             try db.execute(sql: "PRAGMA synchronous = FULL")
             if let statementObserver {
@@ -115,7 +164,14 @@ enum SQLiteRepositorySchema {
                 }
             }
         }
-        return try DatabasePool(path: url.path, configuration: configuration)
+        let pool = try DatabasePool(path: url.path, configuration: configuration)
+        for suffix in ["", "-wal", "-shm"] {
+            let file = URL(fileURLWithPath: url.path + suffix)
+            if FileManager.default.fileExists(atPath: file.path) {
+                _ = BackupArchiveSecurity.applyDataProtection(to: file)
+            }
+        }
+        return pool
     }
 
     static func verify(_ db: Database) throws {

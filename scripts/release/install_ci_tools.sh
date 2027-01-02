@@ -15,6 +15,7 @@ install_release_tool() {
   local name="$1" repo="$2" version="$3" asset="$4" digest="$5" binary="$6" bundle="${7:-}"
   local archive="$tool_stage/$name.zip" unpacked="$tool_stage/$name"
   curl --fail --location --silent --show-error --retry 3 \
+    --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --retry-max-time 360 \
     "https://github.com/$repo/releases/download/$version/$asset" --output "$archive"
   printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check --status
   mkdir -p "$unpacked"
@@ -25,7 +26,7 @@ install_release_tool() {
   fi
   # Keep the binary inside its release folder so it still finds bundled resources.
   rm -rf "$tool_destination/$name-$version"
-  cp -R "$unpacked/$bundle" "$tool_destination/$name-$version"
+  mv "$unpacked/$bundle" "$tool_destination/$name-$version"
   printf '#!/bin/sh\nexec "$(dirname "$0")/%s/%s" "$@"\n' "$name-$version" "${binary#"$bundle"/}" \
     >"$tool_destination/$name"
   chmod 755 "$tool_destination/$name"

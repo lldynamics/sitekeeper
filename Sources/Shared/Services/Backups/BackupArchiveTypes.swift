@@ -37,6 +37,7 @@ struct BackupArchive {
 }
 
 struct BackupArchiveEstimate {
+    var encodingError: String?
     let metadataBytes: Int
     let rawFilesBytes: Int
     let missingFiles: [String]

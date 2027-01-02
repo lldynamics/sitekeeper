@@ -32,12 +32,13 @@ extension DailyLogView {
                     linkedConstructionMethodIDs: sortedLinkedMethodIDs(draft.linkedMethodIDs), projectId: draft.projectId
                 )
                 try await businessDraftStore.commitNewDailyLog(log, in: store)
+                onLogCreated?()
                 draftCompleted = true
                 clearDraft()
                 closeComposer()
             } catch {
-                let referenced = Set(store.dailyLogs.flatMap { $0.allPhotoFileNames })
-                DataStoreDeferredFileCleanup.photoFiles(attemptPhotoNames.filter { !referenced.contains($0) }, summary: "dailyDraft.failedSave")?.perform()
+                let removable = store.unreferencedPhotos(attemptPhotoNames, excludingDraft: composerDraftKey)
+                DataStoreDeferredFileCleanup.photoFiles(removable, summary: "dailyDraft.failedSave")?.perform()
                 draftError = String(format: AppLocalization.string("保存失败，草稿已保留：%@"), error.localizedDescription)
             }
         }
@@ -67,25 +68,7 @@ extension DailyLogView {
     }
 
     func startEdit(_ log: DailyLog) {
-        draftError = nil
-        editor.baseRecord = BusinessDraftStore.fingerprint(log)
-        editor.logId = log.id
-        editor.date = log.date
-        editor.weather = log.weather
-        editor.content = log.content
-        editor.workers = log.workers.wireText
-        editor.safety = log.safety
-        editor.materials = log.materials
-        editor.tomorrowPlan = log.tomorrowPlan
-        editor.qualityIssue = log.qualityIssue
-        editor.rectification = log.rectification
-        editor.confirmer = log.confirmer
-        editor.linkedMethodIDs = Set(log.linkedConstructionMethodIDs)
-        editor.projectId = log.projectId
-        editorDraftReady = false
-        do { pendingEditorDraft = try businessDraftStore.load(DailyLogEditorState.self, key: .dailyEdit(log.id)) } catch { draftError = error.localizedDescription }
-        editorDraftReady = pendingEditorDraft == nil && draftError == nil
-        showEdit = true
+        editSession = DailyLogEditSession(log: log, store: businessDraftStore)
     }
 
     func openFocusedLogIfNeeded() {
@@ -93,23 +76,23 @@ extension DailyLogView {
               let log = store.dailyLogs.first(where: { $0.id == focusedLogId }) else { return }
         didOpenFocusedLog = true
         viewMode = .list
-        filterProjectId = log.projectId
-        searchText = ""
+        queryModel.projectID = log.projectId
+        queryModel.searchText = ""
         Task { @MainActor in
             startEdit(log)
         }
     }
 
-    func saveEditedLog() {
-        guard !isSavingLog, pendingEditorDraft == nil else { return }
-        persistEditorDraft()
-        guard draftError == nil else { return }
-        guard let id = editor.logId,
-              let index = store.dailyLogs.firstIndex(where: { $0.id == id }) else { return }
-        let previous = store.dailyLogs[index]
+    func saveEditedLog(_ session: DailyLogEditSession) {
+        guard session === editSession, canSaveEditedLog(session) else { return }
+        session.persist()
+        let id = session.id
+        let editor = session.fields
+        guard session.errorMessage == nil,
+              let previous = store.dailyLogs.first(where: { $0.id == id }) else { return }
         var log = previous
         guard BusinessDraftStore.fingerprint(log) == editor.baseRecord else {
-            draftError = AppLocalization.string("原记录已变化，草稿仍保留。请关闭后重新打开并核对。")
+            session.errorMessage = AppLocalization.string("原记录已变化，草稿仍保留。请关闭后重新打开并核对。")
             return
         }
         log.date = editor.date
@@ -139,37 +122,26 @@ extension DailyLogView {
                 try await businessDraftStore.complete(key: .dailyEdit(id)) {
                     try await store.flushSaveOrThrow()
                     committed = true
-                    editor.baseRecord = BusinessDraftStore.fingerprint(log)
+                    session.fields.baseRecord = BusinessDraftStore.fingerprint(log)
                 }
-                editorDraftReady = false
-                showEdit = false
+                if session === editSession { editSession = nil }
             } catch {
                 if !committed, let live = store.dailyLogs.first(where: { $0.id == id }),
                    BusinessDraftStore.fingerprint(live) == BusinessDraftStore.fingerprint(log) {
                     store.updateDailyLog(previous)
                 }
-                draftError = String(format: AppLocalization.string("保存失败，草稿已保留：%@"), error.localizedDescription)
+                session.errorMessage = String(format: AppLocalization.string("保存失败，草稿已保留：%@"), error.localizedDescription)
             }
         }
     }
 
     func copyLogToToday(_ log: DailyLog) {
-        composer.date = .today()
-        // The copied content belongs to another day; weather needs a fresh observation.
-        composer.weather = ""
-        composer.content = log.content
-        composer.workers = log.workers.wireText
-        composer.safety = log.safety
-        composer.materials = log.materials
-        composer.tomorrowPlan = log.tomorrowPlan
-        composer.qualityIssue = log.qualityIssue
-        composer.rectification = log.rectification
-        composer.confirmer = log.confirmer
-        composer.linkedMethodIDs = Set(log.linkedConstructionMethodIDs)
-        composer.projectId = log.projectId
-        composer.selectedPhotos = []
-        composer.photoDrafts = []
-        composer.appliedSeedSourceIDs = []
+        prepareComposer(for: log.projectId)
+        if canPrefillComposer, composer.projectId == log.projectId {
+            composer.date = .today()
+            composer.weather = ""
+            composer.reuse(log, includeOtherFields: true)
+        }
         showAdd = true
     }
 
@@ -179,11 +151,6 @@ extension DailyLogView {
 }
 
 extension DailyLogView {
-    func deleteLogs(_ idx: IndexSet) {
-        let ids = idx.map { filtered[$0].id }
-        deleteLogIds(ids)
-    }
-
     func deleteLogIds(_ ids: [UUID]) {
         let idSet = Set(ids)
         guard !idSet.isEmpty else { return }
@@ -198,10 +165,6 @@ extension DailyLogView {
                 summary: String(format: AppLocalization.string("删除施工日志 %lld 条"), Int64(targets.count)),
                 detail: String(format: AppLocalization.string("关联照片文件 %lld 个"), Int64(photoFileNames.count)),
                 source: "DailyLogView"
-            ),
-            deferredFileCleanup: DataStoreDeferredFileCleanup.photoFiles(
-                photoFileNames,
-                summary: "dailyLog.photoFiles"
             )
         )
         guard !deletion.isEmpty else { return }
@@ -210,7 +173,9 @@ extension DailyLogView {
             notice: $operationNotice,
             message: String(format: AppLocalization.string("已删除 %lld 条施工日志"), Int64(deletion.deletedCount)),
             commit: {
-                deletion.performDeferredFileCleanup()
+                let removable = store.unreferencedPhotos(photoFileNames)
+                DataStoreDeferredFileCleanup.photoFiles(removable, summary: "dailyLog.photoFiles")?.perform()
+                BusinessDraftStore.scoped(to: store.storeURL).discardEditDrafts(dailyLogIDs: Array(idSet))
                 store.scheduleSave()
             },
             undo: {

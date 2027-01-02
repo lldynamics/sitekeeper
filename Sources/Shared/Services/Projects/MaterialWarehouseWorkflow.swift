@@ -128,8 +128,11 @@ enum MaterialWarehouseWorkflow {
         guard movement.linkedDocumentIds.allSatisfy({ id in
             store.projectDocuments.contains { $0.id == id && $0.projectId == movement.projectId }
         }) else { throw BusinessWorkflowError.missingSource }
-        guard let quantity = movement.quantity.optionalDecimal, let price = unitPrice.optionalDecimal,
-              let amount = RepositoryMaterialArithmetic.product(quantity, price), amount > .zero else { throw BusinessWorkflowError.invalidInput }
+        guard let quantity = movement.quantity.optionalDecimal, quantity > .zero,
+              let price = unitPrice.optionalDecimal, price > .zero, NumericInputSupport.roundedCurrency(price) == price,
+              let product = RepositoryMaterialArithmetic.product(quantity, price) else { throw BusinessWorkflowError.invalidInput }
+        let amount = NumericInputSupport.roundedCurrency(product)
+        guard amount > .zero else { throw BusinessWorkflowError.invalidInput }
         // Stable identity makes delete/regenerate/undo safe: one origin cannot create duplicate ledger rows.
         guard !store.projectFinancialRecords.contains(where: { $0.id == movementID }) else { throw BusinessWorkflowError.duplicateSource }
         let record = ProjectFinancialRecord(id: movementID, projectId: movement.projectId, date: movement.date, direction: .expense,

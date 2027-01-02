@@ -1,62 +1,48 @@
 import SwiftUI
 
 extension MaterialSheetView {
-    func exportAsPDF() {
-        isExporting = true
-        defer { isExporting = false }
-        let data = MaterialSheetExportRenderer.generatePDF(
-            sheetItems: sheetItems,
-            options: exportOptions,
-            exportProjectName: exportProjectName,
-            exportPreparer: exportPreparer
-        )
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("material_sheet_\(MaterialSheetExportRenderer.timestampToken()).pdf")
-        do {
-            try data.write(to: url)
-            exportFileURL = url
-            showExportChoice = true
-        } catch {
-            cleanupExportFileIfNeeded()
-        }
-    }
+    func exportAsPDF() { prepareExport(.pdf) }
+    func exportAsCSV() { prepareExport(.csv) }
+    func exportAsImage() { prepareExport(.images) }
 
-    func exportAsCSV() {
-        isExporting = true
-        defer { isExporting = false }
-        let data = Data(
-            MaterialSheetExportRenderer.generateCSV(
-                sheetItems: sheetItems,
-                options: exportOptions
-            ).utf8
-        )
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("material_sheet_\(MaterialSheetExportRenderer.timestampToken()).csv")
-        do {
-            try data.write(to: url)
-            exportFileURL = url
-            showExportChoice = true
-        } catch {
-            cleanupExportFileIfNeeded()
-        }
-    }
+    private enum Output: Sendable { case pdf, csv, images }
 
-    func exportAsImage() {
-        isExporting = true
-        defer { isExporting = false }
-        guard let data = MaterialSheetExportRenderer.generateImage(
-            sheetItems: sheetItems,
-            options: exportOptions,
-            exportProjectName: exportProjectName,
-            exportPreparer: exportPreparer
-        ) else {
+    private func prepareExport(_ format: Output) {
+        guard !isExporting else { return }
+        guard MaterialSheetLogicHelpers.canExport(sheetItems) else {
+            operationNotice = .info(AppLocalization.string("金额待核对"))
             return
         }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("material_sheet_\(MaterialSheetExportRenderer.timestampToken()).png")
-        do {
-            try data.write(to: url)
-            exportFileURL = url
-            showExportChoice = true
-        } catch {
-            cleanupExportFileIfNeeded()
+        cleanupExportFileIfNeeded()
+        isExporting = true
+        let items = sheetItems, options = exportOptions, project = exportProjectName, preparer = exportPreparer
+        exportTask = Task { @MainActor in
+            defer {
+                isExporting = false
+                exportTask = nil
+            }
+            let worker = Task.detached(priority: .userInitiated) { () throws -> URL in
+                if format == .images {
+                    return try MaterialSheetExportRenderer.writeImages(items, options: options, project: project, preparer: preparer)
+                }
+                let data = format == .pdf
+                    ? MaterialSheetExportRenderer.generatePDF(sheetItems: items, options: options,
+                                                              exportProjectName: project, exportPreparer: preparer)
+                    : Data(MaterialSheetExportRenderer.generateCSV(sheetItems: items, options: options).utf8)
+                try Task.checkCancellation()
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("material_sheet_\(MaterialSheetExportRenderer.timestampToken())_\(UUID().uuidString.prefix(6))")
+                    .appendingPathExtension(format == .pdf ? "pdf" : "csv")
+                try data.write(to: url, options: .atomic)
+                _ = BackupArchiveSecurity.applyDataProtection(to: url)
+                return url
+            }
+            do {
+                exportFileURL = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                if Task.isCancelled { cleanupExportFileIfNeeded() } else { showExportChoice = true }
+            } catch {
+                if !Task.isCancelled { operationNotice = .info(AppLocalization.string("报表文件写入失败，请重试。")) }
+            }
         }
     }
 

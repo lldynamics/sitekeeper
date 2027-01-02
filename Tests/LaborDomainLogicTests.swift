@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 @testable import sitekeeper
 
@@ -264,5 +265,40 @@ struct LaborDomainLogicTests {
         #expect(html.contains("&lt;script&gt;工种&lt;/script&gt;"))
         #expect(html.contains("一班 &amp; 二班"))
         #expect(!html.contains("<script>工种</script>"))
+    }
+}
+
+extension LaborDomainLogicTests {
+    @Test func settlementSignatureIsSpecificToScopeAndRecordValues() throws {
+        let project = Project(name: "A", location: "")
+        let day = try #require(CalendarDay("2026-09-16"))
+        var labor = LaborRecord(date: .day(day), workers: 2, hours: 3, workloadUnit: .workday,
+                                unitRate: 10, teamName: "A", note: "", projectId: project.id)
+        func scope(team: String = "A", signer: String = "Worker") -> LaborSettlementScope {
+            LaborSettlementScope(projectID: project.id, team: team, trade: "", start: day, end: day,
+                                 signerName: signer, records: [labor], projects: [project])
+        }
+        let strokes = HandwrittenSignatureData(strokes: [[.zero, CGPoint(x: 1, y: 1)]])
+        let signature = try #require(LaborSettlementSignature(scope: scope(), strokes: strokes, signedAt: "10:20"))
+        #expect(signature.scope == scope())
+        #expect(signature.scope != scope(team: ""))
+        #expect(signature.scope != scope(signer: "Other"))
+        #expect(LaborSettlementSignature(scope: scope(team: "B"), strokes: strokes) == nil)
+        #expect(LaborSettlementScope.total(scope().records) == 60)
+        labor.isSettled = true
+        #expect(signature.scope != scope())
+        labor.isSettled = false
+        labor.unitRate = 80
+        #expect(signature.scope != scope())
+        labor.unitRate = -1
+        #expect(LaborSettlementSignature(scope: scope(), strokes: strokes) == nil)
+        labor.unitRate = .empty
+        #expect(LaborSettlementSignature(scope: scope(), strokes: strokes) == nil)
+        let unsigned = LaborRecordExportBuilder.makeSettlementPDF(
+            records: [labor], projects: [project], dateRangeText: day.storageText, signedAt: "SYNTHETIC-TIMESTAMP"
+        )
+        let text = try #require(PDFDocument(data: unsigned)?.string)
+        #expect(!text.contains("SYNTHETIC-TIMESTAMP"))
+        #expect(text.contains(AppLocalization.string("待签字")))
     }
 }

@@ -56,47 +56,46 @@ enum DrawingAvailabilityFilter: String, CaseIterable, Identifiable {
 }
 
 struct DrawingListViewModel {
-    var projects: [Project]
-    var drawings: [ProjectDrawing]
-    var selectedProjectID: UUID?
-    var searchText: String
-    var recentDrawingIDs: [UUID]
-    var availabilityFilter: DrawingAvailabilityFilter = .all
+    var projects: [Project] { didSet { rebuildDerived() } }
+    var drawings: [ProjectDrawing] { didSet { rebuildDerived() } }
+    var selectedProjectID: UUID? { didSet { rebuildDerived() } }
+    var searchText: String { didSet { rebuildDerived() } }
+    var recentDrawingIDs: [UUID] { didSet { rebuildDerived() } }
+    var availabilityFilter: DrawingAvailabilityFilter = .all { didSet { rebuildFilterDerived() } }
+
+    private var projectNamesByID: [UUID: String] = [:]
+    private(set) var sortedDrawings: [ProjectDrawing] = []
+    private var projectScopedDrawings: [ProjectDrawing] = []
+    private var searchScopedDrawings: [ProjectDrawing] = []
+    private(set) var filteredDrawings: [ProjectDrawing] = []
+    private(set) var currentFilteredDrawings: [ProjectDrawing] = []
+    private(set) var historicalFilteredDrawings: [ProjectDrawing] = []
+    private(set) var recentDrawings: [ProjectDrawing] = []
+    private var filterCounts: [DrawingAvailabilityFilter: Int] = [:]
+
+    init(
+        projects: [Project],
+        drawings: [ProjectDrawing],
+        selectedProjectID: UUID?,
+        searchText: String,
+        recentDrawingIDs: [UUID],
+        availabilityFilter: DrawingAvailabilityFilter = .all
+    ) {
+        self.projects = projects
+        self.drawings = drawings
+        self.selectedProjectID = selectedProjectID
+        self.searchText = searchText
+        self.recentDrawingIDs = recentDrawingIDs
+        self.availabilityFilter = availabilityFilter
+        rebuildDerived()
+    }
 
     var normalizedSearchText: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    var sortedDrawings: [ProjectDrawing] {
-        drawings
-            .filter(Self.isSupportedDrawing(_:))
-            .sorted { lhs, rhs in
-                let left = Formatters.parseDateOrDateTime(lhs.importedAt) ?? .distantPast
-                let right = Formatters.parseDateOrDateTime(rhs.importedAt) ?? .distantPast
-                if left != right {
-                    return left > right
-                }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
-    }
-
-    private var projectScopedDrawings: [ProjectDrawing] {
-        selectedProjectID.map { projectId in
-            sortedDrawings.filter { $0.projectId == projectId }
-        } ?? sortedDrawings
-    }
-
-    private var searchScopedDrawings: [ProjectDrawing] {
-        guard !normalizedSearchText.isEmpty else { return projectScopedDrawings }
-        return projectScopedDrawings.filter(matchesSearch(_:))
-    }
-
-    var filteredDrawings: [ProjectDrawing] {
-        searchScopedDrawings.filter(availabilityFilter.matches(_:))
-    }
-
     func count(for filter: DrawingAvailabilityFilter) -> Int {
-        searchScopedDrawings.filter(filter.matches(_:)).count
+        filterCounts[filter] ?? 0
     }
 
     var scannableDrawings: [ProjectDrawing] {
@@ -112,8 +111,89 @@ struct DrawingListViewModel {
         )
     }
 
-    private func matchesSearch(_ drawing: ProjectDrawing) -> Bool {
-        let query = normalizedSearchText.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    private mutating func rebuildDerived() {
+        var names: [UUID: String] = [:]
+        names.reserveCapacity(projects.count)
+        for project in projects where names[project.id] == nil {
+            names[project.id] = project.name
+        }
+        projectNamesByID = names
+
+        let supported = drawings.filter(Self.isSupportedDrawing(_:))
+        if supported.count > 1 {
+            let keyed = supported.map { drawing in
+                (drawing: drawing, date: Formatters.parseDateOrDateTime(drawing.importedAt) ?? .distantPast)
+            }
+            sortedDrawings = keyed.sorted { lhs, rhs in
+                if lhs.date != rhs.date { return lhs.date > rhs.date }
+                return lhs.drawing.name.localizedStandardCompare(rhs.drawing.name) == .orderedAscending
+            }.map(\.drawing)
+        } else {
+            sortedDrawings = supported
+        }
+
+        if let selectedProjectID {
+            projectScopedDrawings = sortedDrawings.filter { $0.projectId == selectedProjectID }
+        } else {
+            projectScopedDrawings = sortedDrawings
+        }
+
+        let trimmed = normalizedSearchText
+        if trimmed.isEmpty {
+            searchScopedDrawings = projectScopedDrawings
+        } else {
+            let foldedQuery = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            searchScopedDrawings = projectScopedDrawings.filter { matchesSearch($0, foldedQuery: foldedQuery) }
+        }
+
+        filterCounts = Self.computeFilterCounts(for: searchScopedDrawings)
+        rebuildFilterDerived()
+    }
+
+    private static func computeFilterCounts(for drawings: [ProjectDrawing]) -> [DrawingAvailabilityFilter: Int] {
+        var counts: [DrawingAvailabilityFilter: Int] = [:]
+        for filter in DrawingAvailabilityFilter.allCases { counts[filter] = 0 }
+        counts[.all] = drawings.count
+        for drawing in drawings {
+            if drawing.isCurrentVersion { counts[.current, default: 0] += 1 }
+            if drawing.fileAvailabilityStatus == .missing { counts[.missing, default: 0] += 1 }
+            if !drawing.externalOpenFailureReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                counts[.externalOpenFailed, default: 0] += 1
+            }
+            if drawing.fileAvailabilityStatus == .unknown { counts[.unchecked, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    private mutating func rebuildFilterDerived() {
+        if availabilityFilter == .all {
+            filteredDrawings = searchScopedDrawings
+        } else {
+            filteredDrawings = searchScopedDrawings.filter(availabilityFilter.matches(_:))
+        }
+
+        var current: [ProjectDrawing] = []
+        var historical: [ProjectDrawing] = []
+        current.reserveCapacity(filteredDrawings.count)
+        for drawing in filteredDrawings {
+            if drawing.isCurrentVersion {
+                current.append(drawing)
+            } else {
+                historical.append(drawing)
+            }
+        }
+        currentFilteredDrawings = current
+        historicalFilteredDrawings = historical
+
+        if recentDrawingIDs.isEmpty || filteredDrawings.isEmpty {
+            recentDrawings = []
+        } else {
+            let byID = Dictionary(filteredDrawings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            recentDrawings = recentDrawingIDs.compactMap { byID[$0] }
+        }
+    }
+
+    private func matchesSearch(_ drawing: ProjectDrawing, foldedQuery: String) -> Bool {
         let fields = [
             drawing.name,
             drawing.drawingNumber,
@@ -134,37 +214,12 @@ struct DrawingListViewModel {
             ProjectDetailDrawingHelper.zipFolderPath(for: drawing) ?? ""
         ]
         return fields.contains { value in
-            value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current).contains(query)
+            !value.isEmpty && value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current).contains(foldedQuery)
         }
-    }
-
-    private func isRecentDrawingVisible(_ drawing: ProjectDrawing) -> Bool {
-        if let selectedProjectID, drawing.projectId != selectedProjectID {
-            return false
-        }
-        if !availabilityFilter.matches(drawing) {
-            return false
-        }
-        guard !normalizedSearchText.isEmpty else { return true }
-        return matchesSearch(drawing)
-    }
-
-    var currentFilteredDrawings: [ProjectDrawing] {
-        filteredDrawings.filter(\.isCurrentVersion)
-    }
-
-    var historicalFilteredDrawings: [ProjectDrawing] {
-        filteredDrawings.filter { !$0.isCurrentVersion }
-    }
-
-    var recentDrawings: [ProjectDrawing] {
-        recentDrawingIDs.compactMap { id in
-            sortedDrawings.first(where: { $0.id == id })
-        }.filter(isRecentDrawingVisible(_:))
     }
 
     func projectName(for projectID: UUID) -> String {
-        projects.first(where: { $0.id == projectID })?.name ?? AppLocalization.string("未知项目")
+        projectNamesByID[projectID] ?? AppLocalization.string("未知项目")
     }
 
     static func recentDrawingIDs(from rawValue: String) -> [UUID] {

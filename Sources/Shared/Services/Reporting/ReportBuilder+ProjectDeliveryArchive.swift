@@ -20,15 +20,47 @@ extension ReportBuilder {
     ) throws -> URL {
         let sourceReferences = projectPackageSourceReferences(
             documents: documents, drawings: drawings, logs: logs,
-            quickNotes: quickNotes, todos: todos
+            quickNotes: quickNotes, todos: todos, acceptanceRecords: project.acceptanceRecords
         )
         // Missing files remain reportable; unsafe metadata or a link/directory
         // target stops the export before reports or temporary files are generated.
         for reference in sourceReferences { _ = try reference.validatedFileURL() }
+        let context = packageContext(
+            project: project, sourceCount: sourceReferences.count, hasQuickNotes: !quickNotes.isEmpty,
+            hasContacts: !contacts.isEmpty, progress: progress, shouldCancel: shouldCancel
+        )
+        try context.failIfCancelled()
+        let packagePDF = ReportBuilder.makeProjectPackagePDF(
+            project: project,
+            materials: materials,
+            quotes: quotes,
+            labor: labor,
+            logs: logs,
+            tasks: tasks,
+            todos: todos,
+            drawings: drawings,
+            contacts: contacts,
+            financialRecords: financialRecords,
+            documents: documents,
+            quickNotes: quickNotes,
+            paidAmountOverride: paidAmountOverride
+        )
+
+        return try writeProjectPackage(
+            context: context, packagePDF: packagePDF, sourceReferences: sourceReferences,
+            logs: logs, drawings: drawings, contacts: contacts, financialRecords: financialRecords,
+            documents: documents, todos: todos, quickNotes: quickNotes
+        )
+    }
+
+    private static func packageContext(
+        project: Project, sourceCount: Int, hasQuickNotes: Bool, hasContacts: Bool,
+        progress: ((ProjectPackageExportProgress) -> Void)?, shouldCancel: (() -> Bool)?
+    ) -> ProjectPackageStageContext {
         let totalSteps = estimatedProjectPackageStepCount(
-            sourceReferenceCount: sourceReferences.count,
-            hasQuickNotes: !quickNotes.isEmpty,
-            hasContacts: !contacts.isEmpty
+            sourceReferenceCount: sourceCount,
+            hasQuickNotes: hasQuickNotes,
+            hasContacts: hasContacts
         )
         var completedSteps = 0
         func failIfCancelled() throws {
@@ -57,40 +89,30 @@ extension ReportBuilder {
             )
         }
 
-        try failIfCancelled()
-        let packagePDF = ReportBuilder.makeProjectPackagePDF(
-            project: project,
-            materials: materials,
-            quotes: quotes,
-            labor: labor,
-            logs: logs,
-            tasks: tasks,
-            todos: todos,
-            drawings: drawings,
-            contacts: contacts,
-            financialRecords: financialRecords,
-            documents: documents,
-            quickNotes: quickNotes,
-            paidAmountOverride: paidAmountOverride
-        )
-
-        let packageURL = StreamingZipArchiveWriter.makeTemporaryFileURL(prefix: "project-package")
-        var zip = try StreamingZipArchiveWriter(fileURL: packageURL)
-        var writerFinished = false
-        defer {
-            if !writerFinished {
-                cleanupIncompleteProjectPackageZip(&zip, at: packageURL, recordIssue: recordPackageIssue)
-            }
-        }
-
         let folder = safeZipName(project.name, fallback: "untitled_project")
-        let context = ProjectPackageStageContext(
+        return ProjectPackageStageContext(
             project: project,
             folder: folder,
             failIfCancelled: failIfCancelled,
             reportProgress: reportProgress,
             recordPackageIssue: recordPackageIssue
         )
+    }
+
+    private static func writeProjectPackage(
+        context: ProjectPackageStageContext, packagePDF: Data, sourceReferences: [ProjectPackageSourceReference],
+        logs: [DailyLog], drawings: [ProjectDrawing], contacts: [ProjectContact], financialRecords: [ProjectFinancialRecord],
+        documents: [ProjectDocument], todos: [SiteTodo], quickNotes: [QuickNote]
+    ) throws -> URL {
+        let packageURL = StreamingZipArchiveWriter.makeTemporaryFileURL(prefix: "project-package")
+        var zip = try StreamingZipArchiveWriter(fileURL: packageURL)
+        var writerFinished = false
+        defer {
+            if !writerFinished {
+                cleanupIncompleteProjectPackageZip(&zip, at: packageURL, recordIssue: context.recordPackageIssue)
+            }
+        }
+
         var stagedRawBytes = 0
         try writeProjectPackageGeneratedReports(
             zip: &zip,
@@ -213,29 +235,18 @@ extension ReportBuilder {
         ].joined(separator: "\n")
     }
 
-    private static func writeProjectPackageGeneratedReports(
-        zip: inout StreamingZipArchiveWriter,
-        stagedRawBytes: inout Int,
-        context: ProjectPackageStageContext,
-        packagePDF: Data,
-        logs: [DailyLog],
-        drawings: [ProjectDrawing],
-        contacts: [ProjectContact],
-        financialRecords: [ProjectFinancialRecord],
-        documents: [ProjectDocument],
-        todos: [SiteTodo],
-        quickNotes: [QuickNote]
-    ) throws {
-        let folder = context.folder
-        let deliveryDirectory = ProjectPackageSchema.deliveryDirectory
-        let pdfName = ProjectPackageSchema.pdfFileName(folder: folder)
+    private static func packageReportTexts(
+        context: ProjectPackageStageContext, pdfName: String, logs: [DailyLog], drawings: [ProjectDrawing],
+        contacts: [ProjectContact], financialRecords: [ProjectFinancialRecord], documents: [ProjectDocument],
+        todos: [SiteTodo], quickNotes: [QuickNote]
+    ) -> (DocumentArchiveChecklistSnapshot, String, String, String) {
         let deliveryHealth = projectDeliveryHealthReport(
             financialRecords: financialRecords,
             documents: documents,
             drawings: drawings,
             todos: todos,
             logs: logs,
-            quickNotes: quickNotes
+            quickNotes: quickNotes, acceptanceRecords: context.project.acceptanceRecords
         )
         let documentChecklist = DocumentArchiveChecklistSnapshot(
             documents: documents,
@@ -268,6 +279,29 @@ extension ReportBuilder {
             documents: documents,
             todos: todos,
             quickNotes: quickNotes
+        )
+        return (documentChecklist, preDeliveryInspection, readme, checklist)
+    }
+
+    private static func writeProjectPackageGeneratedReports(
+        zip: inout StreamingZipArchiveWriter,
+        stagedRawBytes: inout Int,
+        context: ProjectPackageStageContext,
+        packagePDF: Data,
+        logs: [DailyLog],
+        drawings: [ProjectDrawing],
+        contacts: [ProjectContact],
+        financialRecords: [ProjectFinancialRecord],
+        documents: [ProjectDocument],
+        todos: [SiteTodo],
+        quickNotes: [QuickNote]
+    ) throws {
+        let folder = context.folder
+        let deliveryDirectory = ProjectPackageSchema.deliveryDirectory
+        let pdfName = ProjectPackageSchema.pdfFileName(folder: folder)
+        let (documentChecklist, preDeliveryInspection, readme, checklist) = packageReportTexts(
+            context: context, pdfName: pdfName, logs: logs, drawings: drawings, contacts: contacts,
+            financialRecords: financialRecords, documents: documents, todos: todos, quickNotes: quickNotes
         )
         let entries: [(path: String, data: Data, label: String)] = [
             ("\(folder)/\(deliveryDirectory)/\(pdfName)", packagePDF, loc("写入交付包 PDF")),

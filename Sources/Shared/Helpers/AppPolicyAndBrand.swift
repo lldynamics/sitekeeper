@@ -4,6 +4,23 @@ enum AppContact {
     static let supportEmail = "support@chengjinfang.com"
 }
 
+enum AppStoreLinks {
+    static let appStoreID = "6766023111"
+    static let appStoreURL = staticURL("https://apps.apple.com/app/id6766023111")
+    static let writeReviewURL = staticURL("https://apps.apple.com/app/id6766023111?action=write-review")
+    static let supportURL = staticURL("https://apps.chengjinfang.com/sitekeeper/")
+
+    static func shareMessage(language: AppLanguage? = nil) -> String {
+        let brandName = AppLocalization.string("app_brand_display_name", language: language)
+        let format = AppLocalization.string("profile.about.shareApp.message", language: language)
+        return String(format: format, brandName, appStoreURL.absoluteString)
+    }
+
+    private static func staticURL(_ rawValue: String) -> URL {
+        URL(string: rawValue) ?? URL(fileURLWithPath: "/")
+    }
+}
+
 enum AppBrand {
     static var displayName: String {
         let info = Bundle.main.infoDictionary
@@ -32,7 +49,7 @@ enum AppBrand {
 }
 
 enum AppPolicy {
-    static let privacyPolicyFallbackLastUpdated = "2026-05-24"
+    static let privacyPolicyFallbackLastUpdated = "2026-12-22"
 
     static func privacyPolicyDocument(
         bundle: Bundle = .main,

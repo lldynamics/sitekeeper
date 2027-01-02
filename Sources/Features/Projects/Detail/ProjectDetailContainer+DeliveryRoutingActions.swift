@@ -4,62 +4,65 @@ extension ProjectDetailContainer {
     func handleDeliveryRepairAction(_ action: ProjectDeliveryRepairAction, snapshot: ProjectDetailSnapshot) {
         switch action {
         case .attachReceipts:
-            openMode(.finance, prefersInlineSections: usesSingleCanvasLayoutOnPad)
-            routeState.financeJumpFilter = .missingReceipt
-            guard let record = firstMissingReceiptRecord(snapshot: snapshot) else {
-                operationNotice = .info(AppLocalization.string("没有需要补票据的账目。"))
-                return
-            }
-            presentAfterDeliveryGuideDismiss {
-                financeState.attachmentManagingRecord = record
-            }
+            attachMissingReceipt(snapshot: snapshot)
         case .importDrawings:
             openMode(.assets, prefersInlineSections: usesSingleCanvasLayoutOnPad)
-            presentAfterDeliveryGuideDismiss {
-                assetState.showDrawingImporter = true
-            }
+            assetState.showDrawingImporter = true
         case .resolveTodos:
             openMode(.records, prefersInlineSections: usesSingleCanvasLayoutOnPad)
-            presentAfterDeliveryGuideDismiss {
-                showTodoFilterView = true
-            }
+            showTodoFilterView = true
         case .resolveDrawingIssues:
             openMode(.assets, prefersInlineSections: usesSingleCanvasLayoutOnPad)
             routeState.drawingFilter = .withIssue
         case .createBackup:
-            presentAfterDeliveryGuideDismiss {
-                dataManagementDestination = ProjectDetailDataManagementDestination(route: .backup)
-            }
+            dataManagementDestination = ProjectDetailDataManagementDestination(route: .backup)
         case .restoreMissingOriginals:
             openMode(.assets, prefersInlineSections: usesSingleCanvasLayoutOnPad)
-            presentAfterDeliveryGuideDismiss {
-                if missingOriginalEntriesPreferDrawingImport(snapshot: snapshot) {
-                    assetState.showDrawingImporter = true
-                } else {
-                    assetState.showDocumentFileImporter = true
-                }
+            if missingOriginalEntriesPreferDrawingImport(snapshot: snapshot) {
+                assetState.showDrawingImporter = true
+            } else {
+                assetState.showDocumentFileImporter = true
             }
         case .markCurrentDrawingVersion:
-            openMode(.assets, prefersInlineSections: usesSingleCanvasLayoutOnPad)
-            guard let drawing = latestDrawingFromFirstGroupWithoutCurrentVersion(snapshot.relatedDrawings) else {
-                operationNotice = .info(AppLocalization.string("没有需要标记当前版的图纸组。"))
-                return
-            }
-            setDrawingAsCurrentVersion(drawing)
-            operationNotice = .info(
-                String(
-                    format: AppLocalization.string("已将“%@”标为当前版。"),
-                    drawing.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? drawing.fileName : drawing.name
-                )
-            )
+            markCurrentDrawingVersion(snapshot: snapshot)
         }
     }
 
-    func deliveryGuideData(snapshot: ProjectDetailSnapshot) -> ProjectDeliveryGuideData {
-        let logExpectation = deliveryLogExpectation(project: snapshot.project, logs: snapshot.relatedLogs)
+    private func markCurrentDrawingVersion(snapshot: ProjectDetailSnapshot) {
+        openMode(.assets, prefersInlineSections: usesSingleCanvasLayoutOnPad)
+        guard let drawing = latestDrawingFromFirstGroupWithoutCurrentVersion(snapshot.relatedDrawings) else {
+            operationNotice = .info(AppLocalization.string("没有需要标记当前版的图纸组。"))
+            return
+        }
+        setDrawingAsCurrentVersion(drawing)
+        operationNotice = .info(
+            String(
+                format: AppLocalization.string("已将“%@”标为当前版。"),
+                drawing.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? drawing.fileName : drawing.name
+            )
+        )
+    }
+
+    private func attachMissingReceipt(snapshot: ProjectDetailSnapshot) {
+        openMode(.finance, prefersInlineSections: usesSingleCanvasLayoutOnPad)
+        routeState.financeJumpFilter = .missingReceipt
+        guard let record = firstMissingReceiptRecord(snapshot: snapshot) else {
+            operationNotice = .info(AppLocalization.string("没有需要补票据的账目。"))
+            return
+        }
+        financeState.attachmentManagingRecord = record
+    }
+
+    func deliveryGuideData(snapshot: ProjectDetailSnapshot) -> ProjectDeliveryGuideData? {
+        guard let originals = snapshot.originals else { return nil }
+        let logExpectation = ProjectDeliveryLogCoverage.calculate(
+            project: snapshot.project, logs: snapshot.relatedLogs, today: snapshot.dayContext.day,
+            timeZone: snapshot.dayContext.calendar.timeZone
+        )
         return ProjectDeliveryGuideData(
             projectName: snapshot.project.name,
             logCount: snapshot.relatedLogs.count,
+            isBeforeStart: logExpectation.isBeforeStart,
             expectedLogDateCount: logExpectation.expectedCount,
             missingLogDateCount: logExpectation.missingCount,
             missingLogDateSamples: logExpectation.samples,
@@ -69,27 +72,16 @@ extension ProjectDetailContainer {
             contactCount: snapshot.relatedContacts.count,
             missingReceiptCount: snapshot.missingReceiptCount,
             unsettledFinancialCount: snapshot.unsettledFinancialCount,
-            unsettledFinancialAmount: unsettledFinancialAmount(snapshot: snapshot),
+            unsettledIncome: unsettledFinancialAmount(snapshot: snapshot, direction: .income),
+            unsettledExpense: unsettledFinancialAmount(snapshot: snapshot, direction: .expense),
             openTodoCount: snapshot.openTodoCount,
             openDrawingIssueCount: openDrawingIssueCount(
                 drawings: snapshot.relatedDrawings,
                 todos: snapshot.relatedTodos
             ),
             backupState: ProjectDeliveryBackupState.current(),
-            missingOriginalEntries: ProjectDetailImportExportActions.missingProjectPackageFiles(
-                documents: snapshot.relatedDocuments,
-                drawings: snapshot.relatedDrawings,
-                logs: snapshot.relatedLogs,
-                quickNotes: snapshot.relatedQuickNotes,
-                todos: snapshot.relatedTodos
-            ),
-            estimatedPackageBytes: ProjectDetailImportExportActions.estimatedProjectPackageBytes(
-                documents: snapshot.relatedDocuments,
-                drawings: snapshot.relatedDrawings,
-                logs: snapshot.relatedLogs,
-                quickNotes: snapshot.relatedQuickNotes,
-                todos: snapshot.relatedTodos
-            )
+            missingOriginalEntries: originals.missing,
+            estimatedPackageBytes: originals.bytes
         )
     }
 
@@ -127,68 +119,19 @@ extension ProjectDetailContainer {
         }.count
     }
 
-    func deliveryLogExpectation(project: Project, logs: [DailyLog]) -> (expectedCount: Int, missingCount: Int, samples: [String]) {
-        guard let start = Formatters.date.date(from: project.startDate) else {
-            return logs.isEmpty ? (0, 1, []) : (0, 0, [])
-        }
-
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        let configuredEnd = Formatters.date.date(from: project.expectedEndDate) ?? today
-        let effectiveEnd = min(calendar.startOfDay(for: configuredEnd), today)
-        let normalizedStart = calendar.startOfDay(for: start)
-        guard normalizedStart <= effectiveEnd else {
-            return logs.isEmpty ? (0, 1, []) : (0, 0, [])
-        }
-
-        let loggedDates = Set(logs.compactMap { normalizedLogDateKey($0.date) })
-        var expectedDates: [String] = []
-        var cursor = normalizedStart
-        while cursor <= effectiveEnd {
-            expectedDates.append(Formatters.date.string(from: cursor))
-            guard expectedDates.count < 370 else { break }
-            guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
-            cursor = next
-        }
-
-        let missingDates = expectedDates.filter { !loggedDates.contains($0) }
-        return (
-            expectedDates.count,
-            missingDates.count,
-            Array(missingDates.prefix(5))
-        )
-    }
-
-    func normalizedLogDateKey(_ value: BusinessDateValue) -> String? {
-        value.calendarDay()?.storageText
-    }
-
-    func unsettledFinancialAmount(snapshot: ProjectDetailSnapshot) -> MoneyValue {
+    func unsettledFinancialAmount(snapshot: ProjectDetailSnapshot, direction: ProjectFinancialDirection) -> MoneyValue {
         snapshot.relatedFinancialRecords
-            .filter { record in
-                record.normalizedStatus == .active
-                    && !record.dueDate.isEmpty
-            }
-            .reduce(MoneyValue.zero) { $0 + $1.amount }
-    }
-
-    private func presentAfterDeliveryGuideDismiss(_ action: @escaping @MainActor () -> Void) {
-        Task { @MainActor in
-            await Task.yield()
-            action()
-        }
+            .filter { $0.isUnsettledFinancial && $0.normalizedDirection == direction }
+            .reduce(MoneyValue.zero) { $1.amount.isValid ? $0 + $1.amount : MoneyValue(.nan) }
     }
 
     private func firstMissingReceiptRecord(snapshot: ProjectDetailSnapshot) -> ProjectFinancialRecord? {
-        snapshot.relatedFinancialRecords
-            .sorted { lhs, rhs in
+        ProjectFinancialMetrics.missingReceiptRecords(snapshot.relatedFinancialRecords, documents: snapshot.relatedDocuments)
+            .min { lhs, rhs in
                 if lhs.date == rhs.date {
                     return lhs.id.uuidString < rhs.id.uuidString
                 }
                 return lhs.date > rhs.date
-            }
-            .first { record in
-                record.requiresAttachment && linkedDocuments(for: record).isEmpty
             }
     }
 
@@ -198,7 +141,7 @@ extension ProjectDetailContainer {
             drawings: snapshot.relatedDrawings,
             logs: snapshot.relatedLogs,
             quickNotes: snapshot.relatedQuickNotes,
-            todos: snapshot.relatedTodos
+            todos: snapshot.relatedTodos, acceptanceRecords: snapshot.project.acceptanceRecords
         )
         return entries.contains { entry in
             entry.localizedStandardContains(AppLocalization.string("图纸")) || entry.localizedCaseInsensitiveContains("drawing")

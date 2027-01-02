@@ -1,3 +1,4 @@
+import SitekeeperCalc
 import SwiftUI
 
 struct CurrentCalcView: View {
@@ -84,7 +85,7 @@ struct CurrentCalcView: View {
                     focus: $isInputFocused
                 )
                 CalculatorPresetChips(title: CalculatorCopy.currentPowerFactorPreset, options: ["0.80", "0.85", "0.90", "0.95"], selection: $powerFactor)
-                Toggle(CalculatorCopy.currentThreePhase, isOn: $isThreePhase)
+                Toggle(CalculatorCopy.currentThreePhase, isOn: phaseSelection)
             }
 
             Section(CalculatorCopy.currentFormulaSection) {
@@ -99,6 +100,7 @@ struct CurrentCalcView: View {
                     didAttemptSubmit = true
                     calc()
                 }
+                .accessibilityIdentifier("calculator-calculate-current")
             }
 
             if let resultModel {
@@ -109,8 +111,22 @@ struct CurrentCalcView: View {
                 )
             }
         }
-        .onChange(of: isThreePhase) { _, enabled in
-            voltage = enabled ? "380" : "220"
+        .liveCalculator([power, voltage, powerFactor, String(isThreePhase)], result: resultModel, focus: $isInputFocused, parameters: [
+            .number(.currentVoltage, $voltage, "220", voltageRule),
+            .number(.currentFactor, $powerFactor, "0.85", powerFactorRule),
+            .flag(.currentThreePhase, $isThreePhase)
+        ], calculate: calc)
+    }
+
+    // Restoring a saved custom voltage must not trigger the user's phase-toggle presets.
+    private var phaseSelection: Binding<Bool> {
+        Binding(get: { isThreePhase }) { enabled in
+            isThreePhase = enabled
+            if enabled && voltage == "220" {
+                voltage = "380"
+            } else if !enabled && voltage == "380" {
+                voltage = "220"
+            }
         }
     }
 
@@ -118,7 +134,7 @@ struct CurrentCalcView: View {
         guard let p = powerValidation.doubleValue,
               let v = voltageValidation.doubleValue,
               let pf = powerFactorValidation.doubleValue else {
-            presentError(CalculatorCopy.currentInvalidNumber)
+            resultModel = didAttemptSubmit ? .error(CalculatorCopy.currentInvalidNumber) : nil
             return
         }
         let current: Double

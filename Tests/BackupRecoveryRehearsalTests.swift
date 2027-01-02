@@ -3,6 +3,7 @@ import Testing
 @testable import sitekeeper
 
 @MainActor
+@Suite(.serialized, SharedSandbox())
 struct BackupRecoveryRehearsalTests {
     @Test func backupExportClearRestoreRehearsalPersistsMetadataAndFiles() async throws {
         let fixture = try await makeFixture()

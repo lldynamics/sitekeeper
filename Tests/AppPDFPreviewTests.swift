@@ -7,6 +7,31 @@ import SwiftUI
 
 @MainActor
 struct AppPDFPreviewTests {
+    @Test func multipageSearchDiscardsSupersededRequests() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("multipage.pdf")
+        let data = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 500)).pdfData { context in
+            for number in 1...12 {
+                context.beginPage()
+                ("Document page \(number)" as NSString).draw(at: CGPoint(x: 20, y: 20),
+                                                             withAttributes: [.font: UIFont.systemFont(ofSize: 18)])
+            }
+        }
+        try data.write(to: url)
+        let controller = AppPDFPreviewController(url: url)
+        layout(controller)
+        controller.search(text: "Document")
+        controller.search(text: "page 12")
+        for _ in 0..<100 where controller.searchMatches.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.searchMatches.count == 1)
+        #expect(controller.searchMatches.first?.pages.first === controller.document?.page(at: 11))
+        controller.search(text: "")
+        #expect(controller.searchMatches.isEmpty)
+    }
+
     @Test func realWindowAttachmentLoadsDocumentAndReportsCorruption() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -18,23 +43,27 @@ struct AppPDFPreviewTests {
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
         let controller = AppPDFPreviewController(url: valid)
-        window.rootViewController = controller
+        let root = TestFixtures.WindowRoot()
+        window.rootViewController = root
+        root.embed(controller)
         window.isHidden = false
         defer { window.isHidden = true
         window.rootViewController = nil }
-        for _ in 0..<20 where controller.document == nil {
-            window.layoutIfNeeded()
-            controller.view.setNeedsLayout()
-            controller.view.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try await root.waitForAppearance { controller.pdfView.currentPage != nil }
         #expect(controller.view.window === window)
         #expect(controller.pdfView.bounds.height > 0)
         #expect(controller.document?.pageCount == 2)
         #expect(controller.pageLabel.text == "1 / 2")
+        // Keep the original document alive through PDFKit's pending display update.
+        let original = try #require(controller.document)
+        try #require(controller.pdfView.currentPage?.document === original)
+        try await TestFixtures.waitForRenderedText("Review page one", in: controller.pdfView)
         controller.update(url: corrupt)
+        #expect(controller.pdfView.document == nil && controller.pdfView.currentPage == nil)
         #expect(!controller.messageLabel.isHidden)
         #expect(controller.messageLabel.text == String(localized: "pdf_preview_unavailable"))
+        _ = try #require(window.snapshotView(afterScreenUpdates: true))
+        #expect(original.page(at: 0)?.string?.contains("Review page one") == true)
     }
 
     @Test func swiftUIEmbeddedPreviewLoadsWithoutForcingControllerRelayout() async throws {
@@ -44,32 +73,25 @@ struct AppPDFPreviewTests {
         try makePDF().write(to: file)
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        let host = UIHostingController(rootView: NavigationStack { AppPDFDocumentView(url: file) })
+        let host = TestFixtures.HostingController(rootView: NavigationStack { AppPDFDocumentView(url: file) })
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true
         window.rootViewController = nil }
-        func preview(in parent: UIViewController) -> AppPDFPreviewController? {
-            if let value = parent as? AppPDFPreviewController { return value }
-            return parent.children.lazy.compactMap { preview(in: $0) }.first
-        }
-        var loaded: AppPDFPreviewController?
-        for _ in 0..<40 {
-            loaded = preview(in: host)
-            if loaded?.document != nil { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        let controller = try #require(loaded)
+        let controller = try await host.visiblePreview()
         #expect(controller.document?.pageCount == 2)
         #expect(controller.pageLabel.text == "1 / 2")
         #expect(controller.nextButton.isEnabled)
     }
 
-    @Test func pdfRoutingIsCaseInsensitiveAndKeepsOtherFormatsOnQuickLook() {
+    @Test func pdfAndCADRoutingIsCaseInsensitiveAndKeepsOtherFormatsOnQuickLook() {
         for name in ["document.pdf", "document.PDF", "photo.jpg.pdf"] {
             #expect(AppFilePreviewRoute.route(for: URL(fileURLWithPath: name)) == .pdf)
         }
-        for name in ["image.png", "notes.txt", "drawing.dwg", "document.pdf.zip", "no-extension"] {
+        for name in ["drawing.dwg", "drawing.DWG", "plan.dxf", "plan.DXF"] {
+            #expect(AppFilePreviewRoute.route(for: URL(fileURLWithPath: name)) == .cad)
+        }
+        for name in ["image.png", "notes.txt", "document.pdf.zip", "no-extension"] {
             #expect(AppFilePreviewRoute.route(for: URL(fileURLWithPath: name)) == .quickLook)
         }
     }
@@ -77,11 +99,19 @@ struct AppPDFPreviewTests {
     @Test func delayedDismissalDoesNotClearASelectionOwnedByTheOtherPreview() {
         var pdf: URL? = URL(fileURLWithPath: "/document.pdf")
         AppFilePreviewRoute.dismiss(.quickLook, selection: &pdf)
+        AppFilePreviewRoute.dismiss(.cad, selection: &pdf)
         #expect(pdf != nil)
         AppFilePreviewRoute.dismiss(.pdf, selection: &pdf)
         #expect(pdf == nil)
+        var cad: URL? = URL(fileURLWithPath: "/plan.dwg")
+        AppFilePreviewRoute.dismiss(.pdf, selection: &cad)
+        AppFilePreviewRoute.dismiss(.quickLook, selection: &cad)
+        #expect(cad != nil)
+        AppFilePreviewRoute.dismiss(.cad, selection: &cad)
+        #expect(cad == nil)
         var text: URL? = URL(fileURLWithPath: "/document.txt")
         AppFilePreviewRoute.dismiss(.pdf, selection: &text)
+        AppFilePreviewRoute.dismiss(.cad, selection: &text)
         #expect(text != nil)
         AppFilePreviewRoute.dismiss(.quickLook, selection: &text)
         #expect(text == nil)
@@ -171,7 +201,11 @@ struct AppPDFPreviewTests {
         #expect(controller.messageLabel.isHidden)
         #expect(controller.searchButton.isEnabled)
     }
+}
 
+// MARK: - Passwords, search and resizing
+
+extension AppPDFPreviewTests {
     @Test func passwordProtectedDocumentCanBeUnlockedWithoutChangingTheOriginalFile() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -256,12 +290,15 @@ struct AppPDFPreviewTests {
             #expect(controller.pdfView.currentPage === document.page(at: 1))
             #expect(controller.pdfView.bounds.width > 0)
             #expect(controller.pdfView.bounds.height > 0)
+            let buttons = [controller.previousButton, controller.nextButton, controller.searchButton,
+                           controller.previousMatchButton, controller.nextMatchButton]
+            #expect(buttons.allSatisfy { $0.bounds.width >= 44 && $0.bounds.height >= 44 })
         }
         #expect(try Data(contentsOf: url) == original)
     }
 }
 
-private extension AppPDFPreviewTests {
+extension AppPDFPreviewTests {
     func layout(_ controller: AppPDFPreviewController) {
         controller.loadViewIfNeeded()
         controller.view.frame = CGRect(x: 0, y: 0, width: 600, height: 800)
@@ -282,113 +319,6 @@ private extension AppPDFPreviewTests {
                 ("\(prefix) page \(name)" as NSString).draw(at: CGPoint(x: 30, y: 30),
                                                          withAttributes: [.font: UIFont.systemFont(ofSize: 20)])
             }
-        }
-    }
-}
-
-extension AppPDFPreviewTests {
-    @Test func restoringAReferencedPageDoesNotStealTheAdjacentEditorsKeyboard() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("adjacent-editor.pdf")
-        try makePDF().write(to: url)
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
-        let window = UIWindow(windowScene: scene)
-        let root = UIViewController()
-        let controller = AppPDFPreviewController(url: url)
-        let editor = UITextField(frame: CGRect(x: 20, y: 20, width: 300, height: 44))
-        editor.text = "Issue draft"
-        window.rootViewController = root
-        root.addChild(controller)
-        root.view.addSubview(controller.view)
-        controller.didMove(toParent: root)
-        root.view.addSubview(editor)
-        window.makeKeyAndVisible()
-        defer {
-            window.endEditing(true)
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKeyWindow?.makeKeyAndVisible()
-        }
-        controller.view.frame = CGRect(x: 0, y: 80, width: 390, height: 500)
-        controller.view.layoutIfNeeded()
-        let secondPage = try #require(controller.document?.page(at: 1))
-        controller.pdfView.go(to: secondPage)
-        let originalDocument = controller.document
-        controller.setPreviewVisible(false)
-        #expect(controller.view.isHidden)
-        #expect(!controller.view.isUserInteractionEnabled)
-        #expect(controller.pdfView.documentView?.isFirstResponder == false)
-        try #require(editor.becomeFirstResponder())
-        editor.selectedTextRange = editor.textRange(from: editor.endOfDocument, to: editor.endOfDocument)
-
-        for size in [CGSize(width: 780, height: 350), CGSize(width: 390, height: 500)] {
-            controller.view.frame.size = size
-            controller.view.setNeedsLayout()
-            controller.view.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
-            #expect(controller.pdfView.currentPage === secondPage)
-            #expect(editor.isFirstResponder, "Restoring the referenced PDF page must not take the editor's focus.")
-        }
-        controller.setPreviewVisible(true)
-        controller.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(!controller.view.isHidden)
-        #expect(controller.document === originalDocument)
-        #expect(controller.pdfView.currentPage === secondPage)
-        #expect(editor.isFirstResponder)
-        editor.insertText(" retained")
-        #expect(editor.text == "Issue draft retained")
-    }
-
-    @Test func firstPageSurvivesShortViewportAndRestoresReadingPosition() throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("first-page-resize.pdf")
-        try makePDF().write(to: url)
-        let controller = AppPDFPreviewController(url: url)
-        layout(controller)
-        let document = try #require(controller.document)
-        controller.searchButton.sendActions(for: .touchUpInside)
-        controller.searchBar.text = "page one"
-        controller.search(text: "page one")
-        #expect(controller.pdfView.currentPage === document.page(at: 0))
-        for size in [CGSize(width: 466, height: 380), CGSize(width: 660, height: 220),
-                     CGSize(width: 466, height: 380)] {
-            controller.view.frame.size = size
-            controller.view.setNeedsLayout()
-            controller.view.layoutIfNeeded()
-            #expect(controller.document === document)
-            #expect(controller.searchBar.text == "page one")
-            #expect(controller.searchMatches.count == 1)
-            #expect(controller.pdfView.currentPage === document.page(at: 0))
-            #expect(controller.pageLabel.text == "1 / 2")
-        }
-    }
-
-    @Test func resizingKeepsManualZoomAndReadingPageWithoutReplacingTheDocument() throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("zoom-resize.pdf")
-        try makePDF().write(to: url)
-        let controller = AppPDFPreviewController(url: url)
-        layout(controller)
-        let document = try #require(controller.document)
-        controller.pdfView.go(to: try #require(document.page(at: 1)))
-        controller.pdfView.autoScales = false
-        controller.pdfView.scaleFactor = 1.8
-        let page = try #require(document.page(at: 1))
-        let readingTop = controller.pdfView.convert(controller.pdfView.bounds.origin, to: page).y
-        for width: CGFloat in [390, 900, 390] {
-            controller.view.frame = CGRect(x: 0, y: 0, width: width, height: 600)
-            controller.view.setNeedsLayout()
-            controller.view.layoutIfNeeded()
-            #expect(controller.document === document)
-            #expect(controller.pdfView.currentPage === document.page(at: 1))
-            #expect(abs(controller.pdfView.scaleFactor - 1.8) < 0.01)
-            let restoredTop = controller.pdfView.convert(controller.pdfView.bounds.origin, to: page).y
-            #expect(abs(restoredTop - readingTop) < 1)
         }
     }
 }
